@@ -1,9 +1,3 @@
-# SourceVault_core API リファレンス
-
-パッケージ: `SourceVault`` (コンテキスト: `SourceVault`CorePrivate`` に実装)
-ロード順: `SourceVault.wl` → `SourceVault_core.wl` → `SourceVault_searchindex.wl` → `SourceVault_servicemanager.wl`
-GitHub: https://github.com/transreal/SourceVault_core
-
 ## Root 解決
 
 ### $SourceVaultCoreRoot
@@ -19,7 +13,7 @@ service kernel 起動時に `run.wls` から注入される root snapshot。main
 注入された root 構成の hash。health check で main kernel と比較する。
 
 ### SourceVaultCoreRoot[] → String | Failure
-core storage root の絶対パスを返す。解決できなければ `Failure["SourceVaultCoreRootUnresolved", ...]`。
+core storage root の絶対パスを返す (ディレクトリが無ければ作成する)。解決できなければ `Failure["SourceVaultCoreRootUnresolved", ...]`。
 
 ### SourceVaultRootAssociation[] → Association
 現在有効な root 解決結果を返す。`$SourceVaultInjectedRoots` (service kernel) を最優先し、次に `SourceVault`$SourceVaultRoots` (main kernel) を読む。両方未設定なら `<||>`。
@@ -31,25 +25,25 @@ core storage root の絶対パスを返す。解決できなければ `Failure["
 root key (`"PrivateVault"` / `"Tmp"` / `"LocalState"` 等) のパスを返す。未解決なら `Missing["NotResolved", key]`。
 
 ### SourceVaultSetRoot[key, path] → String
-root 設定を変更する (`SourceVault`$SourceVaultRoots` を更新)。設定変更のみで既存データの移動は行わない。service kernel では restart まで反映されない。
+root 設定を変更し (`SourceVault`$SourceVaultRoots` を更新) `path` を返す。設定変更のみで既存データの移動は行わない。service kernel では restart まで反映されない。
 
 ### SourceVaultRootConfigHash[] → String
 現在の root 構成の SHA256 hex を返す。main kernel と service kernel の root 一致検証に使う。root が空なら `""`。
 
 ### SourceVaultStorageDir[class] → String | Failure
 storage class の絶対パスを返す。
-`class` の値: `"Raw"` (pv/raw/by-hash) / `"Meta"` (pv/raw/meta) / `"Parsed"` (pv/parsed) / `"Attachments"` (pv/attachments) / `"Compiled"` (pv/compiled/public) / `"LocalState"` (`SourceVaultRoot["LocalState"]`)。
-不明な class は `Failure["SourceVaultUnknownStorageClass", ...]`。
+`class` の値: `"Raw"` (pv/raw/by-hash) / `"Meta"` (pv/raw/meta) / `"Parsed"` (pv/parsed) / `"Attachments"` (pv/attachments) / `"Compiled"` (pv/compiled/public) / `"LocalState"` (`SourceVaultRoot["LocalState"]`。未解決なら `Missing`)。
+`"LocalState"` 以外で PrivateVault が未解決なら `Failure["SourceVaultRootUnresolved", ...]`、不明な class は `Failure["SourceVaultUnknownStorageClass", ...]`。
 
 ## Machine / ID
 
 ### SourceVaultMachineTag[] → String
-この機の正準 MachineTag を返す。`$MachineName` の英数字・`-`・`_` 以外を `-` に潰したもので、大小文字は保持する。診断 spool・正準診断ログ・issues の inbox/outbox・Writer 刻印はすべてこの表記を使う。
+この機の正準 MachineTag を返す。`$MachineName` の英数字・`-`・`_` 以外の文字 (連続はまとめて) を `-` に置換したもので、大小文字は保持する。診断 spool・正準診断ログ・issues の inbox/outbox・Writer 刻印はすべてこの表記を使う。
 ### SourceVaultMachineTag[name] → String
 与えた名前を同じ規則で正規化する (純関数)。
 
 ### SourceVaultULID[] → String
-ULID (48 bit の UNIX ミリ秒 + 80 bit の乱数を Crockford base32 で 26 文字、辞書順 = 時刻順) を返す。来歴台帳の EntityId (`"ent-" <> ULID`) / ActivityId (`"act-"`) / EventId の採番はこれに統一する。時刻は `UnixTime[]` 基準 (正しい UTC ミリ秒)。他モジュールの private 実装 (iTaintULID 等) は JST 機で 18 時間進むが、これは正しい。
+ULID (48 bit の UNIX ミリ秒 + 80 bit の乱数を Crockford base32 で 26 文字、辞書順 = 時刻順。同一ミリ秒内の単調性は保証しない) を返す。来歴台帳の EntityId (`"ent-" <> ULID`) / ActivityId (`"act-" <> ULID`) / EventId の採番はこれに統一する。時刻は `UnixTime[]` 基準 (正しい UTC ミリ秒)。他モジュールの private 実装 (iTaintULID / iAnomULID / iKHULID / iSVRtnULID) は同じ形式だが JST 機では時刻が 18 時間進んでいる。
 
 ## Principal (主体)
 
@@ -65,9 +59,11 @@ ULID (48 bit の UNIX ミリ秒 + 80 bit の乱数を Crockford base32 で 26 �
 未束縛は最も制限的な Model として扱う。webguard の "Actor" / DeclareContext、MCP の authoredBy などの自己申告は、この変数から導く。同一カーネルのコードがこの変数を書き換えられる限界があり、代入は NBAccess の `$NBApprovalSetSymbols` で承認対象。
 
 ### SourceVaultPrincipal[] → Association
-現在の主体を正規化した Association で返す。`$SourceVaultPrincipal` が未束縛か不正なら `<|"Kind" -> "Model", "Channel" -> Missing["Unbound"], "Ticket" -> Missing[], "Bound" -> False|>` (fail-closed)。
+現在の主体を正規化した Association で返す。束縛が有効なら元の値に `"Channel"` / `"Ticket"` の欠落分 (`Missing["Unknown"]` / `Missing[]`) と `"Bound" -> True` を補う。`$SourceVaultPrincipal` が未束縛か不正なら `<|"Kind" -> "Model", "Channel" -> Missing["Unbound"], "Ticket" -> Missing[], "Bound" -> False|>` (fail-closed)。
 ### SourceVaultPrincipal["Kind"] → String
 Kind だけを返す。
+### SourceVaultPrincipal[key] → value | Missing
+正規化した Association の任意の key を返す。無ければ `Missing["KeyAbsent", key]`。
 
 ### SourceVaultPrincipalOwnerQ[] → True | False
 現在の主体が所有者 (Kind が OwnerFE か OwnerCode) のとき True。未束縛は False。
@@ -76,29 +72,30 @@ Kind だけを返す。
 
 ### $SourceVaultSecurityProfile
 型: String, 初期値: `"production"`
-`"production"` (既定) か `"development"`。development は試験専用で、所有者 ticket の development 発行器 (`$SourceVaultOwnerTicketDevelopmentKeyRef`、SourceVault_autotrigger.wl) を有効にする。production でその鍵が設定されていると `SourceVaultSecurityProfileCheck[]` が Violations に出す。代入は NBAccess の承認対象。
+`"production"` (既定) か `"development"`。development は試験専用で、所有者 ticket の development 発行器 (`$SourceVaultOwnerTicketDevelopmentKeyRef`、SourceVault_autotrigger.wl) を有効にする。production でその鍵が設定されていると `SourceVaultSecurityProfileCheck[]` が Violations に出す。不正な値は production として扱う。代入は NBAccess の承認対象。
 
 ### SourceVaultSecurityProfileCheck[] → Association
 現在の profile と登録済みの検査を評価する。
-→ `<|"Profile", "Status" -> "OK" | "Violations", "Violations" -> {<|"Code", "Severity", "Message", "Check"|>, ...}, "Checks"|>`
-組み込みの検査: production で development 鍵が設定されている (Error)、production で所有者 ticket の鍵 (`$SourceVaultOwnerTicketKeyRef`) が未設定 (Warning)、profile の値が不正 (Error)。
+→ `<|"Profile", "Status" -> "OK" | "Violations", "Violations" -> {<|"Code", "Severity", "Message", "Check"|>, ...}, "Checks" -> n|>`
+`"Status"` は Severity が Error の項目があるときだけ `"Violations"` (Warning のみなら `"OK"` だが `"Violations"` リストには載る)。評価に失敗した検査は `"CheckFailed"` (Error) になる。
+組み込みの検査: production で development 鍵が設定されている (Error, `DevelopmentTicketKeyInProduction`)、production で所有者 ticket の鍵 (`$SourceVaultOwnerTicketKeyRef`) が未設定 (Warning, `OwnerTicketKeyUnset`)、profile の値が不正 (Error, `InvalidSecurityProfile`)。
 
-### SourceVaultRegisterSecurityProfileCheck[name, f]
-検査 `f[profile] -> {<|"Code", "Severity" -> "Error" | "Warning", "Message"|>, ...}` を name で登録する (冪等。モジュールがロード時に呼ぶ)。`SourceVaultSecurityProfileCheck[]` が評価する。
+### SourceVaultRegisterSecurityProfileCheck[name, f] → name | $Failed
+検査 `f[profile] -> {<|"Code", "Severity" -> "Error" | "Warning", "Message"|>, ...}` を name (String) で登録する (冪等。モジュールがロード時に呼ぶ)。`SourceVaultSecurityProfileCheck[]` が評価する。引数が不正なら `$Failed`。
 
 ## File Handles (Dropbox 競合対策)
 
 実測: WL のメッセージ系失敗は評価を止めないので Close まで到達するが、Abort / Throw / TimeConstrained 打ち切りが Open〜Close の間に当たると stream がカーネル終了まで残る。開いた write ハンドルは Dropbox 同期を止め、複数マシンが同じ shard を書く mail store 等で conflicted copy を生む (kernel kill で一斉同期する現象の正体)。
 
 ### SourceVaultFileStreams[] → List[stream]
-vault 配下 (全 root + mail store) のファイルを指す開きっぱなしの stream (InputStream/OutputStream) を列挙する。正常時は常に `{}` (読み書き完了後に stream は残らない)。残っていれば handle リーク。
+vault 配下 (全 root + core root + mail store) のファイルを指す開きっぱなしの stream (InputStream/OutputStream) を列挙する。正常時は常に `{}` (読み書き完了後に stream は残らない)。残っていれば handle リーク。
 ### SourceVaultFileStreams[path] → List[stream]
 path (ファイルまたはディレクトリ) 配下の stream に限定する。
 
 ### SourceVaultReleaseFileStreams[opts] → Association
 vault 配下の開きっぱなし stream を全て Close して OS ファイルハンドルを解放する。書込み操作の途中では呼ばないこと (呼び出し元が使用中の stream も閉じてしまうため、top-level / tick 境界でのみ呼ぶ)。
 → `<|"Status" -> "OK", "Released" -> n, "Files" -> {path, ...}|>`
-Options: `"MinAgeSeconds" -> 0` (n 秒以上、読み書き位置が動いていない stream だけを閉じる。繰り返し呼ぶ間の位置変化で判定する)
+Options: `"MinAgeSeconds" -> 0` (n 秒以上、読み書き位置が動いていない stream だけを閉じる。繰り返し呼ぶ間の位置変化で判定するので、初回に見た stream は閉じない)
 ScheduledTask / polling tick から呼ぶときは `"MinAgeSeconds"` 指定が必須。tick は評価中のメインカーネルに割り込むため、使用中の stream を閉じるとカーネルが落ちる。
 ### SourceVaultReleaseFileStreams[path, opts] → Association
 対象を path (ファイル/ディレクトリ) 配下に限定して解放する。Options は同上。
@@ -107,7 +104,7 @@ ScheduledTask / polling tick から呼ぶときは `"MinAgeSeconds"` 指定が�
 ## Digest / Canonicalization
 
 ### SourceVaultCanonicalizeForDigest[assoc, opts]
-assoc を digest 用 canonical JSON 文字列に正規化する。Association key を再帰 sort し、DateObject を UTC ISO-8601 文字列化し、揮発 field を除外する。
+assoc を digest 用 canonical JSON 文字列に正規化する。Association key を再帰 sort し、DateObject を UTC ISO-8601 文字列化し、揮発 field を除外する。JSON 化時に `None` / `Missing` は null になる。
 → String | Failure
 Options: `"DropFields" -> {}` (追加除外する key のリスト)
 
@@ -127,14 +124,15 @@ Options: `"Alias" -> None` (文字列を指定すると alias も同時に割り
 例: `SourceVaultSaveImmutableSnapshot["parsed", <|"Title" -> "foo", "Body" -> "bar"|>, "Alias" -> "latest"]`
 
 ### SourceVaultLoadImmutableSnapshot[ref] → Association | Failure
-snapshot ref または `"class/alias"` 形式を読み、digest 検証済み assoc を返す。
+snapshot ref または `"class/alias"` 形式を読み、保存された assoc を返す (digest の再検証は `SourceVaultVerifyImmutableSnapshot` で行う。暗号化分は atrest が復号時に検証する)。
 ref 形式: `"snapshot:class:hex"` または `"class/alias"`。
+失敗: `SnapshotRefUnresolved` / `SnapshotNotFound` / `SnapshotCorrupt` / atrest の Failure。
 
 ### SourceVaultReadSnapshot[id] → Association | Failure
 `SourceVaultLoadImmutableSnapshot` の別名。
 
-### SourceVaultVerifyImmutableSnapshot[ref] → Association
-保存済み snapshot の digest を再計算して整合を検証する。
+### SourceVaultVerifyImmutableSnapshot[ref] → Association | Failure
+保存済み snapshot の digest を再計算して整合を検証する。読めなければ Failure。
 → `<|"Status" -> "Valid"|"Mismatch", "Ref" -> ref, "StoredDigest" -> ..., "Recomputed" -> ..., "Valid" -> True|False|>`
 
 ### SourceVaultAllocateSnapshotAlias[class, alias, ref, opts] → Association | Failure
@@ -153,7 +151,7 @@ ref 形式: `"snapshot:class:hex"` / `"class/alias"` / `"sv://snapshot/class/hex
 privacy 未指定オブジェクトの既定 privacy level。クラウド閾値 (0.5) を超えるため、明示ダウングレードしない限りクラウド sink へ出ない (fail-closed)。
 
 ### SourceVaultSnapshotPrivacyLevel[ref] → Real
-不変スナップショットの privacy level を返す。privacy サイドレコードがあればその `Level`、無ければ `$SourceVaultDefaultObjectPrivacyLevel` (0.85)。`[0.0, 1.0]` に clip される。read-only。変更は `NBAccess`NBSetSnapshotPrivacyLevel` 経由のみ。
+不変スナップショットの privacy level を返す。privacy サイドレコードがあればその `Level`、無ければ `$SourceVaultDefaultObjectPrivacyLevel` (0.85)。`[0.0, 1.0]` に clip される。read-only。変更は `NBAccess`NBSetSnapshotPrivacyLevel` 経由のみ。ref 形式は `SourceVaultImmutableSnapshotExistsQ` と同じ。
 
 ### SourceVaultSnapshotPrivacyRecord[ref] → Association
 不変スナップショットの privacy サイドレコードを返す。
@@ -161,59 +159,65 @@ privacy 未指定オブジェクトの既定 privacy level。クラウド閾値 
 サイドレコード未設定でも既定値 (`Level -> 0.85`, `Source -> "Default"`, `Present -> False`) で返す。`Encrypted` は記録の値でなく、本体が `.sve` で置かれているかで決まる。
 
 ### SourceVaultSetImmutableSnapshotPrivacyLevel[ref, level] → Association
-不変スナップショットの privacy サイドレコードを設定する (本体は不変なので別ファイル)。
-→ `<|"Status" -> "OK"|"Failed", "Ref" -> ref, "SnapshotKind" -> "Immutable", "OldPrivacyLevel" -> old, "NewPrivacyLevel" -> new, "Lowered" -> True|False, "PrivacyLevelSource" -> "Manual", "SetAt" -> ts|>`
+不変スナップショットの privacy サイドレコードを設定する (本体は不変なので別ファイル)。`level` は数値で `[0.0, 1.0]` に clip される。
+→ `<|"Status" -> "OK", "Ref" -> ref, "SnapshotKind" -> "Immutable", "OldPrivacyLevel" -> old, "NewPrivacyLevel" -> new, "Lowered" -> True|False, "PrivacyLevelSource" -> "Manual", "SetAt" -> ts|>`
+→ 失敗: `<|"Status" -> "Failed", "Reason" -> "SnapshotNotFound"|"PrivacyWriteFailed", "Ref" -> ref, ...|>`
 サンクションされた呼び出し経路: `NBAccess`NBSetSnapshotPrivacyLevel` → `SourceVault`SourceVaultSetSnapshotPrivacyLevel` → この関数。直接呼び出しは承認ゲートを迂回する。
 
 ## Lock primitive (§17.12.2)
 
 ### SourceVaultTryLock[name, opts]
 atomic directory creation で lock を一度だけ試みる (指数 backoff なし)。同一 host の期限切れ lock は自動回収する。異 host の lock は `"NeedsOperatorRecovery"` として返す。
-→ `<|"Acquired" -> True|False, "Handle" -> <|"LockName", "LockDir", "Owner", "PID", "Host"|>, "Reason" -> "Created"|"RecoveredStale"|"Held"|"NeedsOperatorRecovery", ...|>`
+→ 取得: `<|"Acquired" -> True, "Handle" -> <|"LockName", "LockDir", "Owner", "PID", "Host"|>, "Reason" -> "Created"|"RecoveredStale"|>`
+→ 不可: `<|"Acquired" -> False, "Reason" -> "Held"|"NeedsOperatorRecovery", "Owner" -> assoc|>`
 Options: `"TTLSeconds" -> 30` (lock の有効期間)
 
 ### SourceVaultWithLock[name, body, opts]
-`SetAttributes[HoldRest]`。lock を取得して body を評価し、必ず lock を解放する。取得できなければ `Failure["LockTimeout", ...]` を返す。body は lock 取得まで評価されない。Abort 時も lock を解放してから再 Abort する。
-→ body の評価結果 | Failure
+`SetAttributes[HoldRest]`。lock を取得して body を評価し、必ず lock を解放する。取得できなければ `Failure["LockTimeout", ...]` (異 host の lock なら `Failure["LockNeedsOperatorRecovery", ...]`) を返す。body は lock 取得まで評価されない。body は `Check[body, $Failed]` で評価されるため、body 内でメッセージが出ると結果は `$Failed` になる。Abort 時も lock を解放してから再 Abort する。
+→ body の評価結果 | $Failed | Failure
 Options: `"TimeoutSeconds" -> 5` (取得タイムアウト秒), `"TTLSeconds" -> 30` (lock TTL 秒)
 例: `SourceVaultWithLock["my-lock", doSomething[], "TimeoutSeconds" -> 10]`
 
 ### SourceVaultReleaseLock[handle] → Association | Failure
-`SourceVaultTryLock` が返した `Handle` Association を渡して lock を解放する。他プロセスの lock は解放しない (Owner 同一性確認、不一致なら `<|"Status" -> "NotOwner", ...|>`)。handle が不正なら `Failure["BadLockHandle", ...]`。
+`SourceVaultTryLock` が返した `Handle` Association を渡して lock を解放する。成功は `<|"Status" -> "Released", "LockName" -> name|>`。他プロセスの lock は解放しない (Owner 同一性確認、不一致なら `<|"Status" -> "NotOwner", "LockDir" -> dir|>`)。handle が不正なら `Failure["BadLockHandle", ...]`。
 
-### SourceVaultRecoverLocks[opts] → Association
-同一 host の期限切れ (stale) lock を回収する。異 host の lock は回収せず `NeedsOperatorRecovery` として報告する。
+### SourceVaultRecoverLocks[] → Association
+同一 host の期限切れ (stale) lock を回収する。異 host の lock は回収せず `NeedsOperatorRecovery` として報告する。オプションは無い。
 → `<|"Status" -> "OK", "Recovered" -> {lockName, ...}, "NeedsOperatorRecovery" -> {<|"LockDir", "Owner"|>, ...}|>`
 
 ## Event log (§17.12.5)
 
-### SourceVaultAppendEvent[event, opts]
-event を append-only event directory に one-event-one-file で commit する。`EventID` が無ければ `"evt:"<>CreateUUID[]` を付与。`Digest` と `CreatedAtUTC` を補う。同一 `EventID` の再 commit は digest 一致なら idempotent 成功、不一致なら `"EventIdCollision"`。内部で `"vault-write-event"` lock を取得する。
+### SourceVaultAppendEvent[event] → Association | Failure
+event を append-only event directory に one-event-one-file で commit する。`EventID` が無ければ `"evt:"<>CreateUUID[]` を付与。`Digest` と `CreatedAtUTC` を補う。同一 `EventID` の再 commit は digest 一致なら idempotent 成功、不一致なら `"EventIdCollision"` (digest は揮発 field を除いて比較する)。同一 `EventID` の判定は `CreatedAtUTC` の日付フォルダ内で行うので、再試行時は同じ `CreatedAtUTC` を渡すのが安全。内部で `"vault-write-event"` lock を取得する。event ファイルは作成後に書き換えないこと (読みの索引が不変を前提にする)。
 → OK: `<|"Status" -> "OK", "EventID" -> eid, "Digest" -> "sha256:...", "Path" -> path, "Idempotent" -> True|False, "Ref" -> "event:evt:..."|>`
 → EventIdCollision: `<|"Status" -> "EventIdCollision", "EventID" -> eid, "Existing" -> "sha256:...", "New" -> "sha256:..."|>`
 → CommitFailed: `<|"Status" -> "CommitFailed", "EventID" -> eid|>`
+例: `SourceVaultAppendEvent[<|"EventClass" -> "MyEvent", "Value" -> 1|>]`
 
 ### SourceVaultTransactionLog[opts]
-event directory の event を新しい順に返す。
+event directory の event を `CreatedAtUTC` の新しい順に返す。
 → List[Association]
-Options: `"Limit" -> 100` (取得上限; `All` で全件), `"EventClass" -> All` (class でフィルタ), `"Since" -> All` (`"YYYY-MM-DD"` を渡すと CreatedAtUTC の日付がこの日以降の event だけ返す)
-`"EventClass"` が文字列の場合、JSON パース前にクラス名を含まない本文を捨てる (粗い部分一致の事前絞り込み。厳密判定は後段で行うので取りこぼしは無い)。event 総数が多い vault でも EventClass 指定でパース量が減る。ただし `"Since"` を指定しない限り、全 event ファイルの読み込み自体は発生する。
-`"Since"` を渡すと、その日より前の日付フォルダを読まない。全件読みは OS のファイルキャッシュが冷えていると数分かかるので、期間で足りる呼び手は `"Since"` を使う。日付フォルダは `$TimeZone` の日付で切られていて CreatedAtUTC の日付と 1 日ずれうるため、指定日の前日のフォルダから読み、そのうえで CreatedAtUTC の日付 (先頭 10 文字) で厳密に絞る。CreatedAtUTC の無い event は `"Since"` 指定時には返らない。文字列以外の値は `All` と同じ扱い。`"Limit"` は絞り込み後に新しい順で適用される。
+Options: `"Limit" -> 100` (取得上限; `All` で全件), `"EventClass" -> All` (class でフィルタ。厳密一致), `"Since" -> All` (`"YYYY-MM-DD"` を渡すと CreatedAtUTC の日付がこの日以降の event だけ返す)
+`"EventClass"` が文字列の場合、JSON パース前にクラス名を含まない本文を捨てる (粗い部分一致の事前絞り込み。厳密判定は後段で行うので取りこぼしは無い)。
+`"EventClass"` が文字列で `"Since"` が無いときは、索引を使って候補のファイルだけを読む。索引は日フォルダごとに更新時刻とファイルごとの EventClass を持ち、変化したフォルダの新しいファイルだけを追加で読む。`LocalState/events-index/` に機ごとの JSON で保存する (保存できなければメモリのみ)。結果は全件読みと同じで、索引の処理に失敗すれば全件読みに戻る。索引が無い初回は全ファイルを読む。
+`"EventClass"` も `"Since"` も指定しないと全 event ファイルを読む。全件読みは数万件規模で温まった状態でも十数秒以上、OS のファイルキャッシュが冷えていると数分かかるので、`"EventClass"` か `"Since"` で絞る。
+`"Since"` を渡すと索引は使わず、その日より前の日付フォルダを読まない。日付フォルダは `$TimeZone` の日付で切られていて CreatedAtUTC の日付と 1 日ずれうるため、指定日の前日のフォルダから読み、そのうえで CreatedAtUTC の日付 (先頭 10 文字) で厳密に絞る。CreatedAtUTC の無い event は `"Since"` 指定時には返らない。文字列以外の値は `All` と同じ扱い。`"Limit"` は絞り込み後に新しい順で適用される。
+例: `SourceVaultTransactionLog["EventClass" -> "PointerUpdated", "Since" -> "2026-11-01", "Limit" -> All]`
 
 ## Blob store (§17.12.6)
 
 ### SourceVaultCommitBlob[data, opts]
-`ByteArray` または `String` (UTF-8) を content-addressed blob として create-only で保存する。同一内容の再保存は idempotent。hash 不一致の既存 blob は `Failure["BlobCorruption", ...]` で fail-closed。"Blob" の鍵の組が強制されていれば本体と `.meta.json` を暗号化して書く (平文は書かない)。
+`ByteArray` または `String` (UTF-8) を content-addressed blob として create-only で保存する。同一内容の再保存は idempotent。hash 不一致の既存 blob は `Failure["BlobCorruption", ...]` で fail-closed。それ以外の型は `Failure["UnsupportedBlobData", ...]`。"Blob" の鍵の組が強制されていれば本体と `.meta.json` を暗号化して書く (平文は書かない)。
 → `<|"Status" -> "OK", "Hash" -> hex, "BlobRef" -> "blob:sha256:hex", "Path" -> path, "Existed" -> True|False|>` | Failure
-Options: `"Meta" -> <||>` (meta.json に保存するメタデータ Association)
+Options: `"Meta" -> <||>` (meta.json に保存するメタデータ Association。既存の meta.json は上書きしない)
 
 ### SourceVaultReadBlob[hashOrRef] → Association
 `SourceVaultCommitBlob` の読み出し対。content-addressed blob を読み、読み出し時に hash を再計算して検証した bytes を返す。不一致は `"BlobCorruption"` で fail-closed。暗号化 blob (`.sve`) は atrest で検証・復号する。main kernel 用 storage primitive であり MCP / 低trust へは公開しない。
 `hashOrRef` 形式: `"blob:sha256:<hex>"` / `"sha256:<hex>"` / `<hex64>` / `"sv://hash/sha256/<hex>"`。
 → `<|"Status" -> "OK", "Hash" -> hex, "Bytes" -> ByteArray, "Path" -> path, "Encrypted" -> True|False, "Meta" -> assoc|>` | `<|"Status" -> "Error", "Reason" -> "BadHash"|"BlobNotFound"|"BlobReadFailed"|"BlobCorruption"|(atrest の tag), ...|>`
 
-### SourceVaultBlobRefs[hash, opts] → Association
-blob hash を参照する snapshot / event を走査して参照元を返す。暗号化 snapshot (`.json.sve`) も復号して見る。読めなかったファイルは `Unreadable` に数え、`Complete -> False` になる。
+### SourceVaultBlobRefs[hash] → Association
+blob hash を参照する snapshot / event を走査して参照元を返す。暗号化 snapshot (`.json.sve`) も復号して見る。読めなかったファイルは `Unreadable` に数え、`Complete -> False` になる。全 snapshot / event を読むので重い。
 `hash` 形式: hex / `"sha256:hex"` / `"blob:sha256:hex"`。
 → `<|"Hash" -> hex, "RefCount" -> n, "Refs" -> {path, ...}, "Unreadable" -> n, "Complete" -> True|False|>`
 
@@ -221,8 +225,9 @@ blob hash を参照する snapshot / event を走査して参照元を返す。�
 
 ### SourceVaultResolveArtifactContent[uriOrId, opts]
 deposit 済み artifact の内容を PrivacyLevel 付きで解決する main-kernel sanctioned reader。`sv://artifact/<id>` / bare `<id>` は DerivedArtifact snapshot → blob を辿り、`sv://hash/sha256/<hex>` / `"blob:sha256:<hex>"` は blob 直接参照する (この場合 PrivacyLevel は fail-closed 既定)。生データを PrivacyLevel なしで返すことはなく、PrivacyLevel 欠落時は既定値 (0.85) に fail-closed。サンクションされた表示経路は `NBAccess`NBInsertArtifactCell` (privacy marking 付きノートブック表示) であり、MCP / 低trust projection へは公開しない。
-→ `<|"Status" -> "OK"|"Error", "ArtifactId" -> id|Missing, "Ref" -> ref, "MediaKind" -> "Image"|"Video"|"Text"|"Binary", "MediaType" -> mt, "PrivacyLevel" -> level, "Bytes" -> ByteArray | "Text" -> str, "File" -> path|Missing, "Filename" -> name|Missing|>`
-Options: `"Materialize" -> Automatic` (`Automatic` は Video/Binary のみ vault 内 `materialized/` へ content-addressed にファイル化。`True` で常にファイル化、`False` でしない)
+→ `<|"Status" -> "OK", "ArtifactId" -> id|Missing, "Ref" -> ref, "MediaKind" -> "Image"|"Video"|"Text"|"Binary", "MediaType" -> mt, "PrivacyLevel" -> level, "Bytes" -> ByteArray | "Text" -> str, "File" -> path|Missing, "Filename" -> name|Missing|>` (blob を持たない text artifact は `"Text"`、他は `"Bytes"`)
+→ 失敗: `<|"Status" -> "Error", "Reason" -> "BadURI"|"ArtifactNotFound"|(ReadBlob の Reason), ...|>`
+Options: `"Materialize" -> Automatic` (`Automatic` は Video/Binary のみ vault 内 `materialized/` へ content-addressed にファイル化。`True` で常にファイル化、`False` でしない。blob を持たない text artifact はファイル化しない)
 MediaKind 判定: `image/gif` は Video 扱い、`image/*` → Image、`video/*` → Video、`text/*` / `application/json` → Text、他は Binary。
 元の blob が暗号化されている場合、ファイル化は Dropbox 下ではなく atrest の表示用置き場 (`SourceVaultAtRestViewFile`、期限切れで削除) に置く。atrest が無ければ `Missing["MaterializeFailed"]`。
 
@@ -235,19 +240,20 @@ NBAccess は `SourceVault*` head を承認不要 (trusted package) として扱�
 key 別 rate limit 設定。既定: Ingest 120/h, ComfyUISubmit 60/h, Default 600/h。未定義 key は `"Default"` を使う。意図的な一括処理は window を待つか limit を上げる。
 
 ### SourceVaultRateLimit[key] → Association
-key の sliding-window 実行回数を記録し、上限内なら許可、超過なら拒否を返す (カーネル内 in-memory)。`SourceVaultIngest` / `SourceVaultComfyUIQueuePrompt` 等の高コスト公開関数が entry で呼ぶ。
+key の sliding-window 実行回数を記録し、上限内なら許可、超過なら拒否を返す (カーネル内 in-memory)。`SourceVaultIngest` / `SourceVaultComfyUIQueuePrompt` 等の高コスト公開関数が entry で呼ぶ。key が String でない呼び出しは `<|"Allowed" -> True, "Key" -> "?", "Count" -> 0|>`。
 → 許可: `<|"Allowed" -> True, "Key" -> key, "Count" -> n, "Limit" -> lim, "WindowSeconds" -> win|>`
 → 超過: `<|"Allowed" -> False, "Key" -> key, "Count" -> n, "Limit" -> lim, "WindowSeconds" -> win, "Hint" -> ...|>`
 
 ## Pointer (§17.12.7)
 
-### SourceVaultAtomicUpdatePointer[name, value, opts] → Association | Failure
-pointer を更新する。内部で `"active-pointer:<name>"` lock を取得し、pointer event を追加して `active.json` cache を更新する。
+### SourceVaultAtomicUpdatePointer[name, value] → Association | Failure
+pointer を更新する。内部で `"active-pointer:<name>"` lock を取得し、pointer event を追加して `active.json` cache を更新する。`value` は JSON 化できる値にする。
 → `<|"Status" -> "OK", "Name" -> name, "Sequence" -> n, "Value" -> value, "EventRef" -> "evt:..."|>`
 
-### SourceVaultPointerReplay[name, opts] → Association | Failure
-pointer event を replay し、最大 `Sequence` の digest 検証済み値を返す。
-→ `<|"Status" -> "OK"|"Empty", "Value" -> v, "Sequence" -> n, "EventCount" -> total, "ValidCount" -> valid, "CacheConsistent" -> True|False, "SequenceDuplicated" -> True|False|>`
+### SourceVaultPointerReplay[name] → Association | Failure
+pointer event を replay し、最大 `Sequence` の digest 検証済み値を返す。全 event が破損していれば `Failure["PointerAllEventsCorrupt", ...]`。
+→ `<|"Status" -> "OK", "Value" -> v, "Sequence" -> n, "EventCount" -> total, "ValidCount" -> valid, "CacheConsistent" -> True|False, "SequenceDuplicated" -> True|False|>`
+→ event 無し: `<|"Status" -> "Empty", "Value" -> Missing["NoPointer"], "Sequence" -> 0, "EventCount" -> 0, "CacheConsistent" -> True|>`
 
 ### SourceVaultPointerHistory[name] → List[Association]
 pointer の digest 検証済み event 履歴を `Sequence` 昇順で返す。各要素: `<|"Sequence" -> n, "Value" -> v, "CreatedAtUTC" -> s|>`。rollback 等で前版を辿るのに使う。
@@ -261,25 +267,25 @@ in-flight blob 保護の既定 grace period (秒) を返す。既定値 86400 (2
 削除せずに GC 候補 blob を報告する。`SourceVaultRunGC["ConfirmDelete" -> False, opts]` と同じ。
 
 ### SourceVaultRunGC[opts]
-未参照かつ retention 期限切れの blob を回収する。grace period 内の blob / in-flight write / replay 失敗 vault は削除しない (fail-closed)。実削除前に `SourceVaultCheckVaultConsistency["Quick" -> True]` を実行し、不健全な vault では GC しない。暗号化した snapshot / blob (`.sve`) が 1 つでもある間は GC を止める (参照走査が暗号文を取りこぼして、暗号化 snapshot からしか参照されない blob を消すのを防ぐため)。
-→ `<|"Status" -> "DryRun"|"Deleted"|"Skipped", "Candidates" -> [...], "Deleted" -> [hex, ...], "ProtectedByInFlightWrite" -> [...], "GraceSeconds" -> n, "Confirmed" -> True|False|>`
+未参照かつ retention 期限切れの blob を回収する (既定は dry-run)。grace period 内の blob / in-flight write / replay 失敗 vault は削除しない (fail-closed)。実行前に `SourceVaultCheckVaultConsistency["Quick" -> True]` を実行し、不健全な vault では GC しない。暗号化した snapshot / blob (`.sve`) が 1 つでもある間は GC を止める (参照走査が暗号文を取りこぼして、暗号化 snapshot からしか参照されない blob を消すのを防ぐため)。
+→ `<|"Status" -> "DryRun"|"Deleted", "Candidates" -> {<|"Hash", "Path", "AgeSeconds"|>, ...}, "Deleted" -> {hex, ...}, "ProtectedByInFlightWrite" -> {...}, "GraceSeconds" -> n, "Confirmed" -> True|False|>`
 → Skipped: `<|"Status" -> "Skipped", "Reason" -> "VaultNotHealthy"|"AtRestGCPaused", ...|>` (VaultNotHealthy では `"Consistency"` を含む)
 Options: `"ConfirmDelete" -> False` (True にしないと実削除しない), `"GraceSeconds" -> Automatic` (Automatic は `SourceVaultGCGracePeriod[]` の値)
 
-### SourceVaultRetentionPlan[scope, opts] → Association
+### SourceVaultRetentionPlan[scope] → Association
 blob 群の参照状態と retention 判定の計画を返す (削除しない)。`scope` は既定 `All`。現状は判定処理には使われず戻り値にそのままエコーされるのみ (常に全 blob が計画対象)。
-→ `<|"Status" -> "OK", "Scope" -> scope, "BlobCount" -> n, "Plan" -> [{<|"Hash", "RefCount", "Referenced", "AgeSeconds"|>}, ...]|>`
+→ `<|"Status" -> "OK", "Scope" -> scope, "BlobCount" -> n, "Plan" -> {<|"Hash", "RefCount", "Referenced", "AgeSeconds"|>, ...}|>`
 
 ## Consistency / Test (§17.12.11)
 
 ### SourceVaultCheckVaultConsistency[opts]
-vault の不変条件を検査し報告を返す。検査項目: event digest 一致 / EventID 一意 / pointer sequence 単調 / cache 整合 / blob hash 整合 (quick でない場合) / orphan tmp / stale lock。
-→ `<|"Status" -> "OK", "Healthy" -> True|False, "EventCount" -> n, "EventIdUnique" -> True|False, "EventDigestMismatches" -> [...], "EventIdCollisions" -> [...], "SidecarMissing" -> [...], "PointerIssues" -> [...], "BlobHashMismatches" -> [...], "OrphanTmp" -> [...], "StaleLocks" -> [...], "Quick" -> True|False|>`
+vault の不変条件を検査し報告を返す。検査項目: event digest 一致 / EventID 一意 / pointer sequence 単調 / cache 整合 / blob hash 整合 (quick でない場合) / orphan tmp / stale lock。`"Healthy"` は EventID 一意・digest 一致・collision 無し・blob hash 一致・pointer 問題無しで決まる (SidecarMissing / OrphanTmp / StaleLocks は影響しない)。全 event を読むので重い。
+→ `<|"Status" -> "OK", "Healthy" -> True|False, "EventCount" -> n, "EventIdUnique" -> True|False, "EventDigestMismatches" -> {...}, "EventIdCollisions" -> {...}, "SidecarMissing" -> {...}, "PointerIssues" -> {<|"Pointer", "Issue" -> "ReplayFailed"|"SequenceDuplicated"|"CacheInconsistent"|>, ...}, "BlobHashMismatches" -> {...}, "OrphanTmp" -> {...}, "StaleLocks" -> {...}, "Quick" -> True|False|>`
 Options: `"Quick" -> False` (True にすると blob hash 整合チェックをスキップして高速化)
 
 ### SourceVaultConcurrentWriteTest[opts]
-append / blob / pointer の並行書込と idempotency / collision 検出を検証する。内部で `SourceVaultCheckVaultConsistency[]` を実行する。
-→ `<|"Status" -> "OK", "Passed" -> True|False, "Criteria" -> <|"NoEventIdCollisionInBulk", "IdempotentRetry", "CollisionDetected", "BlobIdempotent", "PointerSequenceOK", "ConsistencyHealthy"|>, "Processes" -> n, "PerProcessEvents" -> n, "Parallel" -> True|False, "BulkEventsWritten" -> n, "Consistency" -> ...|>`
+append / blob / pointer の並行書込と idempotency / collision 検出を検証する。内部で `SourceVaultCheckVaultConsistency[]` を実行する。現在の vault に試験用の event / blob / pointer を実際に書くので、試験用 root で実行する。
+→ `<|"Status" -> "OK", "Passed" -> True|False, "Criteria" -> <|"NoEventIdCollisionInBulk", "IdempotentRetry", "CollisionDetected", "BlobIdempotent", "PointerSequenceOK", "ConsistencyHealthy"|>, "Processes" -> n, "PerProcessEvents" -> n, "Parallel" -> True|False, "BulkEventsWritten" -> n, "Consistency" -> ...|>` | Failure (root 未解決)
 Options: `"Processes" -> 2` (仮想プロセス数), `"PerProcessEvents" -> 100` (プロセスあたり event 数), `"Parallel" -> False` (True かつ parallel kernel 存在時に `ParallelTable` を使用)
 
 ## 識別子フォーマット
@@ -304,3 +310,5 @@ Options: `"Processes" -> 2` (仮想プロセス数), `"PerProcessEvents" -> 100`
 - 開いたままの write stream は Dropbox 同期を止め conflicted copy を生む。top-level / tick 境界で `SourceVaultReleaseFileStreams[]` を呼べる状態を保つこと (書込み操作の途中では呼ばない)。ScheduledTask / polling tick から呼ぶ場合は `"MinAgeSeconds"` を指定し、使用中の stream を閉じてカーネルを落とさないこと。
 - 主体 (`$SourceVaultPrincipal`) は未束縛なら最も制限的な Model 扱い (fail-closed)。自己申告ではなくこの変数から権限を導く。
 - 暗号化 (`.sve`) 済みの snapshot / blob がある間は `SourceVaultRunGC` が停止する (`AtRestGCPaused`)。
+- 暗号化ファイル (`.sve`) の読み出しには SourceVault_atrest.wl が必要で、平文へ黙って戻らない。書き込みは強制対象の分類だけを暗号化する (atrest 未ロードなら平文)。
+- event の読み出しは `SourceVaultTransactionLog` を `"EventClass"` か `"Since"` で絞って呼ぶ。

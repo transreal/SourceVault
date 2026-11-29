@@ -2724,6 +2724,18 @@ iWGWatchTick[] := Module[{now = AbsoluteTime[]},
     Quiet @ Check[SourceVaultWebGuardProcessPending[], Null]];
   Null];
 
+(* 2026-11-28: 共有 tick の "DueFn" (カーネルだけ、FE に触らない)。False の回は共有 tick が
+   FE への probe も送らない。probe (RunInline の処理ごと・3 秒ごと) が、所有者がノートを開いたときの
+   FE の同期の頼みと待ち合って FE ごと止まった (strixhalo128 15:06)。
+   10 秒ごとに未決の request をファイルだけで見て、無ければ False。無いと分かった回は
+   $iWGWatchLastAt を進めるので、見に行く間隔は今までと同じ 10 秒。読み損ねたら True (本体に任せる) *)
+iWGWatchDueQ[] := Module[{now = AbsoluteTime[]},
+  Which[
+    now - $iWGWatchLastAt < 10, False,
+    TrueQ[Quiet @ Check[SourceVaultWebGuardPendingRequests[] === {}, False]],
+      $iWGWatchLastAt = now; False,
+    True, True]];
+
 iWGClaudeSym[base_String] :=
   Module[{nm = Join[Names["ClaudeCode`" <> base], Names[base]]},
     If[Length[nm] == 0, $Failed, Symbol[First[nm]]]];
@@ -2733,7 +2745,8 @@ SourceVaultWebGuardStartPendingWatch[] := Module[{reg = iWGClaudeSym["ClaudeRegi
   If[Quiet @ Check[
       reg[$iWGWatchKey, Function[Null, iWGWatchTick[]],
         "Phase" -> "SourceVaultWebGuard", "Caller" -> "SourceVaultWebGuard",
-        "Priority" -> 1, "Suppressible" -> True, "RunInline" -> True];
+        "Priority" -> 1, "Suppressible" -> True, "RunInline" -> True,
+        "DueFn" -> Function[Null, iWGWatchDueQ[]]];
       True, False],
     $iWGWatchRegistered = True];
   <|"Status" -> "Registered", "Key" -> $iWGWatchKey, "Watching" -> TrueQ[$iWGWatchRegistered]|>];

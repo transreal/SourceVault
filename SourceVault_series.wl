@@ -47,8 +47,9 @@ SourceVaultMailWorkAct::usage =
 SourceVaultMailWorkAccept::usage =
   "SourceVaultMailWorkAccept[ref, via] \:306f\:63d0\:6848\:3092\:63a1\:7528\:3057\:3066\:5b9f\:969b\:306e\:4f5c\:696d\:306e\:5165\:308c\:7269\:3092\:4f5c\:308b\:3002via \"Notebook\" \:306f\:7d99\:627f\:30ce\:30fc\:30c8\:30d6\:30c3\:30af (\:904e\:53bb\:306e\:56de\:306e\:95a2\:9023\:8cc7\:6599\:306e\:4e00\:89a7\:3064\:304d\:3002\:6dfb\:4ed8\:306e\:3042\:308b\:30e1\:30fc\:30eb\:3068\:7e70\:308a\:8fd4\:3059\:696d\:52d9\:306e\:9805\:76ee\:306f <\:65e5\:4ed8>-<\:984c\:540d> \:306e\:30d5\:30a9\:30eb\:30c0\:3092\:4f5c\:3063\:3066\:305d\:306e\:4e2d\:306b\:7f6e\:304f) \:3092 \
 $onWork \:306b\:4f5c\:308a\:3001\"Todo\" \:306f\:5358\:72ec todo \:3092\:4f5c\:308a\:3001\"Reply\" \:306f\:8fd4\:4fe1\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:3092\:958b\:304f\:3002\:3069\:308c\:3082\:53f0\:5e33\:306b Accept \:3092\:8a18\:9332\:3057\:3001\:9805\:76ee\:306f\:300c\:51e6\:7406\:4e2d\:300d\:306b\:306a\:308b\:3002\
-\:4f1a\:8b70\:306e\:3088\:3046\:306b\:5e74\:306b\:4f55\:5ea6\:3082\:958b\:304b\:308c\:308b\:696d\:52d9 (\:4ef6\:540d\:306b\:958b\:50ac\:65e5\:304c\:66f8\:304b\:308c\:308b\:3002$SourceVaultSeriesEventMinPerYear) \:306f\:3001\:30a4\:30d9\:30f3\:30c8\:3054\:3068\:306e\:30d5\:30a9\:30eb\:30c0 <\:958b\:50ac\:65e5>-<\:540d\:524d> (\:4f8b 20261120-\:5168\:5b66\:6559\:6388\:4f1a) \:306b\:7f6e\:304d\:3001\
-\:540c\:3058\:30a4\:30d9\:30f3\:30c8\:306e\:30e1\:30fc\:30eb (\:518d\:9001\:30fb\:8cc7\:6599) \:3060\:3051\:304c\:540c\:3058\:30d5\:30a9\:30eb\:30c0\:3092\:4f7f\:3046\:3002\:5225\:306e\:65e5\:306e\:30a4\:30d9\:30f3\:30c8\:306e\:30d5\:30a9\:30eb\:30c0\:306f\:4f7f\:308f\:306a\:3044\:3002";
+\:4f1a\:8b70\:306e\:3088\:3046\:306b\:5e74\:306b\:4f55\:5ea6\:3082\:958b\:304b\:308c\:308b\:696d\:52d9 (\:4ef6\:540d\:306b\:958b\:50ac\:65e5\:304b\:56de\:6570\:300c\:7b2cN\:56de\:300d\:304c\:66f8\:304b\:308c\:308b\:3002$SourceVaultSeriesEventMinPerYear) \:306f\:3001\:30a4\:30d9\:30f3\:30c8\:3054\:3068\:306e\:30d5\:30a9\:30eb\:30c0 <\:958b\:50ac\:65e5>-<\:540d\:524d> (\:4f8b 20261120-\:5168\:5b66\:6559\:6388\:4f1a) \:306b\:7f6e\:304d\:3001\
+\:540c\:3058\:30a4\:30d9\:30f3\:30c8\:306e\:30e1\:30fc\:30eb (\:518d\:9001\:30fb\:8cc7\:6599\:30fb\:8b70\:4e8b\:8981\:65e8) \:3060\:3051\:304c\:540c\:3058\:30d5\:30a9\:30eb\:30c0\:3092\:4f7f\:3046\:3002\:5225\:306e\:56de\:306e\:30a4\:30d9\:30f3\:30c8\:306e\:30d5\:30a9\:30eb\:30c0\:306f\:4f7f\:308f\:306a\:3044\:3002\:56de\:6570\:3060\:3051\:304c\:4ef6\:540d\:306b\:3042\:308b\:4f1a\:8b70\:306e\:958b\:50ac\:65e5\:306f\:3001\:305d\:306e\:56de\:306e\:30e1\:30fc\:30eb\:306e\:6982\:8981\:3068\:672c\:6587\:304b\:3089\:8aad\:3080 \
+(\:958b\:50ac\:306e\:77e5\:3089\:305b\:304c\:66f8\:3044\:305f\:65e5\:3002\:3069\:306e\:30e1\:30fc\:30eb\:3082\:65e5\:4ed8\:3092\:66f8\:3044\:3066\:3044\:306a\:3051\:308c\:3070 <\:30e1\:30fc\:30eb\:306e\:65e5\:4ed8>-\:7b2cN\:56de<\:540d\:524d>)\:3002$onWork \:306e\:30d5\:30a9\:30eb\:30c0\:304c\:696d\:52d9\:306e\:30a4\:30d9\:30f3\:30c8\:3092\:300c\:7b2cN\:56de \:2026\:300d\:306e\:30b5\:30d6\:30d5\:30a9\:30eb\:30c0\:3067\:6301\:3063\:3066\:3044\:308b\:3068\:304d\:306f\:3001\:305d\:306e\:56de\:306e\:30b5\:30d6\:30d5\:30a9\:30eb\:30c0\:306b\:7f6e\:304f\:3002";
 
 SourceVaultMailWorkEvents::usage =
   "SourceVaultMailWorkEvents[] \:306f\:53f0\:5e33\:306e\:51fa\:6765\:4e8b (\:5168\:6a5f\:68b0\:5206) \:3092\:6642\:523b\:9806\:306b\:8fd4\:3059\:3002";
@@ -65,7 +66,8 @@ SourceVaultSeriesDiscover::usage =
 SourceVaultSeriesRelated::usage =
   "SourceVaultSeriesRelated[ref, opts] \:306f\:3001\:4f5c\:696d\:9805\:76ee (RecordId \:304b WorkId) \:306b\:5bfe\:5fdc\:3059\:308b\:904e\:53bb\:306e\:56de\:3068\:3001\:305d\:306e\:56de\:306e\:5bfe\:5fdc (\:8fd4\:4fe1\:30fb\:30ce\:30fc\:30c8\:30fbtodo\:30fb\:78ba\:8a8d\:306e\:307f)\:3001\
 \:984c\:540d\:306e\:8fd1\:3044\:4f5c\:696d\:30ce\:30fc\:30c8\:3092\:8fd4\:3059 (\:6587\:66f8 04 6.1 \:7bc0)\:3002\:78ba\:8a8d\:3057\:3066\:3044\:306a\:3044\:7cfb\:5217\:306b\:3088\:308b\:5bfe\:5fdc\:306b\:306f \"MatchStatus\" -> \"Proposed\" \:304c\:4ed8\:304f\:3002\
-\"Event\" \:306f\:3001\:3053\:306e\:30e1\:30fc\:30eb\:306e\:30a4\:30d9\:30f3\:30c8 (\:4ef6\:540d\:306e\:958b\:50ac\:65e5\:3068\:540d\:524d\:3067\:6c7a\:307e\:308b): <|\"Kind\" -> \"Dated\" | \"Year\", \"Name\", \"Date\", \"Key\", \"Events\"|>\:3002\
+\"Event\" \:306f\:3001\:3053\:306e\:30e1\:30fc\:30eb\:306e\:30a4\:30d9\:30f3\:30c8 (\:4ef6\:540d\:306e\:958b\:50ac\:65e5\:304b\:56de\:6570\:300c\:7b2cN\:56de\:300d\:3068\:3001\:540d\:524d\:3067\:6c7a\:307e\:308b): <|\"Kind\" -> \"Dated\" | \"Year\", \"Name\", \"Date\", \"DateFrom\", \"DateKnown\", \"Ordinal\", \"Key\", \"Events\"|>\:3002\
+\"DateFrom\" \:306f\:958b\:50ac\:65e5\:306e\:51fa\:3069\:3053\:308d: \"Title\" (\:4ef6\:540d)\:3001\"Announced\" (\:958b\:50ac\:306e\:77e5\:3089\:305b\:306e\:6982\:8981\:30fb\:672c\:6587)\:3001\"LookedBack\" (\:5f8c\:306e\:30e1\:30fc\:30eb\:306e\:6982\:8981\:30fb\:672c\:6587)\:3001\"Sequence\" (\:524d\:5f8c\:306e\:56de\:306e\:3042\:3044\:3060\:306b\:3042\:308b\:65e2\:5b58\:306e\:30d5\:30a9\:30eb\:30c0)\:3001\"Unknown\" (\:3069\:3053\:306b\:3082\:7121\:3044\:3002\"DateKnown\" -> False)\:3002\
 \"Dated\" (\:5e74\:306b\:4f55\:5ea6\:3082\:958b\:304b\:308c\:308b\:4f1a\:8b70\:306a\:3069) \:3067\:306f \"Events\" \:306b\:540c\:3058\:540d\:524d\:306e\:30a4\:30d9\:30f3\:30c8\:3092\:65b0\:3057\:3044\:9806\:306b\:4e26\:3079\:3001\:305d\:308c\:305e\:308c\:306e\:958b\:50ac\:65e5\:30fb\:30e1\:30fc\:30eb\:30fb\:30d5\:30a9\:30eb\:30c0 ($onWork \:304b $offWork \:306e\:5e74\:5ea6\:306e\:30d5\:30a9\:30eb\:30c0) \:3092\:6301\:3064\:3002\
 \:305d\:306e\:3068\:304d \"OccurrenceKey\" \:3068 \"Previous\" \:306e \"Key\" \:306f\:958b\:50ac\:65e5 (\:4f8b \"2026-11-20\")\:3002";
 
@@ -78,7 +80,7 @@ SourceVaultWorkPathOpen::usage =
   "SourceVaultWorkPathOpen[path] \:306f path \:3092\:958b\:304f\:3002\:66f8\:304b\:308c\:305f\:5834\:6240\:306b\:7121\:3051\:308c\:3070 SourceVaultWorkPathResolve \:3067\:4eca\:306e\:5834\:6240\:3092\:63a2\:3057\:3066\:958b\:304d\:3001\:898b\:3064\:304b\:3089\:306a\:3051\:308c\:3070\:305d\:3046\:77e5\:3089\:305b\:308b\:3002\
 \:30bf\:30b9\:30af\:306e\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306e\:300c\:30a4\:30d9\:30f3\:30c8\:300d\:300c\:95a2\:9023\:8cc7\:6599\:300d\:300c\:95a2\:9023\:30d5\:30a1\:30a4\:30eb\:300d\:306e\:30dc\:30bf\:30f3\:306f\:3053\:308c\:3092\:547c\:3076\:306e\:3067\:3001\:30d5\:30a9\:30eb\:30c0\:304c $offWork \:3078\:79fb\:3063\:3066\:3082\:30ea\:30f3\:30af\:306f\:5207\:308c\:306a\:3044\:3002";
 $SourceVaultSeriesEventMinPerYear::usage =
-  "$SourceVaultSeriesEventMinPerYear: \:696d\:52d9\:306e\:540c\:3058\:540d\:524d\:306e\:30e1\:30fc\:30eb\:306e\:4ef6\:540d\:304c\:30011 \:3064\:306e\:5e74\:5ea6\:306b\:3053\:306e\:6570\:4ee5\:4e0a\:306e\:9055\:3046\:65e5\:4ed8 (\:958b\:50ac\:65e5) \:3092\:66f8\:3044\:3066\:3044\:308c\:3070\:3001\:305d\:306e\:696d\:52d9\:3092\:300c\:65e5\:4ed8\:306e\:3042\:308b\:30a4\:30d9\:30f3\:30c8\:300d\
+  "$SourceVaultSeriesEventMinPerYear: \:696d\:52d9\:306e\:540c\:3058\:540d\:524d\:306e\:30e1\:30fc\:30eb\:306e\:4ef6\:540d\:304c\:30011 \:3064\:306e\:5e74\:5ea6\:306b\:3053\:306e\:6570\:4ee5\:4e0a\:306e\:9055\:3046\:65e5\:4ed8 (\:958b\:50ac\:65e5) \:304b\:56de\:6570 (\:7b2cN\:56de) \:3092\:66f8\:3044\:3066\:3044\:308c\:3070\:3001\:305d\:306e\:696d\:52d9\:3092\:300c\:65e5\:4ed8\:306e\:3042\:308b\:30a4\:30d9\:30f3\:30c8\:300d\
 (\:4f1a\:8b70\:306e\:3088\:3046\:306b\:5e74\:306b\:4f55\:5ea6\:3082\:958b\:304b\:308c\:308b\:3082\:306e) \:3068\:3057\:3066\:6271\:3044\:3001\:30d5\:30a9\:30eb\:30c0\:3092\:30a4\:30d9\:30f3\:30c8\:3054\:3068 (<\:958b\:50ac\:65e5>-<\:540d\:524d>) \:306b\:4f5c\:308b (\:65e2\:5b9a 3)\:3002\
 \:305d\:308c\:3088\:308a\:5c11\:306a\:3044\:696d\:52d9 (\:5e74\:306b 1 \:5ea6\:306e\:5171\:901a\:30c6\:30b9\:30c8\:306a\:3069) \:306f\:3001\:5e74\:5ea6\:3054\:3068\:306b 1 \:3064\:306e\:30d5\:30a9\:30eb\:30c0\:3092\:4f7f\:3046\:3002";
 
@@ -624,9 +626,11 @@ iSVSREmbedKey[text_String] := iSVSRHash[ToString[iSVSREmbedModelTag[]] <> "\n" <
 iSVSREmbedHaveQ[text_String] := KeyExistsQ[$iSVSREmbedCache["Vectors"], iSVSREmbedKey[text]];
 
 (* stored vectors of the texts (a list of real vectors or Missing) *)
+(* (when nothing is stored, the texts are not hashed: 0.5 s for the 1,500 documents of a build, 2026-11-25) *)
 iSVSREmbedLookup[texts_List] := (iSVSREmbedCacheLoad[];
-  With[{v = Lookup[$iSVSREmbedCache["Vectors"], iSVSREmbedKey[#], Missing[]]},
-    If[Head[v] === NumericArray, Normal[v], Missing["NotEmbedded"]]] & /@ texts);
+  If[Length[$iSVSREmbedCache["Vectors"]] === 0, ConstantArray[Missing["NotEmbedded"], Length[texts]],
+    With[{v = Lookup[$iSVSREmbedCache["Vectors"], iSVSREmbedKey[#], Missing[]]},
+      If[Head[v] === NumericArray, Normal[v], Missing["NotEmbedded"]]] & /@ texts]);
 
 (* the reason of a failure as a short code, and what the owner can do about it *)
 iSVSREmbedReason[f_] := Which[
@@ -744,8 +748,9 @@ iSVSRLabelCacheSave[] := Module[{p = iSVSRLabelCachePath[], tmp, bytes, strm},
 iSVSRLabelKey[text_String] := iSVSRHash["label\n" <> text, 24];
 (* the stored labels of the documents: a label string or Missing *)
 iSVSRLabelLookup[texts_List] := (iSVSRLabelCacheLoad[];
-  With[{v = Lookup[$iSVSRLabelCache["Labels"], iSVSRLabelKey[#], Missing[]]},
-    If[AssociationQ[v] && StringQ[Lookup[v, "Label", Missing[]]], v["Label"], Missing["NotLabelled"]]] & /@ texts);
+  If[Length[$iSVSRLabelCache["Labels"]] === 0, ConstantArray[Missing["NotLabelled"], Length[texts]],
+    With[{v = Lookup[$iSVSRLabelCache["Labels"], iSVSRLabelKey[#], Missing[]]},
+      If[AssociationQ[v] && StringQ[Lookup[v, "Label", Missing[]]], v["Label"], Missing["NotLabelled"]]] & /@ texts]);
 
 (* a label is a short plain name: one line, no digits, no brackets or quotes, 3 to 30 characters; anything else is dropped *)
 iSVSRLabelClean[x_] := Module[{t},
@@ -879,6 +884,47 @@ iSVSRTermsOfTexts[texts_List] := Module[{low, stop},
         If[StringLength[t] >= 2, StringJoin /@ Partition[Characters[t], 2, 1], {}],
         If[StringLength[t] >= 4, {t}, {}]]] /@ ts], Alternatives @@ stop]] /@ StringSplit[low]];
 
+(* The pairs of title patterns of one sender domain that share two or more terms:
+     {i, j} (i < j) -> {score, shared terms, shared words of the TITLES (words that are not everywhere)}
+   S = the idf weight of the shared terms, C = their number (n x n, sparse), norms = the weight of each pattern's term set.
+   All pairs are computed at once. 2026-11-25: on the owner's store half a million pairs share a term; visiting them one
+   by one (a look-up in a sparse matrix and an Intersection for each) took 5 of the 15 seconds of a build.
+   The values of a sparse matrix X at chosen positions are read as mask*X + mask: the stored values of that sum, less
+   one, stand in the order of the positions (row by row). When the order does not come out so, the values are read one
+   by one. *)
+iSVSRSparseAt[X_, pos_List, n_Integer] := Module[{mask, r},
+  If[pos === {}, Return[{}]];
+  mask = SparseArray[pos -> ConstantArray[1, Length[pos]], {n, n}];
+  r = mask*X + mask;
+  If[Head[r] === SparseArray && r["NonzeroPositions"] === pos, r["NonzeroValues"] - 1, Extract[X, pos]]];
+iSVSRLexPairs[S_, C_, dom_List, norms_List, tterms_List, tIndex_Association] := Module[
+  {n = Length[dom], up, pos, sv, ii, jj, domId, a, b, ge, mn, sel, cv, tv, rulesT, Bt},
+  up = UpperTriangularize[S, 1];
+  pos = up["NonzeroPositions"];
+  If[pos === {}, Return[<||>]];
+  sv = up["NonzeroValues"];
+  (* the same sender domain *)
+  domId = Lookup[AssociationThread[DeleteDuplicates[dom] -> Range[Length[DeleteDuplicates[dom]]]], dom];
+  sel = Pick[Range[Length[pos]], Unitize[domId[[pos[[All, 1]]]] - domId[[pos[[All, 2]]]]], 0];
+  If[sel === {}, Return[<||>]];
+  pos = pos[[sel]]; sv = sv[[sel]];
+  (* two or more shared terms, and both patterns have terms that count *)
+  cv = iSVSRSparseAt[C, pos, n];
+  ii = pos[[All, 1]]; jj = pos[[All, 2]];
+  a = N[norms][[ii]]; b = N[norms][[jj]];
+  ge = UnitStep[a - b];
+  mn = ge*b + (1 - ge)*a;                                   (* the smaller of the two, exactly *)
+  sel = Pick[Range[Length[pos]], UnitStep[cv - 2]*(1 - UnitStep[-mn]), 1];     (* cv >= 2 and mn > 0 *)
+  If[sel === {}, Return[<||>]];
+  pos = pos[[sel]]; sv = sv[[sel]]; cv = cv[[sel]]; mn = mn[[sel]];
+  (* how many words of the TITLES are shared (words that are not everywhere) *)
+  rulesT = Flatten[MapIndexed[Function[{ts, i},
+      If[KeyExistsQ[tIndex, #], {First[i], tIndex[#]} -> 1, Nothing] & /@ ts], tterms]];
+  tv = If[rulesT === {}, ConstantArray[0, Length[pos]],
+    Bt = SparseArray[rulesT, {n, Length[tIndex]}];
+    iSVSRSparseAt[Bt . Transpose[Bt], pos, n]];
+  AssociationThread[pos -> Transpose[{sv/mn, cv, tv}]]];
+
 iSVSRKeyLinks[eps_List, groups_Association, auto_ : False] := Module[
   {maxEnd, keys, n, docs, terms, df, vocab, idf, cap, norms, rulesW, tIndex, M, B, S, C, dom, ids, lex = <||>, sem = <||>,
    etexts, pls, vecs, have, V, G, missing, empty, labs, lab = <||>, parts, tterms},
@@ -911,17 +957,13 @@ iSVSRKeyLinks[eps_List, groups_Association, auto_ : False] := Module[
     M = SparseArray[rulesW, {n, Length[vocab]}];
     B = SparseArray[(First[#] -> 1) & /@ rulesW, {n, Length[vocab]}];
     S = M . Transpose[B]; C = B . Transpose[B];
-    Scan[Function[r, With[{i = r[[1, 1]], j = r[[1, 2]]},
-        If[dom[[i]] === dom[[j]] && C[[i, j]] >= 2 && Min[norms[[i]], norms[[j]]] > 0,
-          lex[{i, j}] = {r[[2]]/Min[norms[[i]], norms[[j]]], C[[i, j]],
-            (* how many words of the TITLES are shared (words that are not everywhere) *)
-            Count[Intersection[tterms[[i]], tterms[[j]]], _?(KeyExistsQ[tIndex, #] &)]}]]], Most[ArrayRules[UpperTriangularize[S, 1]]]]];
+    lex = iSVSRLexPairs[S, C, dom, norms, tterms, tIndex]];
   (* (b) meaning: the stored embeddings of title + summaries. A few new documents are embedded on the way. *)
   etexts = StringTake[StringRiffle[Select[#, # =!= "" &], "\n"], UpTo[800]] & /@ docs;
   If[iSVSREmbedEnabledQ[],
     iSVSREmbedCacheLoad[];
     If[TrueQ[auto] && iSVSREmbedAutoOKQ[],
-      missing = Select[etexts, ! iSVSREmbedHaveQ[#] &];
+      missing = If[Length[$iSVSREmbedCache["Vectors"]] === 0, etexts, Select[etexts, ! iSVSREmbedHaveQ[#] &]];
       If[0 < Length[missing] <= $SourceVaultSeriesEmbedAutoMax, iSVSREmbedCompute[missing, Max[pls], 8.]]];
     vecs = iSVSREmbedLookup[etexts];
     have = Flatten[Position[vecs, _List, {1}, Heads -> False]];
@@ -956,7 +998,9 @@ iSVSRKeyLinks[eps_List, groups_Association, auto_ : False] := Module[
             "Lexical" -> lx[[1]], "Shared" -> lx[[2]], "TitleShared" -> lx[[3]], "Semantic" -> sm, "SameLabel" -> BooleanQ[lb],
             "Basis" -> Which[TrueQ[lb], "Label", wordsQ, "Words", meaningQ, "Meaning", True, None],
             "Auto" -> (TrueQ[lb] || wordsQ || meaningQ)|>,
-          Nothing]]] /@ Union[Keys[lex], Keys[sem], Keys[lab]]),
+          Nothing]]] /@
+      (* a pair that only the words know, below the threshold of a suggestion, gives no link: it is not visited *)
+      Union[Keys[Select[lex, First[#] >= $SourceVaultSeriesSuggestThreshold &]], Keys[sem], Keys[lab]]),
     "KeyDocs" -> etexts, "KeyDocPL" -> Max[pls], "Embedded" -> Length[have],
     "KeyLabels" -> Association[MapThread[If[StringQ[#2], #1 -> #2, Nothing] &, {keys, labs}]],
     "Labelled" -> Count[labs, _String]|>];
@@ -986,14 +1030,51 @@ iSVSRLiveRows[mbox_, days_?NumberQ, now_?NumberQ] :=
         "MBox" -> If[StringQ[mbox], mbox, Automatic], "Limit" -> Automatic], {}]},
       If[ListQ[r], Select[r, AssociationQ], {}]]];
 
-iSVSRStructure[mailsOpt_, mboxOpt_, owner_List, now_?NumberQ] := Module[{key, c, rows, st},
+(* ---- how long the structure of the live index is reused ----
+   A build takes 15 s on the owner's store (2026-11-25: reading the index 4 s, the rows 2 s, the links 8 s). Until that
+   day the structure was thrown away after $iSVSRStructTTL (120 s), so every list of the Routine Work palette that was
+   opened later than two minutes after the last one built it again, and a press of a button looked like a freeze.
+   What a structure is built from can be stamped cheaply: the index files of the mail store (name, size and a checksum of
+   the content: 0.1 s for the 34 MB of the owner's store; the time of a file is not enough, a file rewritten within the
+   same second with the same size would pass), the first day of the window, and -- read after the build, which loads
+   them -- the stored vectors and labels and the settings of the links. While the stamp is the same the structure is the
+   same and is reused, up to $iSVSRStructMaxAge (a net for what the stamp does not see). Within $iSVSRStructTTL it is
+   reused without a look at the stamp, as before. When the index files cannot be listed (no mail layer) only the TTL holds.
+   $iSVSRPerf says what the last call did (seconds; "Reused" or "Built"): the palette writes it into its record. *)
+$iSVSRStructMaxAge = 3600.;
+$iSVSRStructVersion = 2;       (* the form of a stored structure: a structure of another form is not reused after a reload *)
+If[! AssociationQ[$iSVSRPerf], $iSVSRPerf = <||>];
+iSVSRIndexStamp[mbox_, now_] := Module[{files},
+  If[Length[DownValues[SourceVault`Private`iSVMDIndexFiles]] === 0, Return[None]];
+  files = Quiet @ Check[SourceVault`Private`iSVMDIndexFiles[If[StringQ[mbox], mbox, All]], $Failed];
+  If[! ListQ[files], Return[None]];
+  {({#, Quiet @ Check[FileByteCount[#], -1], Quiet @ Check[FileHash[#, "CRC32"], -1]} &) /@ Sort[Select[files, StringQ]],
+    DateList[now - 86400.*$SourceVaultSeriesWindow][[;; 3]]}];
+iSVSRDerivedStamp[] := {$SourceVaultSeriesEmbedding, iSVSREmbedModelTag[], Length[Lookup[$iSVSREmbedCache, "Vectors", <||>]],
+  $SourceVaultSeriesLabeling, Hash[Lookup[$iSVSRLabelCache, "Labels", <||>]],
+  $SourceVaultSeriesLinkThreshold, $SourceVaultSeriesSuggestThreshold, $SourceVaultSeriesSemanticThreshold,
+  $SourceVaultSeriesSemanticSuggestThreshold, $SourceVaultSeriesEmbedAutoMax};
+iSVSRStructure[mailsOpt_, mboxOpt_, owner_List, now_?NumberQ] := Module[{key, c, rows, st, age, ix, t0, t1},
   If[ListQ[mailsOpt], Return[iSVSRBuildStructure[mailsOpt, owner]]];
-  key = {mboxOpt, $SourceVaultSeriesWindow, owner};
+  key = {mboxOpt, $SourceVaultSeriesWindow, owner, $iSVSRStructVersion};
   c = Lookup[$iSVSRStructCache, Key[key], Missing[]];
-  If[AssociationQ[c] && Abs[AbsoluteTime[] - c["BuiltAt"]] < $iSVSRStructTTL, Return[c["Structure"]]];
+  If[AssociationQ[c],
+    age = Abs[AbsoluteTime[] - c["BuiltAt"]];
+    If[age < $iSVSRStructTTL ||
+        (age < $iSVSRStructMaxAge && Lookup[c, "Stamp", None] =!= None &&
+          c["Stamp"] === With[{i = iSVSRIndexStamp[mboxOpt, now]}, If[i === None, None, {i, iSVSRDerivedStamp[]}]]),
+      $iSVSRPerf = <|"Structure" -> "Reused", "StructureAge" -> Round[age]|>;
+      Return[c["Structure"]]]];
+  (* the index is stamped BEFORE it is read: a file that changes during the build makes the next call build again *)
+  ix = iSVSRIndexStamp[mboxOpt, now];
+  t0 = AbsoluteTime[];
   rows = iSVSRLiveRows[mboxOpt, $SourceVaultSeriesWindow, now];
+  t1 = AbsoluteTime[];
   st = iSVSRBuildStructure[rows, owner, True];      (* the live index: a few new documents may be embedded on the way *)
-  $iSVSRStructCache[key] = <|"BuiltAt" -> AbsoluteTime[], "Structure" -> st|>;
+  $iSVSRPerf = <|"Structure" -> "Built", "IndexSeconds" -> Round[t1 - t0, 0.01], "BuildSeconds" -> Round[AbsoluteTime[] - t1, 0.01],
+    "Rows" -> Length[rows], "Episodes" -> Length[st["Episodes"]]|>;
+  $iSVSRStructCache = Append[KeySelect[$iSVSRStructCache, ListQ[#] && Last[#] === $iSVSRStructVersion &],
+    key -> <|"BuiltAt" -> AbsoluteTime[], "Structure" -> st, "Stamp" -> If[ix === None, None, {ix, iSVSRDerivedStamp[]}]|>];
   st];
 
 (* ---------------- context: the other stores, read once per call ---------------- *)
@@ -1111,8 +1192,22 @@ iSVSRNotebookStatus[_] := <|"Status" -> "Missing", "ModAbs" -> 0.|>;
    call a symbol that exists in the next session too. *)
 SourceVault`SourceVaultWorkPathResolve[path_String] := iSVSRResolveWorkPath[path];
 SourceVault`SourceVaultWorkPathResolve[___] := Missing["NotFound"];
+(* Opening a file of the owner's work. A notebook that is open already but hidden is shown and brought to the front
+   (owner, 2026-11-26: the task notebook made from a mail was open and nothing was seen -- its file said Visible->False,
+   written by a hidden save; see NBAccess iNBFileUnhide). Everything else is opened by the system, as before.
+   $iSVSROpenFn is the test seam. *)
+iSVSROpenShown[p_String] := Module[{w = None, abs},
+  If[MatchQ[$iSVSROpenFn, _Function], Return[$iSVSROpenFn[p]]];
+  If[TrueQ[$Notebooks] && StringEndsQ[ToLowerCase[p], ".nb"],
+    abs = ToLowerCase[ExpandFileName[p]];
+    w = SelectFirst[With[{l = Quiet @ Check[Notebooks[], {}]}, If[ListQ[l], l, {}]],
+      Function[x, With[{f = Quiet @ Check[NotebookFileName[x], $Failed]}, StringQ[f] && ToLowerCase[ExpandFileName[f]] === abs]], None]];
+  If[Head[w] === NotebookObject,
+    Quiet[If[(Visible /. Options[w, Visible]) === False, SetOptions[w, Visible -> True]]; SetSelectedNotebook[w]]; w,
+    SystemOpen[p]]];
+iSVSROpenShown[___] := $Failed;
 SourceVault`SourceVaultWorkPathOpen[path_String] := With[{p = iSVSRResolveWorkPath[path]},
-  If[StringQ[p], SystemOpen[p]; p,
+  If[StringQ[p], iSVSROpenShown[p]; p,
     If[TrueQ[$Notebooks], Quiet @ MessageDialog["\:898b\:3064\:304b\:308a\:307e\:305b\:3093 (\:66f8\:304b\:308c\:305f\:5834\:6240\:306b\:3082\:3001$onWork \:3068 $offWork \:306e\:5e74\:5ea6\:306e\:30d5\:30a9\:30eb\:30c0\:306b\:3082\:3042\:308a\:307e\:305b\:3093): " <> path]];
     Missing["NotFound"]]];
 SourceVault`SourceVaultWorkPathOpen[___] := Missing["NotFound"];
@@ -1586,13 +1681,19 @@ iSVSRWorkOptions = {"Mails" -> Automatic, "Interactions" -> Automatic, "Resoluti
   "NotebookLinks" -> Automatic,
   "Now" -> Automatic, "Window" -> Automatic, "MBox" -> Automatic, "States" -> All, "MaxPrivacyLevel" -> 1.0};
 
-iSVSRPrepare[o_Association] := Module[{now, owner, st, ctx},
+iSVSRPrepare[o_Association] := Module[{now, owner, st, ctx, sm, bm, t0 = AbsoluteTime[], t1, t2},
   now = With[{n = Lookup[o, "Now", Automatic]}, If[n === Automatic, iSVSRNow[], With[{a = iSVSRAbs[n]}, If[NumberQ[a], a, iSVSRNow[]]]]];
+  $iSVSRPerf = <||>;
   owner = iSVSROwnerEmails[Lookup[o, "OwnerEmails", Automatic]];
   st = iSVSRStructure[Lookup[o, "Mails", Automatic], Lookup[o, "MBox", Automatic], owner, now];
+  t1 = AbsoluteTime[];
   ctx = iSVSRContext[Append[o, "OwnerList" -> owner], now];
-  <|"Now" -> now, "Structure" -> st, "Context" -> ctx, "Series" -> iSVSRSeriesModel[st, ctx],
-    "Business" -> iSVSRBusinessModel[st, ctx]|>];
+  t2 = AbsoluteTime[];
+  sm = iSVSRSeriesModel[st, ctx]; bm = iSVSRBusinessModel[st, ctx];
+  (* where the time of this call went (seconds): read by the palette's record *)
+  $iSVSRPerf = Join[If[AssociationQ[$iSVSRPerf], $iSVSRPerf, <||>], <|"StructureSeconds" -> Round[t1 - t0, 0.01],
+    "ContextSeconds" -> Round[t2 - t1, 0.01], "ModelSeconds" -> Round[AbsoluteTime[] - t2, 0.01]|>];
+  <|"Now" -> now, "Structure" -> st, "Context" -> ctx, "Series" -> sm, "Business" -> bm|>];
 
 (* facts of every episode of a group are needed for the history; memoized per call *)
 iSVSREvaluate[prep_Association, windowDays_?NumberQ, only_ : All] := Module[
@@ -1681,13 +1782,17 @@ iSVSRLiveStamp[] := Module[{root = iSVSRWorkRoot[], store},
 iSVSRLiveQ[o_Association] := AllTrue[{"Mails", "Interactions", "Resolutions", "Events", "Todos", "OwnerEmails", "OrgEmails",
     "NotebookStatusFunction", "NotebookLinks", "Now"}, Lookup[o, #, Automatic] === Automatic &] && ! NumberQ[$iSVSRNowOverride];
 
+iSVSREvaluateTimed[prep_Association, win_] := Module[{t = AbsoluteTime[], ev},
+  ev = iSVSREvaluate[prep, win];
+  $iSVSRPerf = Append[If[AssociationQ[$iSVSRPerf], $iSVSRPerf, <||>], "EvaluateSeconds" -> Round[AbsoluteTime[] - t, 0.01]];
+  ev];
 iSVSREvaluateFor[o_Association, win_?NumberQ] := Module[{key, c, prep, ev},
   If[! iSVSRLiveQ[o],
-    prep = iSVSRPrepare[o]; Return[<|"Prep" -> prep, "Eval" -> iSVSREvaluate[prep, win]|>]];
+    prep = iSVSRPrepare[o]; Return[<|"Prep" -> prep, "Eval" -> iSVSREvaluateTimed[prep, win]|>]];
   key = {Lookup[o, "MBox", Automatic], win, iSVSRLiveStamp[]};
   c = Lookup[$iSVSREvalCache, Key[key], Missing[]];
   If[AssociationQ[c] && Abs[AbsoluteTime[] - c["At"]] < $iSVSREvalTTL, Return[c["Value"]]];
-  prep = iSVSRPrepare[o]; ev = iSVSREvaluate[prep, win];
+  prep = iSVSRPrepare[o]; ev = iSVSREvaluateTimed[prep, win];
   $iSVSREvalCache = <|key -> <|"At" -> AbsoluteTime[], "Value" -> <|"Prep" -> prep, "Eval" -> ev|>|>|>;
   $iSVSREvalCache[key]["Value"]];
 
@@ -2244,6 +2349,114 @@ iSVSREventName[title_String, words_List] := Module[{t, runs, ws},
     Missing["NoName"], $iSVSREventNameTag]];
 iSVSREventName[___] := Missing["NoName"];
 
+(* ---------------- events named by their number (owner, 2026-11-26) ----------------
+   The mails of the school affairs committee name no day in their titles: "\:7b2c8\:56de\:6559\:52d9\:59d4\:54e1\:4f1a\:306e\:958b\:50ac\:306b\:3064\:3044\:3066", "\:7b2c\:ff17\:56de\:6559\:52d9\:59d4\:54e1\:4f1a\:8b70\:4e8b
+   \:8981\:65e8\:306e\:78ba\:8a8d\:306e\:304a\:9858\:3044". With no date in any title the business counted as one that comes once a year, and the notebook of the
+   8th meeting went into the folder of the 7th (20261030-\:6559\:52d9\:59d4\:54e1\:4f1a). The owner's rule: in $onWork one event has one folder
+   (a folder of its own, or a subfolder where the owner keeps the events of a business under one folder:
+   "20250405-VRChat \:8a08\:7b97\:3068\:81ea\:7136\:96c6\:4f1a/\:7b2c39\:56de \:2026"); notebooks of two events in one folder are rare.
+     - The number in a title ("\:7b2c8\:56de") names the event. The mails of one number that follow one another within
+       $iSVSREventOrdinalGapDays are one event (the numbers begin again every year).
+     - The day of the event: a date in the title of one of its mails; else what its mails say. The announcement names the
+       day; a later mail that came not after that day may move it (a change of the date); a mail that came after it looks
+       back to it (the minutes). Read from the stored summary and, when that names none, from the stored body of the mail
+       (owner's store, 2026-11-26: the summaries of 45 such mails name the day 4 times, the bodies of the announcements
+       every time). No model, nothing leaves the kernel, only the day is kept. $iSVSREventReadBody = False: summaries only.
+     - A business with $SourceVaultSeriesEventMinPerYear or more events (days or numbers) in one academic year is a
+       business of events ("Dated"). *)
+If[! IntegerQ[$iSVSREventOrdinalGapDays], $iSVSREventOrdinalGapDays = 150];
+If[! BooleanQ[$iSVSREventReadBody], $iSVSREventReadBody = True];
+If[! ListQ[$iSVSREventAnnounceWords], $iSVSREventAnnounceWords = {"\:958b\:50ac", "\:62db\:96c6", "\:6848\:5185", "\:65e5\:7a0b"}];
+$iSVSREventBodyBudget = 6;     (* mails read in one call beside those of the event of the mail and of the numbers next to it *)
+$iSVSREventBodyChars = 4000;   (* of a body *)
+$iSVSREventAheadDays = 60;     (* an announcement names a day not later than this after it *)
+$iSVSREventBackDays = 120;     (* a mail looks back to a day not earlier than this before it *)
+iSVSRTitleOrdinal[title_String] := With[{m = StringCases[iSVSRNFKC[title], RegularExpression["\:7b2c\\s*(\\d{1,3})\\s*\:56de"] :> "$1", 1]},
+  If[m === {}, Missing["NoOrdinal"], FromDigits[First[m]]]];
+iSVSRTitleOrdinal[___] := Missing["NoOrdinal"];
+iSVSROrdinalText[n_Integer] := "\:7b2c" <> ToString[n] <> "\:56de";
+iSVSRDay0[a_?NumberQ] := N[AbsoluteTime[Take[DateList[a], 3]]];
+
+(* the stored body of a mail, from the mail layer (weakly bound; the month of the mail is loaded when it is not).
+   $iSVSRMailBodyFn is the test seam. The text is used for the dates it names and is not kept. *)
+iSVSRMailBody[rid_String] := Module[{row, sk, parts, snap, d},
+  If[! TrueQ[$iSVSREventReadBody], Return[Missing["NotRead"]]];
+  If[MatchQ[$iSVSRMailBodyFn, _Function],
+    Return[With[{b = Quiet @ Check[$iSVSRMailBodyFn[rid], Missing[]]}, If[StringQ[b], b, Missing["NoBody"]]]]];
+  If[Length[DownValues[SourceVault`SourceVaultMailSnapshotGet]] === 0 || Length[DownValues[SourceVault`SourceVaultMailSnapshotDecryptBody]] === 0,
+    Return[Missing["NoMailLayer"]]];
+  row = If[Length[DownValues[SourceVault`SourceVaultMailIndexGet]] > 0, Quiet @ Check[SourceVault`SourceVaultMailIndexGet[rid], Missing[]], Missing[]];
+  sk = If[AssociationQ[row], Lookup[row, "ShardKey", Missing[]], Missing[]];
+  parts = If[StringQ[sk], StringSplit[sk, "/"], {}];
+  If[Length[parts] === 2 && Length[DownValues[SourceVault`SourceVaultMailEnsureLoaded]] > 0,
+    Quiet @ Check[SourceVault`SourceVaultMailEnsureLoaded[parts[[1]], parts[[2]]], Null]];
+  snap = Quiet @ Check[SourceVault`SourceVaultMailSnapshotGet[rid], $Failed];
+  If[! AssociationQ[snap], Return[Missing["NoBody"]]];
+  d = Quiet @ Check[SourceVault`SourceVaultMailSnapshotDecryptBody[snap], $Failed];
+  Which[AssociationQ[d] && StringQ[Lookup[d, "Body", Missing[]]], d["Body"], StringQ[d], d, True, Missing["NoBody"]]];
+iSVSRMailBody[___] := Missing["NoBody"];
+
+(* the days a text names, as SourceVault_taskdates.wl reads them (weakly bound): {{day, role}, ...} in the order written *)
+iSVSRTextDates[text_, ref_?NumberQ] := If[! StringQ[text] || text === "" || Names["SourceVault`SourceVaultTaskDateCandidates"] === {}, {},
+  With[{c = Quiet @ Check[Symbol[Identity["SourceVault`SourceVaultTaskDateCandidates"]][StringTake[text, UpTo[$iSVSREventBodyChars]], ref], {}]},
+    If[ListQ[c], Cases[c, a_Association /; ListQ[Lookup[a, "YMD", Missing[]]] :> {N[AbsoluteTime[a["YMD"]]], Lookup[a, "Role", "Unknown"]}], {}]]];
+iSVSRTextDates[___] := {};
+
+(* What one mail says about the day of its event: "F" the day ahead of it (an announcement: the first day it names that
+   is not a deadline; another mail: only a day that is said to be the day of an event), "P" the day of an event it looks
+   back to. The summary first; the body when the summary did not give what a mail of this kind tells. Kept by RecordId
+   (the days and two flags, nothing of the text), also between sessions: LocalState/series/eventdays.wxf (not synced).
+   A mail is read once; reading one costs up to two seconds when its month is not loaded (owner's store, 2026-11-26). *)
+If[! AssociationQ[$iSVSREventDateCache], $iSVSREventDateCache = <||>];
+If[! BooleanQ[$iSVSREventDateDirty], $iSVSREventDateDirty = False];
+iSVSREventDatePath[] := With[{r = Quiet @ Check[SourceVault`$SourceVaultRoots["LocalState"], $Failed]},
+  If[StringQ[r], FileNameJoin[{r, "series", "eventdays.wxf"}], $Failed]];
+iSVSREventDateLoad[] := Module[{p = iSVSREventDatePath[], d},
+  If[$iSVSREventDateLoadedFrom =!= p,
+    d = If[StringQ[p] && FileExistsQ[p], Quiet @ Check[BinaryDeserialize[iSVSRReadBytes[p]], $Failed], $Failed];
+    (* what this session has read already is kept *)
+    $iSVSREventDateCache = Join[If[AssociationQ[d] && AssociationQ[Lookup[d, "Days", Missing[]]], Select[d["Days"], AssociationQ], <||>],
+      If[AssociationQ[$iSVSREventDateCache], $iSVSREventDateCache, <||>]];
+    $iSVSREventDateLoadedFrom = p]];
+iSVSREventDateSave[] := Module[{p = iSVSREventDatePath[], tmp, bytes, strm},
+  If[! TrueQ[$iSVSREventDateDirty] || ! StringQ[p], Return[False]];
+  If[! DirectoryQ[DirectoryName[p]], Quiet @ CreateDirectory[DirectoryName[p], CreateIntermediateDirectories -> True]];
+  bytes = Quiet @ Check[BinarySerialize[<|"Days" -> $iSVSREventDateCache|>], $Failed];
+  If[Head[bytes] =!= ByteArray, Return[False]];
+  tmp = p <> ".tmp" <> ToString[$ProcessID];
+  strm = Quiet @ Check[OpenWrite[tmp, BinaryFormat -> True], $Failed];
+  If[Head[strm] =!= OutputStream, Return[False]];
+  WithCleanup[BinaryWrite[strm, bytes], Quiet @ Close[strm]];
+  $iSVSREventDateDirty = False;
+  Quiet @ Check[RenameFile[tmp, p, OverwriteTarget -> True]; True, False]];
+iSVSRMailEventDates[lead_Association, start_?NumberQ] := Module[
+  {rid = ToString[Lookup[lead, "RecordId", ""]], c, ann, d0 = iSVSRDay0[start], f = Missing["None"], p = Missing["None"], take, res},
+  c = Lookup[$iSVSREventDateCache, rid, Missing[]];
+  If[AssociationQ[c] && c["Read"] === TrueQ[$iSVSREventReadBody], Return[c]];
+  ann = StringContainsQ[ToString[Lookup[lead, "Subject", ""]], Alternatives @@ Select[$iSVSREventAnnounceWords, StringQ]];
+  take = Function[text, With[{ds = iSVSRTextDates[text, start]},
+    If[! NumberQ[f], f = First[Cases[ds, {d_, r_} /; d0 <= d <= d0 + 86400.*$iSVSREventAheadDays && If[ann, r =!= "Deadline", r === "Event"] :> d, {1}, 1], f]];
+    If[! NumberQ[p], p = First[Cases[ds, {d_, "Event"} /; d0 - 86400.*$iSVSREventBackDays <= d < d0 :> d, {1}, 1], p]]]];
+  take[Lookup[lead, "Summary", ""]];
+  If[If[ann, ! NumberQ[f], ! NumberQ[f] && ! NumberQ[p]], take[iSVSRMailBody[rid]]];
+  res = <|"F" -> f, "P" -> p, "Announcement" -> ann, "Read" -> TrueQ[$iSVSREventReadBody]|>;
+  If[Length[$iSVSREventDateCache] > 20000, $iSVSREventDateCache = <||>];
+  If[rid =!= "", $iSVSREventDateCache[rid] = res; $iSVSREventDateDirty = True];
+  res];
+
+(* The day of the event a group of mails is about. mails: <|"S" (when it came), "T" (the date of its title), "Lead"|>, in the
+   order they came. {day, basis}: "Title" | "Announced" | "LookedBack"; {Missing, None} when no mail names it. With read
+   False only the titles count (the mails are not read). *)
+iSVSRMailsEventDay[mails_List, read_ : True] := Module[{d = Missing["NoDate"], xs, ps},
+  With[{t = SelectFirst[mails, NumberQ[#["T"]] &, Missing[]]}, If[AssociationQ[t], Return[{iSVSRDay0[t["T"]], "Title"}]]];
+  If[! TrueQ[read], Return[{Missing["NotRead"], None}]];
+  xs = {iSVSRDay0[#["S"]], iSVSRMailEventDates[#["Lead"], #["S"]]} & /@ mails;
+  (* the announcement names the day; a mail that came not after that day may move it *)
+  Scan[Function[x, If[NumberQ[x[[2]]["F"]] && If[NumberQ[d], x[[1]] <= d, TrueQ[x[[2]]["Announcement"]]], d = x[[2]]["F"]]], xs];
+  If[NumberQ[d], Return[{d, "Announced"}]];
+  ps = Select[#[[2]]["P"] & /@ xs, NumberQ];
+  If[ps === {}, {Missing["NoDate"], None}, {First[Commonest[ps]], "LookedBack"}]];
+
 iSVSREpSubject[ep_Association] := ToString[Lookup[iSVSRLeadRow[ep], "Subject", ""]];
 
 (* the folders directly in a directory, for a short time (the folders of $onWork and of the year folders of $offWork) *)
@@ -2268,50 +2481,151 @@ iSVSREventFolder[name_String, d_?NumberQ] := Module[{on = iSVSRGlobalDir["$onWor
       Select[ToString /@ {y, y + 1, y - 1}, DirectoryQ[FileNameJoin[{off, #}]] &]], StringQ, Missing[]]];
   If[StringQ[hit], <|"Path" -> hit, "Where" -> "OffWork"|>, Missing["NoFolder"]]];
 iSVSREventFolder[___] := Missing["NoFolder"];
+(* the folders <yyyymmdd>-...<name>... of an event name, with the day of their names: in $onWork and in the year folders of
+   $offWork around a day *)
+iSVSREventFoldersOf[name_String, around_?NumberQ] := Module[{on = iSVSRGlobalDir["$onWork"], off = iSVSRGlobalDir["$offWork"],
+    nm = iSVSRBusinessNorm[name], y = iSVSRAcademicYear[around], dirs},
+  If[nm === "", Return[{}]];
+  dirs = Join[If[StringQ[on], {#, "OnWork"} & /@ iSVSRDirFolders[on], {}],
+    If[StringQ[off], Flatten[Function[yy, {#, "OffWork"} & /@ iSVSRDirFolders[FileNameJoin[{off, yy}]]] /@
+      Select[ToString /@ {y, y + 1, y - 1}, DirectoryQ[FileNameJoin[{off, #}]] &], 1], {}]];
+  Cases[dirs, {p_String, w_String} /; StringContainsQ[iSVSRBusinessNorm[FileNameTake[p]], nm] :>
+    With[{m = StringCases[FileNameTake[p], RegularExpression["^(\\d{4})(\\d{2})(\\d{2})"] :> {"$1", "$2", "$3"}, 1]},
+      If[m =!= {} && iSVSRYMDQ[FromDigits /@ First[m]], <|"Path" -> p, "Where" -> w, "Day" -> N[AbsoluteTime[FromDigits /@ First[m]]]|>, Nothing]]]];
+iSVSREventFoldersOf[___] := {};
+(* a folder whose name carries the number of the event ("20250627-\:7b2c4\:56de\:6559\:52d9\:59d4\:54e1\:4f1a"), near the event in time *)
+iSVSREventOrdinalFolder[name_String, n_Integer, around_?NumberQ] := With[{hit = Select[iSVSREventFoldersOf[name, around],
+    Abs[#["Day"] - around] <= 86400.*$iSVSREventOrdinalGapDays &&
+      MemberQ[FromDigits /@ StringCases[iSVSRNFKC[FileNameTake[#["Path"]]], RegularExpression["\:7b2c\\s*(\\d{1,3})\\s*\:56de"] :> "$1"], n] &]},
+  If[hit === {}, Missing["NoFolder"], Append[KeyTake[First[SortBy[hit, Abs[#["Day"] - around] &]], {"Path", "Where"}], "Basis" -> "Number"]]];
+iSVSREventOrdinalFolder[___] := Missing["NoFolder"];
+(* A folder directly in base ($onWork) that keeps the events of a business as subfolders named by their number
+   ("20250405-VRChat \:8a08\:7b97\:3068\:81ea\:7136\:96c6\:4f1a/\:7b2c39\:56de \:2026"): the owner keeps some businesses this way (2026-11-26). Two or more such
+   subfolders make it one. <|"Parent", "Subs" -> {{number, path} ...}, "Digits" (of the numbers, "01" = 2)|> *)
+iSVSREventHierarchy[name_String, base_String] := Module[{nm = iSVSRBusinessNorm[name], hit},
+  If[nm === "" || ! DirectoryQ[base], Return[Missing["NoHierarchy"]]];
+  hit = Function[p, With[{subs = Cases[
+        {StringCases[iSVSRNFKC[FileNameTake[#]], RegularExpression["^\:7b2c\\s*(\\d{1,3})\\s*\:56de"] :> "$1", 1], #} & /@ iSVSRDirFolders[p],
+        {{n_String}, q_String} :> {n, q}]},
+      If[Length[subs] >= 2, <|"Parent" -> p, "Subs" -> ({FromDigits[#[[1]]], #[[2]]} & /@ subs), "Digits" -> Max[StringLength /@ subs[[All, 1]]]|>,
+        Nothing]]] /@ Select[iSVSRDirFolders[base], StringContainsQ[iSVSRBusinessNorm[FileNameTake[#]], nm] &];
+  If[hit === {}, Missing["NoHierarchy"], Last[SortBy[hit, Length[#["Subs"]] &]]]];
+iSVSREventHierarchy[___] := Missing["NoHierarchy"];
+(* The folder of one event. In this order: the subfolder of its number where the owner keeps the events as subfolders; the
+   folder named for its day; the folder of a notebook made for one of its mails; a folder whose name carries its number. *)
+iSVSREventFolderFor[name_String, e_Association, hier_ : Missing["NoHierarchy"]] := Module[{o = Lookup[e, "Ordinal", Missing[]], f = Missing["NoFolder"]},
+  If[IntegerQ[o] && AssociationQ[hier],
+    With[{s = SelectFirst[hier["Subs"], First[#] === o &, Missing[]]},
+      If[ListQ[s], Return[<|"Path" -> Last[s], "Where" -> "OnWork", "Basis" -> "Hierarchy"|>]]]];
+  If[TrueQ[Lookup[e, "DateKnown", True]], f = iSVSREventFolder[name, e["Date"]]];
+  If[! AssociationQ[f], f = iSVSREventMailFolder[Lookup[e, "Mails", {}]]];
+  If[! AssociationQ[f] && IntegerQ[o], f = iSVSREventOrdinalFolder[name, o, e["Date"]]];
+  f];
+iSVSREventFolderFor[___] := Missing["NoFolder"];
 
 (* The event of mail i of a larger business (topic from iSVSRTopicOf); factsOf gives the handling of each mail.
    <|"Kind" -> "Dated" | "Year", "Name", "Date", "DateFrom", "Key", "Year", "DatesPerYear", "Events"|>. For a dated
    business, Events are the events of the same name, newest first: <|"Key", "Date", "Name", "Indices", "Current",
    "Mails", "Folder"|> (the folder of this academic year's and last year's events only). *)
 iSVSREventOf[i_Integer, topic_Association, prep_Association, factsOf_ : (<||> &)] := Module[
-  {eps = prep["Structure"]["Episodes"], words, name, nameN, idx, info, dated, perYear, kind, date, src = "Title", start, near,
-   byDate, events, y0},
+  {eps = prep["Structure"]["Episodes"], words, name, nameN, idx, info, me, cl, clOf, myC, ord, readSet, cday, dayOf, keyOf, perYearF, perYear, kind,
+   date, src = "Title", known = True, start, near, rows, events, y0, hier, cur, nb, lo, hi, between, gap = 86400.*$iSVSREventOrdinalGapDays,
+   need, budget = $iSVSREventBodyBudget, yearEvent},
   words = Select[DeleteDuplicates[{Lookup[topic, "Match", Missing[]], Lookup[topic, "Phrase", Missing[]]}], StringQ];
   If[words === {} || ! (1 <= i <= Length[eps]), Return[Missing["NoEvent"]]];
   name = iSVSREventName[iSVSREpSubject[eps[[i]]], words];
   If[! StringQ[name], Return[Missing["NoEventName"]]];
   nameN = iSVSRBusinessNorm[name];
   idx = Union[Select[Lookup[topic, "Indices", {}], IntegerQ[#] && 1 <= # <= Length[eps] &], {i}];
-  (* the mails of the business that carry the same name, with the date each title names *)
-  info = Function[j, With[{s = iSVSREpSubject[eps[[j]]]}, With[{n = iSVSREventName[s, words]},
-      If[StringQ[n] && iSVSRBusinessNorm[n] === nameN, {j, iSVSRTitleDate[s, eps[[j]]["Start"]]}, Nothing]]]] /@ idx;
-  dated = Select[info, NumberQ[#[[2]]] &];
-  perYear = If[dated === {}, 0,
-    Max[Length[Union[#]] & /@ Values[GroupBy[dated, (iSVSRAcademicYear[#[[2]]] &) -> (Floor[#[[2]]/86400.] &)]]]];
-  kind = If[perYear >= $SourceVaultSeriesEventMinPerYear, "Dated", "Year"];
   start = eps[[i]]["Start"];
-  If[kind === "Year",
-    Return[<|"Kind" -> "Year", "Name" -> name, "Date" -> Missing["Yearly"], "DateFrom" -> None, "Year" -> iSVSRAcademicYear[start],
-      "Key" -> ToString[iSVSRAcademicYear[start]] <> "\:5e74\:5ea6", "DatesPerYear" -> perYear, "Events" -> {}|>]];
-  date = iSVSRTitleDate[iSVSREpSubject[eps[[i]]], start];
-  (* a mail of a dated business that names no date ("\:8cc7\:6599\:306e\:9001\:4ed8"): the event of the same name nearest to it (up to 30 days
-     later or 3 days earlier), else the day of the mail itself *)
-  If[! NumberQ[date],
-    near = Select[dated[[All, 2]], start - 3*86400. <= # <= start + 30*86400. &];
-    {date, src} = If[near =!= {}, {First[SortBy[near, Abs[# - start] &]], "Nearest"},
-      {N[AbsoluteTime[Take[DateList[start], 3]]], "MailDate"}]];
+  (* the mails of the business that carry the same name: when each came, the date and the number its title names *)
+  info = Function[j, With[{s = iSVSREpSubject[eps[[j]]]}, With[{n = iSVSREventName[s, words]},
+      If[StringQ[n] && iSVSRBusinessNorm[n] === nameN,
+        <|"j" -> j, "S" -> eps[[j]]["Start"], "T" -> iSVSRTitleDate[s, eps[[j]]["Start"]], "O" -> iSVSRTitleOrdinal[s],
+          "Lead" -> iSVSRLeadRow[eps[[j]]]|>, Nothing]]]] /@ idx;
+  me = SelectFirst[info, #["j"] === i &, Missing[]];
+  If[! AssociationQ[me], Return[Missing["NoEventName"]]];
+  (* the events named by a number: the mails of one number that follow one another (the numbers begin again every year) *)
+  cl = Flatten[Values[Function[ms, Split[SortBy[ms, #["S"] &], (#2["S"] - #1["S"] <= gap &)]] /@
+    GroupBy[Select[info, IntegerQ[#["O"]] &], #["O"] &]], 1];
+  clOf = Association[Flatten[MapIndexed[Function[{c, k}, (#["j"] -> First[k]) & /@ c], cl]]];
+  myC = Lookup[clOf, i, Missing["NoNumber"]]; ord = me["O"];
+  (* the day of each numbered event, first from the titles alone (nothing is read) *)
+  cday = AssociationMap[iSVSRMailsEventDay[cl[[#]], False] &, Range[Length[cl]]];
+  dayOf = Function[m, With[{k = Lookup[clOf, m["j"], Missing[]]},
+    Which[IntegerQ[k], First[cday[k]], NumberQ[m["T"]], iSVSRDay0[m["T"]], True, Missing["NoDate"]]]];
+  (* the event of a mail: the day when it is known, else the number *)
+  keyOf = Function[m, With[{d = dayOf[m], k = Lookup[clOf, m["j"], Missing[]]},
+    Which[NumberQ[d], {"D", Floor[d/86400.]}, IntegerQ[k], {"O", k}, True, Missing["NoEvent"]]]];
+  perYearF = Function[{}, With[{ks = Select[{iSVSRAcademicYear[With[{d = dayOf[#]}, If[NumberQ[d], d, #["S"]]]], keyOf[#]} & /@ info, ! MissingQ[#[[2]]] &]},
+    If[ks === {}, 0, Max[Length[Union[#]] & /@ Values[GroupBy[ks, First -> Last]]]]]];
+  yearEvent = Function[{}, <|"Kind" -> "Year", "Name" -> name, "Date" -> Missing["Yearly"], "DateFrom" -> None, "Year" -> iSVSRAcademicYear[start],
+    "Key" -> ToString[iSVSRAcademicYear[start]] <> "\:5e74\:5ea6", "DatesPerYear" -> perYear, "Events" -> {}|>];
+  perYear = perYearF[];
+  If[perYear < $SourceVaultSeriesEventMinPerYear, Return[yearEvent[]]];
+  (* A business of events. The mails are read for the day of the event of this mail and of the events of the numbers next
+     to it; of the other events, the nearest first, as far as $iSVSREventBodyBudget mails that were not read before go
+     (what was read once is kept, so the next call reaches further back). The rest has the day of a title, or none. *)
+  iSVSREventDateLoad[];
+  need = Function[k, If[AnyTrue[cl[[k]], NumberQ[#["T"]] &], 0,
+    Count[cl[[k]], m_ /; ! KeyExistsQ[$iSVSREventDateCache, ToString[Lookup[m["Lead"], "RecordId", ""]]]]]];
+  readSet = If[IntegerQ[myC], Join[{myC}, Select[Range[Length[cl]],
+    Abs[First[cl[[#]]]["O"] - ord] === 1 && Abs[First[cl[[#]]]["S"] - First[cl[[myC]]]["S"]] <= gap &]], {}];
+  (* only the events of this academic year and the last: the folders of the older ones are not looked for *)
+  Scan[Function[k, With[{n = need[k]}, If[n <= budget, AppendTo[readSet, k]; budget -= n]]],
+    SortBy[Select[Complement[Range[Length[cl]], readSet], iSVSRAcademicYear[First[cl[[#]]]["S"]] >= iSVSRAcademicYear[start] - 1 &],
+      Abs[First[cl[[#]]]["S"] - start] &]];
+  cday = AssociationMap[iSVSRMailsEventDay[cl[[#]], MemberQ[readSet, #]] &, Range[Length[cl]]];
+  iSVSREventDateSave[];
+  perYear = perYearF[];
+  kind = If[perYear >= $SourceVaultSeriesEventMinPerYear, "Dated", "Year"];
+  If[kind === "Year", Return[yearEvent[]]];
+  date = dayOf[me];
+  Which[
+    NumberQ[date], src = If[NumberQ[me["T"]] || ! IntegerQ[myC], "Title", Last[cday[myC]]],
+    (* a numbered event whose day no mail names: it stays an event of its own, shown under the day its first mail came *)
+    IntegerQ[myC], known = False; src = "Unknown"; date = iSVSRDay0[First[cl[[myC]]]["S"]],
+    (* a mail that names neither a date nor a number ("\:8cc7\:6599\:306e\:9001\:4ed8"): the event of the same name nearest to it (up to 30 days
+       later or 3 days earlier), else the day of the mail itself *)
+    True,
+      near = Select[Select[dayOf /@ info, NumberQ], start - 3*86400. <= # <= start + 30*86400. &];
+      {date, src} = If[near =!= {}, {First[SortBy[near, Abs[# - start] &]], "Nearest"},
+        {N[AbsoluteTime[Take[DateList[start], 3]]], "MailDate"}]];
   y0 = iSVSRAcademicYear[date];
-  byDate = GroupBy[Append[dated, {i, date}], (Floor[#[[2]]/86400.] &) -> First];
-  events = Reverse[SortBy[KeyValueMap[Function[{day, js}, With[{d = N[day*86400.], ix = Union[js]},
-      <|"Key" -> iSVSRDayKey[d], "Date" -> d, "Name" -> name, "Indices" -> ix, "Current" -> (day === Floor[date/86400.]),
+  rows = Function[m, With[{k = keyOf[m]}, Append[m, "K" -> If[MissingQ[k] && m["j"] === i, {"D", Floor[date/86400.]}, k]]]] /@ info;
+  events = Reverse[SortBy[KeyValueMap[Function[{k, ms}, Module[{ix = Union[#["j"] & /@ ms], kn = First[k] === "D", d, os},
+      d = If[kn, N[k[[2]]*86400.], iSVSRDay0[Min[#["S"] & /@ ms]]];
+      os = Union[Select[#["O"] & /@ ms, IntegerQ]];
+      (* an event whose day is not known is keyed by its number and the day its first mail came: "\:7b2c7\:56de (2026-11-25 \:7740)" *)
+      <|"Key" -> If[kn, iSVSRDayKey[d], iSVSROrdinalText[First[os]] <> " (" <> iSVSRDayKey[d] <> " \:7740)"],
+        "Date" -> d, "Name" -> name, "Indices" -> ix, "Current" -> MemberQ[ix, i],
         "Mails" -> (With[{lead = iSVSRLeadRow[eps[[#]]]}, <|"RecordId" -> lead["RecordId"], "Subject" -> lead["Subject"],
-          "Date" -> eps[[#]]["Start"], "Handling" -> Quiet @ Check[iSVSRHandling[factsOf[#]], Missing[]]|>] & /@ Reverse[ix])|>]], byDate],
+          "Date" -> eps[[#]]["Start"], "Handling" -> Quiet @ Check[iSVSRHandling[factsOf[#]], Missing[]]|>] & /@ Reverse[ix]),
+        "Ordinal" -> If[Length[os] === 1, First[os], Missing["NoNumber"]], "DateKnown" -> kn|>]],
+      GroupBy[Select[rows, ! MissingQ[#["K"]] &], #["K"] &]],
     #["Date"] &]];
-  (* the folder: the one named for the event; else the folder of a notebook made for one of its mails *)
+  (* the folder of each event (this academic year's and last year's) *)
+  hier = With[{on = iSVSRGlobalDir["$onWork"]}, If[StringQ[on], iSVSREventHierarchy[name, on], Missing["NoHierarchy"]]];
   events = Function[e, Append[e, "Folder" -> If[iSVSRAcademicYear[e["Date"]] < y0 - 1, Missing["NotLooked"],
-      With[{f = iSVSREventFolder[name, e["Date"]]}, If[AssociationQ[f], f, iSVSREventMailFolder[e["Mails"]]]]]]] /@ events;
-  <|"Kind" -> "Dated", "Name" -> name, "Date" -> date, "DateFrom" -> src, "Key" -> iSVSRDayKey[date], "Year" -> y0,
-    "DatesPerYear" -> perYear, "Events" -> events|>];
+      iSVSREventFolderFor[name, e, hier]]]] /@ events;
+  (* A numbered event whose day no mail names and that has no folder yet: when the events of the numbers before and after
+     it have their days, and exactly one folder of the business stands between them, that folder is this event's and its
+     name gives the day (the numbers follow one another in time). *)
+  cur = SelectFirst[events, TrueQ[#["Current"]] &, Missing[]];
+  If[! known && AssociationQ[cur] && ! AssociationQ[cur["Folder"]] && IntegerQ[ord],
+    nb = Function[dn, With[{c = SelectFirst[SortBy[Select[Range[Length[cl]], First[cl[[#]]]["O"] === ord + dn &&
+          Abs[First[cl[[#]]]["S"] - First[cl[[myC]]]["S"]] <= gap &], Abs[First[cl[[#]]]["S"] - First[cl[[myC]]]["S"]] &],
+        NumberQ[First[cday[#]]] &, Missing[]]}, If[IntegerQ[c], First[cday[c]], Missing["NoDay"]]]];
+    lo = nb[-1]; hi = nb[1];
+    If[NumberQ[lo],
+      between = Select[iSVSREventFoldersOf[name, start], lo < #["Day"] && If[NumberQ[hi], #["Day"] < hi, #["Day"] <= iSVSRDay0[start]] &];
+      If[Length[between] === 1,
+        date = First[between]["Day"]; known = True; src = "Sequence"; y0 = iSVSRAcademicYear[date];
+        events = Reverse[SortBy[If[TrueQ[#["Current"]], Join[#, <|"Key" -> iSVSRDayKey[date], "Date" -> date, "DateKnown" -> True,
+          "Folder" -> KeyTake[First[between], {"Path", "Where"}]|>], #] & /@ events, #["Date"] &]]]]];
+  <|"Kind" -> "Dated", "Name" -> name, "Date" -> date, "DateFrom" -> src,
+    "Key" -> If[known, iSVSRDayKey[date], With[{c = SelectFirst[events, TrueQ[#["Current"]] &, <||>]}, Lookup[c, "Key", iSVSRDayKey[date]]]],
+    "Year" -> y0, "DatesPerYear" -> perYear, "Events" -> events, "Ordinal" -> If[IntegerQ[ord], ord, Missing["NoNumber"]], "DateKnown" -> known|>];
 iSVSREventOf[___] := Missing["NoEvent"];
 (* the folder of a notebook that was made for one of the mails of an event (wherever the notebook is now) *)
 iSVSREventMailFolder[mails_List] := Module[{on = iSVSRGlobalDir["$onWork"], off = iSVSRGlobalDir["$offWork"], roots},
@@ -2424,8 +2738,12 @@ SourceVault`SourceVaultSeriesRelated[ref_String, opts : OptionsPattern[]] := Mod
   (* the occurrences of a dated business are its events: "2026-11-20", not the term "2026\:5f8c\:671f" that holds two meetings *)
   If[AssociationQ[evt] && evt["Kind"] === "Dated",
     rel["OccurrenceKey"] = evt["Key"];
-    rel["Previous"] = Function[p, With[{d = iSVSRTitleDate[ToString[Lookup[p, "Subject", ""]], Lookup[p, "Date", Missing[]]]},
-      If[NumberQ[d], Append[p, "Key" -> iSVSRDayKey[d]], p]]] /@ Lookup[rel, "Previous", {}]];
+    rel["Previous"] = Function[p, With[{d = iSVSRTitleDate[ToString[Lookup[p, "Subject", ""]], Lookup[p, "Date", Missing[]]],
+        n = iSVSRTitleOrdinal[ToString[Lookup[p, "Subject", ""]]]},
+      Which[NumberQ[d], Append[p, "Key" -> iSVSRDayKey[d]],
+        (* a meeting named by its number (the day the mail came stands next to the key where it is shown) *)
+        IntegerQ[n], Append[p, "Key" -> iSVSROrdinalText[n]],
+        True, p]]] /@ Lookup[rel, "Previous", {}]];
   iSVSRExit[Join[<|"Status" -> "OK", "RecordId" -> it["RecordId"], "WorkId" -> it["WorkId"], "State" -> it["State"],
       "PrivacyLevel" -> pl, "Subject" -> it["Subject"], "Date" -> it["FirstDate"], "Attachments" -> Lookup[it, "Attachments", 0],
       "Business" -> Lookup[it, "Business", Missing["NoBusiness"]]|>,
@@ -3112,18 +3430,26 @@ iSVSREventFolderButton[f_] := If[AssociationQ[f] && StringQ[Lookup[f, "Path", Mi
 iSVSREventMailButton[m_Association] := With[{r = m["RecordId"], l = "\:2709 " <> iSVSRDateText[m["Date"]] <>
     With[{h = Lookup[m, "Handling", Missing[]]}, If[AssociationQ[h] && Lookup[h, "Kind", "None"] =!= "None", " (" <> iSVSRHandlingText[h] <> ")", ""]]},
   Button[l, SourceVault`SourceVaultMailAgendaOpen[r], Method -> "Queued"]];
-iSVSREventRow[e_Association] := Row[Join[{Style[iSVSRDateText[e["Date"]], Bold], "  ", iSVSREventFolderButton[Lookup[e, "Folder", Missing[]]], "  "},
+(* an event named by its number shows the number; one whose day no mail names says so (and when its first mail came) *)
+iSVSREventWhenText[e_Association] := With[{o = Lookup[e, "Ordinal", Missing[]]},
+  If[IntegerQ[o], iSVSROrdinalText[o] <> "  ", ""] <>
+    If[TrueQ[Lookup[e, "DateKnown", True]], iSVSRDateText[e["Date"]], "\:958b\:50ac\:65e5\:306f\:672a\:78ba\:8a8d (\:30e1\:30fc\:30eb\:306f " <> iSVSRDateText[e["Date"]] <> ")"]];
+iSVSREventRow[e_Association] := Row[Join[{Style[iSVSREventWhenText[e], Bold], "  ", iSVSREventFolderButton[Lookup[e, "Folder", Missing[]]], "  "},
   Riffle[iSVSREventMailButton /@ Take[Lookup[e, "Mails", {}], UpTo[3]], " "]]];
 iSVSREventCells[evt_Association] := Module[{cells = {}, cur, past, y0 = evt["Year"], name = ToString[evt["Name"]], byYear, older},
   If[evt["Kind"] =!= "Dated", Return[{}]];
   cur = SelectFirst[evt["Events"], TrueQ[#["Current"]] &, Missing[]];
   past = Select[evt["Events"], #["Date"] < evt["Date"] - 43200. &];
   AppendTo[cells, Cell["\:5b9a\:578b\:696d\:52d9\:306e\:30a4\:30d9\:30f3\:30c8: " <> name, "Section"]];
-  AppendTo[cells, Cell["\:300c" <> name <> "\:300d\:306f\:958b\:50ac\:65e5\:3054\:3068\:306e\:30a4\:30d9\:30f3\:30c8\:3068\:3057\:3066\:6271\:3044\:307e\:3059 (\:4ef6\:540d\:306b\:66f8\:304b\:308c\:305f\:65e5\:4ed8\:3067\:6c7a\:3081\:305f\:3082\:306e\:30021 \:3064\:306e\:5e74\:5ea6\:306b " <>
-    ToString[evt["DatesPerYear"]] <> " \:56de\:306e\:65e5\:4ed8\:304c\:3042\:308a\:307e\:3059)\:3002$onWork \:306b\:306f\:30a4\:30d9\:30f3\:30c8\:3054\:3068\:306b <\:958b\:50ac\:65e5>-" <> name <>
+  AppendTo[cells, Cell["\:300c" <> name <> "\:300d\:306f 1 \:56de\:3054\:3068\:306e\:30a4\:30d9\:30f3\:30c8\:3068\:3057\:3066\:6271\:3044\:307e\:3059 (\:4ef6\:540d\:306b\:66f8\:304b\:308c\:305f\:65e5\:4ed8\:304b\:56de\:6570\:300c\:7b2cN\:56de\:300d\:3067\:6c7a\:3081\:305f\:3082\:306e\:30021 \:3064\:306e\:5e74\:5ea6\:306b " <>
+    ToString[evt["DatesPerYear"]] <> " \:56de\:3042\:308a\:307e\:3059)\:3002$onWork \:306b\:306f\:30a4\:30d9\:30f3\:30c8\:3054\:3068\:306b <\:958b\:50ac\:65e5>-" <> name <>
     " \:306e\:30d5\:30a9\:30eb\:30c0\:3092\:4f5c\:308a\:3001\:6e08\:3093\:3060\:30a4\:30d9\:30f3\:30c8\:306e\:30d5\:30a9\:30eb\:30c0\:306f $offWork \:306e\:5e74\:5ea6\:306e\:30d5\:30a9\:30eb\:30c0\:3078\:79fb\:308a\:307e\:3059\:3002\:79fb\:3063\:305f\:5f8c\:3082\:30dc\:30bf\:30f3\:306f\:79fb\:52d5\:5148\:3092\:63a2\:3057\:3066\:958b\:304d\:307e\:3059\:3002", "Text"]];
-  AppendTo[cells, Cell["\:4eca\:56de: " <> iSVSRDateText[evt["Date"]] <> "  " <> name <> Switch[evt["DateFrom"],
-      "Nearest", "  (\:4ef6\:540d\:306b\:65e5\:4ed8\:304c\:7121\:3044\:306e\:3067\:3001\:8fd1\:3044\:30a4\:30d9\:30f3\:30c8\:306e\:65e5\:4ed8)", "MailDate", "  (\:4ef6\:540d\:306b\:65e5\:4ed8\:304c\:7121\:3044\:306e\:3067\:3001\:30e1\:30fc\:30eb\:306e\:65e5\:4ed8)", _, ""],
+  AppendTo[cells, Cell["\:4eca\:56de: " <> iSVSREventWhenText[evt] <> "  " <> name <> Switch[Lookup[evt, "DateFrom", None],
+      "Nearest", "  (\:4ef6\:540d\:306b\:65e5\:4ed8\:304c\:7121\:3044\:306e\:3067\:3001\:8fd1\:3044\:30a4\:30d9\:30f3\:30c8\:306e\:65e5\:4ed8)", "MailDate", "  (\:4ef6\:540d\:306b\:65e5\:4ed8\:304c\:7121\:3044\:306e\:3067\:3001\:30e1\:30fc\:30eb\:306e\:65e5\:4ed8)",
+      "Announced", "  (\:958b\:50ac\:65e5\:306f\:3001\:3053\:306e\:56de\:306e\:958b\:50ac\:306e\:77e5\:3089\:305b\:306e\:6982\:8981\:30fb\:672c\:6587\:306b\:66f8\:304b\:308c\:305f\:65e5)",
+      "LookedBack", "  (\:958b\:50ac\:65e5\:306f\:3001\:3053\:306e\:56de\:306e\:5f8c\:306b\:5c4a\:3044\:305f\:30e1\:30fc\:30eb\:306e\:6982\:8981\:30fb\:672c\:6587\:306b\:66f8\:304b\:308c\:305f\:65e5)",
+      "Sequence", "  (\:958b\:50ac\:65e5\:306f\:3001\:524d\:5f8c\:306e\:56de\:306e\:3042\:3044\:3060\:306b\:3042\:308b\:65e2\:5b58\:306e\:30d5\:30a9\:30eb\:30c0\:306e\:65e5\:4ed8)",
+      "Unknown", "  (\:3053\:306e\:56de\:306e\:3069\:306e\:30e1\:30fc\:30eb\:3082\:958b\:50ac\:65e5\:3092\:66f8\:3044\:3066\:3044\:307e\:305b\:3093)", _, ""],
     "Text", FontWeight -> "Bold"]];
   (* Input cells (as the other button cells); the dates and spaces of a row are text, shown without the quotes *)
   If[AssociationQ[cur], AppendTo[cells, Cell[BoxData[ToBoxes[iSVSREventRow[cur]]], "Input", ShowStringCharacters -> False]]];
@@ -3251,8 +3577,14 @@ iSVSRFolderAbs[path_String] := With[{m = StringCases[FileNameTake[path], Regular
 (* A dated business (a meeting, owner 2026-11-20): the folder of THIS event, <date of the event>-<name>. Only a folder of
    the same date and name is used again (the reminder, the materials of the same meeting); the folder of another meeting
    of the year is not. *)
+(* One event, one folder (owner, 2026-11-26). An event named by its number ("\:7b2c8\:56de") goes, in this order:
+     - where the owner keeps the events of the business as subfolders named by their number: into the subfolder of its
+       number (made when there is none, with as many digits as the others have);
+     - when its day is known: into <day>-<name>, as a dated event;
+     - when no mail names its day: into the folder found for it (a notebook of the same event, its number in the name of a
+       folder), else into a folder of its own, <day its first mail came>-\:7b2cN\:56de<name> (the number says which event it is). *)
 iSVSRProjectFolder[rel_Association, o_Association] := Module[{base, want, dir, plain, topic = Lookup[rel, "Topic", Missing[]], year, hit, name,
-    evt = Lookup[rel, "Event", Missing[]], stamp, nm},
+    evt = Lookup[rel, "Event", Missing[]], stamp, nm, ord, hier, sub, cur, fnd},
   want = Switch[Lookup[o, "Folder", Automatic], True, True, False, False,
     _, Lookup[rel, "Attachments", 0] > 0 || MemberQ[{"Routine", "Recurring"}, Lookup[rel, "WorkKind", ""]] ||
       (AssociationQ[topic] && TrueQ[Lookup[topic, "Recurring", False]]) || (AssociationQ[evt] && evt["Kind"] === "Dated")];
@@ -3260,6 +3592,24 @@ iSVSRProjectFolder[rel_Association, o_Association] := Module[{base, want, dir, p
   plain = If[StringQ[Lookup[o, "Directory", Automatic]], o["Directory"], Automatic];
   If[! TrueQ[want] || ! StringQ[base] || ! DirectoryQ[base], Return[{plain, False, False}]];
   If[AssociationQ[evt] && evt["Kind"] === "Dated" && NumberQ[evt["Date"]] && StringQ[evt["Name"]],
+    ord = Lookup[evt, "Ordinal", Missing[]];
+    hier = If[IntegerQ[ord], iSVSREventHierarchy[evt["Name"], base], Missing["NoHierarchy"]];
+    If[AssociationQ[hier],
+      sub = SelectFirst[hier["Subs"], First[#] === ord &, Missing[]];
+      If[ListQ[sub], Return[{Last[sub], False, True}]];
+      dir = FileNameJoin[{hier["Parent"], "\:7b2c" <> IntegerString[ord, 10, hier["Digits"]] <> "\:56de"}];
+      If[! DirectoryQ[dir], Quiet @ CreateDirectory[dir, CreateIntermediateDirectories -> True]];
+      $iSVSRDirCache = <||>;
+      Return[If[DirectoryQ[dir], {dir, True, False}, {plain, False, False}]]];
+    If[! TrueQ[Lookup[evt, "DateKnown", True]],
+      cur = SelectFirst[Lookup[evt, "Events", {}], TrueQ[#["Current"]] &, <||>];
+      fnd = Lookup[cur, "Folder", Missing[]];
+      If[AssociationQ[fnd] && StringQ[Lookup[fnd, "Path", Missing[]]] && DirectoryQ[fnd["Path"]] && iSVSRUnderQ[fnd["Path"], base],
+        Return[{fnd["Path"], False, True}]];
+      dir = FileNameJoin[{base, iSVSRDayStamp[evt["Date"]] <> "-" <> iSVSRSafeName[If[IntegerQ[ord], iSVSROrdinalText[ord], ""] <> evt["Name"]]}];
+      If[! DirectoryQ[dir], Quiet @ CreateDirectory[dir, CreateIntermediateDirectories -> True]];
+      $iSVSRDirCache = <||>;
+      Return[If[DirectoryQ[dir], {dir, True, False}, {plain, False, False}]]];
     stamp = iSVSRDayStamp[evt["Date"]]; nm = iSVSRBusinessNorm[evt["Name"]];
     hit = Select[Quiet @ Check[Select[FileNames["*", base, 1], DirectoryQ], {}], iSVSREventFolderQ[#, stamp, nm] &];
     If[hit =!= {}, Return[{First[Sort[hit]], False, True}]];
@@ -3307,7 +3657,11 @@ SourceVault`SourceVaultMailWorkAccept[ref_String, via : ("Notebook" | "Todo" | "
       (* the date of the meeting goes into the header as its "Eventdate" (owner, 2026-11-20: Deadline / Eventdate /
          NextReview are what the agenda works from); the mail-agenda layer reads the rest from the subject and summary *)
       res = With[{evd = With[{e = Lookup[rel, "Event", Missing[]]},
-            If[AssociationQ[e] && e["Kind"] === "Dated" && NumberQ[e["Date"]], DateObject[Take[DateList[e["Date"]], 3]], Automatic]]},
+            (* not the day of an event that is over (the minutes of a meeting: the notebook is about what follows it), and
+               not a day no mail names *)
+            If[AssociationQ[e] && e["Kind"] === "Dated" && NumberQ[e["Date"]] && TrueQ[Lookup[e, "DateKnown", True]] &&
+                ! MemberQ[{"LookedBack", "Sequence", "Unknown"}, Lookup[e, "DateFrom", "Title"]],
+              DateObject[Take[DateList[e["Date"]], 3]], Automatic]]},
         If[StringQ[dir], SourceVault`SourceVaultMailAgendaInherit[rid, "Open" -> False, "Directory" -> dir, "Eventdate" -> evd],
           SourceVault`SourceVaultMailAgendaInherit[rid, "Open" -> False, "Eventdate" -> evd]]];
       If[! (AssociationQ[res] && Lookup[res, "Status", ""] === "OK"),
@@ -3320,7 +3674,7 @@ SourceVault`SourceVaultMailWorkAccept[ref_String, via : ("Notebook" | "Todo" | "
         Join[If[AssociationQ[rel] && Lookup[rel, "Status", ""] === "OK", iSVSRTagCells[iSVSRRelatedCells[rel], $iSVSRRelMailTag], {}], fcells]];
       SourceVault`SourceVaultMailWorkAct[rid, "Accept", "Via" -> "Notebook", "NotebookPath" -> res["NotebookPath"],
         "SyncAgenda" -> False, Sequence @@ wopts];
-      If[TrueQ[o["Open"]], Quiet[SystemOpen[res["NotebookPath"]]]];
+      If[TrueQ[o["Open"]], Quiet[iSVSROpenShown[res["NotebookPath"]]]];
       (* the path of the notebook, the folder and the name of the business are made from the subject of the mail, so this
          result leaves through the privacy exit with the level of the mail (unknown level: 1.0). 2026-11-18: the leak audit
          of the privacy gate found the function declared as carrying ids and states only *)

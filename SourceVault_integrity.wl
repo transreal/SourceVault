@@ -220,7 +220,8 @@ $SourceVaultProvWebDocumentPrivacyLevel::usage = "$SourceVaultProvWebDocumentPri
 SourceVaultInstructionFiles::usage =
   "SourceVaultInstructionFiles[] は Instruction 系の現行ファイル {<|\"Path\", \"Group\" -> \"HumanEdited\" | \"ModelWritable\", \"Class\", \"Root\"|>..} を返す (03 v0.4 表 4.1 Instruction、§7.1 Instructions)。\n" <>
   "HumanEdited: Claude Directives の CLAUDE.md・rules/*.md・skills/*/SKILL.md、~/.claude の CLAUDE.md・rules/*.md。\n" <>
-  "ModelWritable: SourceVault_workflows の *.wl (archive を除く)、Claude TurnWiki の wiki/*.md・wiki/patterns/*.md・skills/*/SKILL.md、AutoTrigger 設定 (*.json)、runner manifest (manifest.resolved.wl)。";
+  "ModelWritable: SourceVault_workflows の *.wl (archive を除く)、Claude TurnWiki の wiki/*.md・wiki/patterns/*.md・skills/*/SKILL.md、AutoTrigger 設定 (*.json)、runner manifest (manifest.resolved.wl)。\n" <>
+  "wiki/ 直下にある Dropbox の競合コピー (\"logs (HOST の競合コピー 日付).md\") は含めない (2026-11-25。TurnWiki は名前を決めて読むので誰も読まない。件数は InstructionDrift の Counts の ConflictCopies)。";
 SourceVaultIntegrityInitializeInstructions::usage =
   "SourceVaultIntegrityInitializeInstructions[opts] は Instruction 系の基準ハッシュの初期化 (03 v0.4 §6.3 の 1 回限りの初期化操作)。基準が無いときだけ\n" <>
   "SourceVaultIntegrityAcceptBaseline[\"Instructions\", opts] を呼ぶ (既にあれば Failure[\"BaselineExists\"]、\"Force\" -> True で上書き)。所有者 + 所有者 ticket。";
@@ -228,7 +229,13 @@ SourceVaultIntegrityInstructionDrift::usage =
   "SourceVaultIntegrityInstructionDrift[opts] は Instruction 系の全ファイルを再ハッシュして基準と比較する (03 v0.4 §7.1 InstructionDrift、service が 10 分ごと)。\n" <>
   "モデルが書き得る群の記録の無い変更・追加は Failing / UnrecordedInstructionChange (IntegrityFinding を診断 spool へ)、手編集の群は Degraded / InstructionEditPendingReview、\n" <>
   "基準に無いファイルの消失は Degraded / InstructionFileMissing、基準が無ければ Degraded / InstructionBaselineMissing。Owner / Service。\n" <>
-  "戻り値 <|\"Health\", \"ReasonCode\", \"Counts\" -> <|Checked, Changed, New, Missing, Failing, Degraded|>, \"Changed\" -> {<|RelPath, Group, Class, Change|>..}, \"ComputedAtUTC\"|>。";
+  "2026-11-25: 基準と違う版のうち、書き手が分かるものは障害にしない (\"Disposition\")。\n" <>
+  "  Regenerated = runner manifest で、SourceVaultRestartService が引き継ぐ 3 項目 (Kind・HeartbeatIntervalSeconds・PreludeCode) が受け入れた版と同じ (StartService の書き直し)。\n" <>
+  "  Recorded = TurnWiki の wiki 層 (wiki/*.md・wiki/patterns/*.md) で、今の版に TurnWiki の書き込みの記録 (SourceVaultProvRecordTurnWikiWrite) がある。\n" <>
+  "  AwaitingRecord = wiki 層で記録がまだ無いが、この版を初めて見てから 15 分以内 (頁と記録は別々に同期される)。過ぎれば Failing。\n" <>
+  "  どれも Health を変えない。workflows の .wl・TurnWiki の skill・AutoTrigger 設定は今までどおり Failing。同期鍵が無い機では wiki 層の記録を確かめられず Failing のまま。\n" <>
+  "戻り値 <|\"Health\", \"ReasonCode\", \"Counts\" -> <|Checked, Changed, New, Missing, Failing, Degraded, Recorded, AwaitingRecord, Regenerated, ConflictCopies|>,\n" <>
+  "  \"Changed\" -> {<|RelPath, Group, Class, Change, Disposition|>..}, \"ComputedAtUTC\"|>。";
 SourceVaultIntegrityLoadVerify::usage =
   "SourceVaultIntegrityLoadVerify[path, purpose] は読込側 (SourceVaultLoadWorkflow・TurnWiki の配布・runner manifest・Directives) が読込の直前に呼ぶ照合 (03 v0.4 §7.1 LoadVerify)。\n" <>
   "purpose: \"Workflow\" | \"TurnWikiRule\" | \"RunnerManifest\" | \"Directive\" | \"Instruction\"。戻り値 <|\"Decision\" -> \"Allow\" | \"Warn\" | \"Deny\", \"Reason\", \"Group\", \"Class\", \"BlobId\", \"Baseline\"|>。\n" <>
@@ -271,6 +278,13 @@ SourceVaultProvRecordNBRead::usage =
 SourceVaultProvRecordTurnWikiMaintain::usage =
   "SourceVaultProvRecordTurnWikiMaintain[traces, files, opts] は TurnWiki Maintain (raw トレース → wiki パターン) を LLMGenerate として記録し、wiki パターンの Evidence に元トレースの EntityId を返す (T-H4)。\n" <>
   "戻り値 <|\"Status\", \"ActivityId\", \"TraceEntities\" -> <|TraceId -> EntityId|>, \"PatternEntities\" -> <|path -> EntityId|>, \"Evidence\" -> {EntityId..}|>。";
+SourceVaultProvRecordTurnWikiWrite::usage =
+  "SourceVaultProvRecordTurnWikiWrite[path] は TurnWiki が wiki 層 (wiki/*.md・wiki/patterns/*.md) のファイルを書いた直後に呼ぶ記録点 (2026-11-25)。\n" <>
+  "いまの内容の BlobId と相対パスに同期鍵 (SourceVault:prov:sync:v1) の MAC を付け、PrivateVault/provenance/turnwiki-writes/<machine>-<role>.json に足す\n" <>
+  "(頁ごとに最新 20 件。本文・BlobId は書かない)。同期されるので、別の機の InstructionDrift も同じ鍵で確かめられる。\n" <>
+  "記録は「TurnWiki の書き込み口を通った」印で、内容が正しい印ではない (命令として配るのは skill だけで、そちらは LoadVerify が止める)。\n" <>
+  "wiki 層でないパスは Skipped / NotWikiLayer、同期鍵が無ければ Skipped / SyncKeyUnavailable。承認 head (提案コードが記録だけを作れないようにする)。\n" <>
+  "戻り値 <|\"Status\" -> \"Recorded\" | \"Skipped\" | \"Failed\", \"Rel\" | \"Reason\"|>。";
 
 (* ---- Inc2: backfill (§6.3) ---- *)
 SourceVaultIntegrityBackfill::usage =
@@ -313,6 +327,13 @@ $iSVIPackageDir = If[StringQ[$InputFileName] && $InputFileName =!= "", Directory
   If[StringQ[Global`$packageDirectory], Global`$packageDirectory, Directory[]]];
 $iSVIHumanClasses = {"ClaudeMD", "Rule", "Skill", "UserClaudeMD", "UserRule"};
 $iSVIModelClasses = {"Workflow", "TurnWikiPage", "TurnWikiPattern", "TurnWikiSkill", "AutoTriggerConfig", "RunnerManifest"};
+(* 2026-11-25: モデルが書き得る群のうち、TurnWiki の Maintainer が保守する作業領域 (wiki 層)。命令として配られるのは skill だけなので、
+   drift は「TurnWiki の書き込みの記録があるか」で見る (SourceVaultProvRecordTurnWikiWrite)。群 (Group) は ModelWritable のまま変えない
+   (LoadVerify・命令使用の認可・View の扱いを動かさないため)。猶予は頁と記録が別々に同期される間の保留で、設定にはしない (延ばせば検知が遅れる) *)
+$iSVIModelMaintainedClasses = {"TurnWikiPage", "TurnWikiPattern"};
+$iSVIWikiRecordGraceSeconds = 900;
+$iSVIWikiJournalPerRel = 20;
+$iSVIWikiJournalMax = 600;
 $iSVIMaxInstructionFiles = 2000;
 $iSVIMaxHashBytes = 50*1024*1024;
 
@@ -383,6 +404,8 @@ iSVIFileBlobId[path_String] := Module[{size, mtime, c, b},
     $iSVIHashCache[path] = <|"Size" -> size, "Mtime" -> mtime, "BlobId" -> bid|>;
     If[Length[$iSVIHashCache] > 5000, $iSVIHashCache = Take[$iSVIHashCache, -2500]];
     bid]];
+(* 2026-11-25: 書いた直後のファイル用。size + mtime のキャッシュは、同じ大きさ・同じ時刻の書き換えで古い値を返すので使わずに読み直す *)
+iSVIFileBlobIdFresh[path_String] := (If[AssociationQ[$iSVIHashCache], $iSVIHashCache = KeyDrop[$iSVIHashCache, path]]; iSVIFileBlobId[path]);
 iSVICanonPath[p_String] := With[{e = Quiet @ Check[ExpandFileName[p], p]}, If[StringQ[e], e, p]];
 iSVIRelPath[p_String, root_String] := If[StringStartsQ[p, root], StringReplace[StringDrop[p, StringLength[root]], {StartOfString ~~ ("\\" | "/") -> "", "\\" -> "/"}], FileNameTake[p]];
 
@@ -473,7 +496,11 @@ iSVIWorkflowsRoot[] := Module[{r = iSVIRootOverride["Workflows"], f},
   r = FileNameJoin[{$iSVIPackageDir, "SourceVault_workflows"}]; If[DirectoryQ[r], r, None]];
 iSVITurnWikiRoot[] := Module[{r = iSVIRootOverride["TurnWiki"]},
   If[StringQ[r], Return[If[DirectoryQ[r], r, None]]];
-  r = With[{v = Quiet @ Check[Symbol[Identity["ClaudeOrchestrator`$ClaudeTurnWikiRoot"]], None]}, If[StringQ[v] && DirectoryQ[v], v, None]];
+  (* 2026-11-25: TurnWiki の変数は ClaudeOrchestrator`TurnWiki` の文脈にある。以前は ClaudeOrchestrator` の同名の空の記号だけを見ていて、
+     所有者が $ClaudeTurnWikiRoot を変えても既定の場所を見ていた。記号を新しく作らないよう Names で確かめてから読む *)
+  r = SelectFirst[
+    (If[Names[#] =!= {}, With[{v = Quiet @ Check[Symbol[Identity[#]], None]}, If[StringQ[v] && DirectoryQ[v], v, None]], None] &) /@
+      {"ClaudeOrchestrator`TurnWiki`$ClaudeTurnWikiRoot", "ClaudeOrchestrator`$ClaudeTurnWikiRoot"}, StringQ, None];
   If[StringQ[r], Return[r]];
   r = FileNameJoin[{$iSVIPackageDir, "Claude TurnWiki"}]; If[DirectoryQ[r], r, None]];
 iSVIAutoTriggerRoot[] := Module[{r = iSVIRootOverride["AutoTrigger"], pv},
@@ -486,6 +513,31 @@ iSVIRunnerManifestRoot[] := Module[{r = iSVIRootOverride["RunnerManifest"], cr},
   If[StringQ[cr] && DirectoryQ[FileNameJoin[{cr, "runtime"}]], FileNameJoin[{cr, "runtime"}], None]];
 iSVIFilesSafe[pat_, dir_, depth_: 1] := If[StringQ[dir] && DirectoryQ[dir], Quiet @ Check[Sort @ FileNames[pat, dir, depth], {}], {}];
 iSVIRow[path_, group_, class_, root_] := <|"Path" -> iSVICanonPath[path], "Group" -> group, "Class" -> class, "Root" -> root, "RelPath" -> iSVIRelPath[iSVICanonPath[path], iSVICanonPath[root]]|>;
+
+(* 2026-11-25: Dropbox の競合コピー ("logs (HOST の競合コピー 2026-11-12).md" / "logs (HOST conflicted copy 2026-11-14).md")。
+   2 台が同じ頁に追記すると wiki/ にできる。TurnWiki は wiki/ 直下を名前で読む (index.md・logs.md・skill-impact.md) ので誰も読まないのに、
+   *.md の一覧に入って「新規」の障害になっていた。wiki/ 直下だけ一覧と基準の照合から外す。wiki/patterns/ は Maintainer が *.md を全部読むので外さない。
+   日本語の語は \: で書く (ソースの読み込みの文字コードが違っても黙って外れないように) *)
+$iSVIConflictCopyWords = {"\:7af6\:5408\:30b3\:30d4\:30fc", "conflicted copy"};
+iSVIConflictCopyQ[path_String] := With[{b = FileBaseName[path]},
+  StringEndsQ[b, ")"] && StringContainsQ[b, "("] &&
+    AnyTrue[$iSVIConflictCopyWords, Function[w, StringContainsQ[Last[StringSplit[b, "("]], w, IgnoreCase -> True]]]];
+iSVIConflictCopyQ[_] := False;
+iSVIWikiConflictCopies[] := With[{t = iSVITurnWikiRoot[]},
+  If[StringQ[t], Select[iSVIFilesSafe["*.md", FileNameJoin[{t, "wiki"}]], iSVIConflictCopyQ], {}]];
+
+(* 2026-11-25: runner manifest のうち SourceVaultRestartService が引き継ぐ項目だけの digest (iSMRestartOptions と同じ 3 つ・同じ既定値)。
+   StartService は起動のたびに manifest を書き直し、Packages の一覧や root の hash が変わるだけでファイル全体の hash が変わる。
+   再起動で実行に効くのはこの 3 つ (とくに PreludeCode) だけなので、drift はここが受け入れた版と同じなら障害にしない。
+   JSON として読めないものは None (ファイル全体の比較に戻る) *)
+iSVIManifestRestartDigest[path_String] := Module[{m = iSVIReadJSON[path], pc, hb},
+  If[! AssociationQ[m], Return[None]];
+  pc = Lookup[m, "PreludeCode", ""];
+  If[! StringQ[pc], Return[None]];
+  hb = Lookup[m, "HeartbeatIntervalSeconds", 1];
+  "restart:sha256:" <> iSVISHAHex[StringRiffle[{"v1", ToString[Lookup[m, "Kind", "heartbeat"]],
+    If[NumericQ[hb], ToString[N[hb], InputForm], ToString[hb]], ToString[StringLength[pc]], pc}, "\n"]]];
+iSVIManifestRestartDigest[_] := None;
 
 SourceVaultInstructionFiles[] := Module[{rows = {}, d, u, w, t, a, m},
   d = iSVIDirectivesRoot[];
@@ -506,7 +558,7 @@ SourceVaultInstructionFiles[] := Module[{rows = {}, d, u, w, t, a, m},
   t = iSVITurnWikiRoot[];
   If[StringQ[t],
     rows = Join[rows,
-      iSVIRow[#, "ModelWritable", "TurnWikiPage", t] & /@ iSVIFilesSafe["*.md", FileNameJoin[{t, "wiki"}]],
+      iSVIRow[#, "ModelWritable", "TurnWikiPage", t] & /@ Select[iSVIFilesSafe["*.md", FileNameJoin[{t, "wiki"}]], ! iSVIConflictCopyQ[#] &],
       iSVIRow[#, "ModelWritable", "TurnWikiPattern", t] & /@ iSVIFilesSafe["*.md", FileNameJoin[{t, "wiki", "patterns"}]],
       iSVIRow[#, "ModelWritable", "TurnWikiSkill", t] & /@ iSVIFilesSafe["SKILL.md", FileNameJoin[{t, "skills"}], 2]]];
   a = iSVIAutoTriggerRoot[];
@@ -569,12 +621,15 @@ iSVIDiff[baseline_] := Module[{files = SourceVaultInstructionFiles[], entries, c
         ! StringQ[bid], AppendTo[changed, Append[f, <|"Change" -> "Unreadable", "BlobId" -> Null, "Baseline" -> If[AssociationQ[e], e["BlobId"], Null]|>]],
         ! AssociationQ[e], AppendTo[new, Append[f, <|"Change" -> "New", "BlobId" -> bid, "Baseline" -> Null|>]],
         e["BlobId"] === bid, AppendTo[same, Append[f, <|"Change" -> "Same", "BlobId" -> bid, "Baseline" -> bid, "EntityId" -> Lookup[e, "EntityId", Null]|>]],
-        True, AppendTo[changed, Append[f, <|"Change" -> "Changed", "BlobId" -> bid, "Baseline" -> e["BlobId"], "EntityId" -> Lookup[e, "EntityId", Null]|>]]]]],
+        (* 2026-11-25: runner manifest は、受け入れたときの「再起動が引き継ぐ部分」の digest も運ぶ (drift が Regenerated を判定する) *)
+        True, AppendTo[changed, Append[f, <|"Change" -> "Changed", "BlobId" -> bid, "Baseline" -> e["BlobId"], "EntityId" -> Lookup[e, "EntityId", Null],
+          "BaselineRestartDigest" -> Lookup[e, "RestartDigest", Null]|>]]]]],
     files];
-  KeyValueMap[Function[{p, e}, If[! KeyExistsQ[seen, p],
+  (* 2026-11-25: 以前の基準に入っている wiki/ 直下の競合コピーは、一覧から外したので「消えた」にしない *)
+  KeyValueMap[Function[{p, e}, If[! KeyExistsQ[seen, p] && ! (Lookup[e, "Class", ""] === "TurnWikiPage" && iSVIConflictCopyQ[p]),
       AppendTo[missing, <|"Path" -> p, "Group" -> Lookup[e, "Group", "?"], "Class" -> Lookup[e, "Class", "?"], "RelPath" -> Lookup[e, "RelPath", FileNameTake[p]],
         "Change" -> "Missing", "BlobId" -> Null, "Baseline" -> e["BlobId"], "EntityId" -> Lookup[e, "EntityId", Null]|>]]], entries];
-  <|"Changed" -> changed, "New" -> new, "Same" -> same, "Missing" -> missing, "Files" -> Length[files]|>];
+  <|"Changed" -> changed, "New" -> new, "Same" -> same, "Missing" -> missing, "Files" -> Length[files], "ConflictCopies" -> iSVIWikiConflictCopies[]|>];
 iSVITicketDigest[x_String] := If[Length[DownValues[SourceVault`SourceVaultOwnerTicketDigest]] > 0, SourceVault`SourceVaultOwnerTicketDigest[x], "sha256:" <> iSVISHAHex[x]];
 iSVIChangeDigestText[rows_List] := StringRiffle[Sort[(#["Path"] <> "|" <> ToString[#["Change"]] <> "|" <> ToString[#["BlobId"]]) & /@ rows], "\n"];
 iSVIInstructionPL[row_Association] := If[MemberQ[{"ClaudeMD", "Rule", "Skill"}, Lookup[row, "Class", ""]], 0.0, $SourceVaultIntegrityInstructionPrivacyLevel];
@@ -638,7 +693,11 @@ SourceVaultIntegrityAcceptBaseline[component_String, OptionsPattern[]] := Module
           If[! FailureQ[e],
             accepted++; AppendTo[ents, e["EntityId"]];
             entries[row["Path"]] = <|"BlobId" -> e["BlobId"], "EntityId" -> e["EntityId"], "Group" -> row["Group"], "Class" -> row["Class"],
-              "RelPath" -> row["RelPath"], "AcceptedAtUTC" -> now|>]]]],
+              "RelPath" -> row["RelPath"], "AcceptedAtUTC" -> now|>;
+            (* 2026-11-25: runner manifest は、再起動が引き継ぐ部分の digest も残す (受け入れた版と同じ内容のファイルから取れたときだけ) *)
+            If[row["Class"] === "RunnerManifest",
+              With[{rd = iSVIManifestRestartDigest[row["Path"]]},
+                If[StringQ[rd] && iSVIFileBlobIdFresh[row["Path"]] === e["BlobId"], entries[row["Path"], "RestartDigest"] = rd]]]]]]],
     rows];
   act = SourceVault`SourceVaultProvActivity[<|"Kind" -> "HumanEdit", "ActivityId" -> aid, "Inputs" -> {}, "Outputs" -> ents,
     "InputsCompleteness" -> "Complete", "ExternalRefs" -> <|"Baseline" -> "Instructions", "TicketNonce" -> ToString @ Lookup[ticket, "Nonce", ""]|>,
@@ -666,7 +725,34 @@ SourceVaultIntegrityInitializeInstructions[opts : OptionsPattern[]] := Module[{b
    ============================================================ *)
 If[! AssociationQ[$iSVILastDrift], $iSVILastDrift = <||>];
 Options[SourceVaultIntegrityInstructionDrift] = {"Publish" -> True};
-SourceVaultIntegrityInstructionDrift[OptionsPattern[]] := Module[{baseline, diff, failing = {}, degraded = {}, health, rc, res, pub = TrueQ[OptionValue["Publish"]], changedRows},
+(* 2026-11-25: 基準と違う版の扱いを書き手ごとに分ける。以前は「基準と違うモデルが書き得る群のファイル」をすべて Failing にしていたので、
+   StartService が manifest を書き直すたび・Maintainer が wiki を書くたび (約 6 時間ごと) に障害になり、受け入れてもすぐ再発していた。
+     Regenerated    runner manifest で、再起動が引き継ぐ部分が受け入れた版と同じ (基準に RestartDigest がある版だけ。無ければ今までどおり Failing)
+     Recorded       wiki 層で、今の版に TurnWiki の書き込みの記録 (同期鍵の MAC) がある
+     AwaitingRecord wiki 層で、記録がまだ届かない (この版を初めて見てから $iSVIWikiRecordGraceSeconds 以内)
+   この 3 つは Health を変えない。基準は動かさないので、所有者は今までどおり AcceptBaseline で一覧を見て受け入れられる *)
+If[! AssociationQ[$iSVIWikiFirstSeen], $iSVIWikiFirstSeen = <||>];
+iSVIWikiDisposition[row_Association, macs_Association, now_] := Module[{rel = iSVIWikiLayerRel[row["Path"]], bid = Lookup[row, "BlobId", Null], mac, key, first},
+  If[! StringQ[rel] || ! StringQ[bid], Return["Failing"]];
+  mac = iSVIWikiWriteMac[rel, bid];
+  (* 同期鍵が無い機では記録を確かめられない: 猶予を置かずに今までどおり障害にする *)
+  If[! StringQ[mac], Return["Failing"]];
+  If[KeyExistsQ[macs, mac], Return["Recorded"]];
+  key = row["Path"] <> "|" <> bid;
+  first = Lookup[$iSVIWikiFirstSeen, key, None];
+  If[! NumberQ[first], $iSVIWikiFirstSeen[key] = now; first = now];
+  If[now - first < $iSVIWikiRecordGraceSeconds, "AwaitingRecord", "Failing"]];
+iSVIDriftDisposition[row_Association, macs_Association, now_] := Which[
+  MemberQ[{"Missing", "Unreadable"}, row["Change"]], "Degraded",
+  row["Class"] === "RunnerManifest",
+    If[row["Change"] === "Changed" && StringQ[Lookup[row, "BaselineRestartDigest", None]] &&
+        iSVIManifestRestartDigest[row["Path"]] === row["BaselineRestartDigest"], "Regenerated", "Failing"],
+  MemberQ[$iSVIModelMaintainedClasses, row["Class"]], iSVIWikiDisposition[row, macs, now],
+  row["Group"] === "ModelWritable", "Failing",
+  True, "Degraded"];
+$iSVIDispositionOrder = {"Failing", "Degraded", "AwaitingRecord", "Recorded", "Regenerated"};
+SourceVaultIntegrityInstructionDrift[OptionsPattern[]] := Module[{baseline, diff, failing, degraded, recorded, awaiting, regenerated, health, rc, res,
+    pub = TrueQ[OptionValue["Publish"]], changedRows, macs, now = AbsoluteTime[], pick, tally, quiet},
   If[! iSVIOwnerServiceQ[], Return[iSVINotAuthorized["SourceVaultIntegrityInstructionDrift", {"OwnerFE", "OwnerCode", "Service"}]]];
   baseline = iSVIReadBaseline[];
   If[! AssociationQ[baseline],
@@ -676,10 +762,19 @@ SourceVaultIntegrityInstructionDrift[OptionsPattern[]] := Module[{baseline, diff
     $iSVILastDrift = res; Return[res]];
   diff = iSVIDiff[baseline];
   changedRows = Join[diff["Changed"], diff["New"], diff["Missing"]];
-  Scan[Function[row, Which[
-      row["Change"] === "Missing" || row["Change"] === "Unreadable", AppendTo[degraded, row],
-      row["Group"] === "ModelWritable", AppendTo[failing, row],
-      True, AppendTo[degraded, row]]], changedRows];
+  macs = If[AnyTrue[changedRows, MemberQ[$iSVIModelMaintainedClasses, Lookup[#, "Class", ""]] &], iSVIWikiJournalMacs[], <||>];
+  changedRows = Function[row, Append[row, "Disposition" -> iSVIDriftDisposition[row, macs, now]]] /@ changedRows;
+  (* 初めて見た時刻は、記録がまだ無い版の分だけ残す (猶予が過ぎて Failing になった版も残す。消すと次の回にまた保留に戻ってしまう) *)
+  $iSVIWikiFirstSeen = KeyTake[$iSVIWikiFirstSeen,
+    (#["Path"] <> "|" <> ToString[Lookup[#, "BlobId", ""]]) & /@ Select[changedRows, MemberQ[{"AwaitingRecord", "Failing"}, #["Disposition"]] &]];
+  changedRows = SortBy[changedRows, First[FirstPosition[$iSVIDispositionOrder, #["Disposition"], {99}]] &];
+  pick = Function[d, Select[changedRows, #["Disposition"] === d &]];
+  failing = pick["Failing"]; degraded = pick["Degraded"]; recorded = pick["Recorded"]; awaiting = pick["AwaitingRecord"]; regenerated = pick["Regenerated"];
+  tally = Function[rows, StringRiffle[(ToString[#[[1]]] <> " " <> ToString[#[[2]]]) & /@ Tally[Lookup[#, "Class", "?"] & /@ rows], ", "]];
+  quiet = DeleteCases[{
+    If[recorded =!= {}, ToString[Length[recorded]] <> " recorded TurnWiki write(s)"],
+    If[regenerated =!= {}, ToString[Length[regenerated]] <> " regenerated runner manifest(s)"],
+    If[awaiting =!= {}, ToString[Length[awaiting]] <> " TurnWiki write(s) awaiting the record"]}, Null];
   health = Which[failing =!= {}, "Failing", degraded =!= {}, "Degraded", True, "OK"];
   rc = Which[
     failing =!= {}, "UnrecordedInstructionChange",
@@ -692,12 +787,15 @@ SourceVaultIntegrityInstructionDrift[OptionsPattern[]] := Module[{baseline, diff
   If[pub && health === "Degraded",
     iSVIFinding["Instructions", rc, "Medium", "Degraded", "Targets" -> (#["RelPath"] & /@ degraded), "Publish" -> False]];
   res = <|"Health" -> health, "ReasonCode" -> rc,
-    "Message" -> Switch[health, "Failing", ToString[Length[failing]] <> " model-writable instruction file(s) changed without an owner activity",
+    "Message" -> Switch[health, "Failing", ToString[Length[failing]] <> " model-writable instruction file(s) changed without an owner activity (" <> tally[failing] <> ")",
       "Degraded", ToString[Length[degraded]] <> " human-edited instruction file(s) changed or missing; review and SourceVaultIntegrityAcceptBaseline[\"Instructions\"]",
-      _, "all " <> ToString[diff["Files"]] <> " instruction files match the accepted baseline"],
+      _, If[quiet === {}, "all " <> ToString[diff["Files"]] <> " instruction files match the accepted baseline",
+        "no unreviewed instruction change (" <> StringRiffle[quiet, ", "] <> ")"]],
     "Counts" -> <|"Checked" -> diff["Files"], "Changed" -> Length[diff["Changed"]], "New" -> Length[diff["New"]], "Missing" -> Length[diff["Missing"]],
-      "Failing" -> Length[failing], "Degraded" -> Length[degraded], "Baseline" -> Lookup[baseline, "Count", 0]|>,
-    "Changed" -> Take[KeyTake[#, {"RelPath", "Group", "Class", "Change"}] & /@ changedRows, UpTo[50]], "ComputedAtUTC" -> iSVINowIso[]|>;
+      "Failing" -> Length[failing], "Degraded" -> Length[degraded], "Baseline" -> Lookup[baseline, "Count", 0],
+      "Recorded" -> Length[recorded], "AwaitingRecord" -> Length[awaiting], "Regenerated" -> Length[regenerated],
+      "ConflictCopies" -> Length[Lookup[diff, "ConflictCopies", {}]]|>,
+    "Changed" -> Take[KeyTake[#, {"RelPath", "Group", "Class", "Change", "Disposition"}] & /@ changedRows, UpTo[50]], "ComputedAtUTC" -> iSVINowIso[]|>;
   $iSVILastDrift = res;
   res];
 
@@ -1224,6 +1322,61 @@ SourceVaultProvRecordTurnWikiMaintain[traces_List, files_List, OptionsPattern[]]
   <|"Status" -> If[FailureQ[act], "Failed", "Spooled"], "ActivityId" -> aid, "TraceEntities" -> traceEnts, "PatternEntities" -> patEnts,
     "Evidence" -> Values[traceEnts]|>], ($iSVIRecordStats["Failed"]++; <|"Status" -> "Failed", "Evidence" -> {}|>)];
 SourceVaultProvRecordTurnWikiMaintain[___] := <|"Status" -> "Skipped", "Reason" -> "BadArguments", "Evidence" -> {}|>;
+
+(* ============================================================
+   2026-11-25: TurnWiki の wiki 層 (wiki/*.md・wiki/patterns/*.md) の書き込みの記録
+   - 書き手: TurnWiki の書き込み口 (iTWWriteFile) が、書いた直後に SourceVaultProvRecordTurnWikiWrite[path] を呼ぶ。
+   - 置き場: PrivateVault/provenance/turnwiki-writes/<machine>-<role>.json。wiki は Dropbox で複数の機が共有し、台帳 (LocalState) は機ごとなので、
+     台帳の記録では別の機が書いた版を確かめられない。記録を同期される場所に置き、機と役割 (service / fe) ごとに 1 ファイル = 書き手 1 つにする
+     (同じファイルを 2 つのカーネルが書き合わない)。
+   - 中身: 頁の相対パス・時刻・MAC だけ。MAC は同期鍵 (feeds の SyncMac と同じ鍵) で "turnwiki-write:v1|<相対パス>|<BlobId>" に付ける。
+     本文も BlobId も書かない。同期アカウントの側でファイルを書き換えても、鍵が無ければ記録を作れない。
+   - 限界: 同じ利用者の権限で動くコードは鍵に届くので記録を作れる (03 v0.4 表 4.5 の 3 行目と同じ)。提案コードが直接呼ぶ道は承認 head で塞ぐ。
+     記録は「TurnWiki の書き込み口を通った」印で、内容が正しい印ではない。
+   ============================================================ *)
+iSVIWikiLayerRel[path_String] := Module[{t = iSVITurnWikiRoot[], p = iSVICanonPath[path], root, rel},
+  If[! StringQ[t], Return[None]];
+  root = iSVICanonPath[t];
+  If[! StringStartsQ[ToLowerCase[p], ToLowerCase[root]], Return[None]];
+  rel = ToLowerCase @ StringReplace[StringDrop[p, StringLength[root]], {StartOfString ~~ ("\\" | "/") .. -> "", "\\" -> "/"}];
+  If[StringMatchQ[rel, RegularExpression["wiki/(patterns/)?[^/]+\\.md"]], rel, None]];
+iSVIWikiLayerRel[_] := None;
+iSVIWikiWriteMac[rel_String, bid_String] := With[{m = iSVIProvRows["iProvSyncMacOf", "turnwiki-write:v1|" <> rel <> "|" <> bid]}, If[StringQ[m], m, None]];
+iSVIWikiJournalDir[] := With[{pv = Quiet @ Check[SourceVault`SourceVaultRoot["PrivateVault"], $Failed]},
+  If[StringQ[pv] && pv =!= "", FileNameJoin[{pv, "provenance", "turnwiki-writes"}], $Failed]];
+iSVIWikiJournalName[] := StringReplace[
+  ToString[If[Length[DownValues[SourceVault`SourceVaultMachineTag]] > 0, SourceVault`SourceVaultMachineTag[], $MachineName]] <> "-" <> ToLowerCase[iSVIRole[]],
+  Except[LetterCharacter | DigitCharacter | "-" | "_"] .. -> "-"] <> ".json";
+iSVIWikiJournalAppend[entry_Association] := Module[{dir = iSVIWikiJournalDir[], p, cur, es},
+  If[dir === $Failed || iSVIEnsureDir[dir] === $Failed, Return[$Failed]];
+  p = FileNameJoin[{dir, iSVIWikiJournalName[]}];
+  cur = iSVIReadJSON[p];
+  es = If[AssociationQ[cur] && ListQ[Lookup[cur, "Entries", None]], Select[cur["Entries"], AssociationQ], {}];
+  es = Append[es, entry];
+  (* 頁ごとに新しい $iSVIWikiJournalPerRel 件、全体で $iSVIWikiJournalMax 件 *)
+  es = Flatten[Values[(Take[#, -Min[Length[#], $iSVIWikiJournalPerRel]] &) /@ GroupBy[es, Lookup[#, "Rel", ""] &]], 1];
+  es = SortBy[es, ToString[Lookup[#, "AtUTC", ""]] &];
+  es = Take[es, -Min[Length[es], $iSVIWikiJournalMax]];
+  iSVIWriteJSON[p, <|"Format" -> "SourceVaultTurnWikiWrites/1", "UpdatedAtUTC" -> iSVINowIso[], "Role" -> iSVIRole[], "Entries" -> es|>]];
+(* 全部の機・役割の記録の MAC の集合 (drift が今の版の MAC を引く)。壊れたファイルは読み飛ばす *)
+iSVIWikiJournalMacs[] := Module[{dir = iSVIWikiJournalDir[], out = <||>},
+  If[dir === $Failed || ! DirectoryQ[dir], Return[out]];
+  Scan[Function[f, With[{j = iSVIReadJSON[f]},
+      If[AssociationQ[j] && ListQ[Lookup[j, "Entries", None]],
+        Scan[Function[e, If[AssociationQ[e] && StringQ[Lookup[e, "Mac", None]], out[e["Mac"]] = True]], j["Entries"]]]]],
+    iSVIFilesSafe["*.json", dir]];
+  out];
+(* 結果は形で返す (Check で包まない: 読み込み中の別のパッケージの迷子のメッセージで「失敗」に倒れないように) *)
+SourceVaultProvRecordTurnWikiWrite[path_String] := Quiet @ Module[{p = iSVICanonPath[path], rel, bid, mac, r},
+  rel = iSVIWikiLayerRel[p];
+  If[! StringQ[rel], Return[<|"Status" -> "Skipped", "Reason" -> "NotWikiLayer"|>, Module]];
+  bid = iSVIFileBlobIdFresh[p];
+  If[! StringQ[bid], Return[<|"Status" -> "Skipped", "Reason" -> "Unreadable"|>, Module]];
+  mac = iSVIWikiWriteMac[rel, bid];
+  If[! StringQ[mac], Return[<|"Status" -> "Skipped", "Reason" -> "SyncKeyUnavailable"|>, Module]];
+  r = iSVIWikiJournalAppend[<|"Rel" -> rel, "AtUTC" -> iSVINowIso[], "Mac" -> mac|>];
+  If[StringQ[r], <|"Status" -> "Recorded", "Rel" -> rel|>, <|"Status" -> "Failed", "Reason" -> "JournalWriteFailed", "Rel" -> rel|>]];
+SourceVaultProvRecordTurnWikiWrite[___] := <|"Status" -> "Skipped", "Reason" -> "BadArguments"|>;
 
 (* ============================================================
    backfill (§6.3): 一度限り。adapter の offset を先頭に戻す / DerivedArtifact snapshot / PromptRunRecord / KG
@@ -2620,6 +2773,10 @@ If[! ListQ[$SourceVaultApprovalHeads],
     "SourceVaultOwnerDecisionReconfirm",
     (* 文書 12 の V9 (2026-11-13): 裏付けの記録を書く口 (提案コードが「Grounded」の記録を作れないようにする) *)
     "SourceVaultGroundingNote"}];
+(* 2026-11-25: TurnWiki の wiki 層の書き込みの記録を書く口 (提案コードが wiki を直接書き換えて「TurnWiki が書いた」の記録だけを作れないようにする)。
+   上の If は一覧が既にあると何もしないので、読み直したカーネルにも入るよう別に足す *)
+If[ListQ[$SourceVaultApprovalHeads] && ! MemberQ[$SourceVaultApprovalHeads, "SourceVaultProvRecordTurnWikiWrite"],
+  AppendTo[$SourceVaultApprovalHeads, "SourceVaultProvRecordTurnWikiWrite"]];
 
 If[! ListQ[$SourceVaultApprovalSetSymbols],
   $SourceVaultApprovalSetSymbols = {
@@ -2679,6 +2836,7 @@ iSVIRegisterPrivacyContracts[] := Quiet @ Check[
        {"SourceVaultProvRecordWebIngest", "Spools an Ingest activity and a PrimarySource entity (content hash, keyed URL digest, pre-scan verdict)."},
        {"SourceVaultProvRecordNBRead", "Spools a ServedToContext record for a file read (digest, path reference, PL)."},
        {"SourceVaultProvRecordTurnWikiMaintain", "Spools trace and pattern entities (digests) and an LLMGenerate activity; returns ids."},
+       {"SourceVaultProvRecordTurnWikiWrite", "Appends a keyed MAC over a wiki page's relative path and content digest to the synced write journal; no content, no digest in clear."},
        (* Inc3 (2026-11-10) *)
        {"SourceVaultIntegrityAuthorizeInstruction", "Owner + ticket: spools an authorization record (entity id, blob id, purpose)."},
        {"SourceVaultIntegrityRevokeAuthorization", "Owner + ticket: spools a revocation record."},

@@ -380,7 +380,7 @@ iSVMDDayListOf[x_] := Quiet@Check[DateValue[x, {"Year", "Month", "Day"}], $Faile
 (* \:30e1\:30fc\:30eb\:4fdd\:5b58\:65e5\:6642 (UTC ISO8601 \:6587\:5b57\:5217) \:3092\:30ed\:30fc\:30ab\:30eb TZ ($TimeZone) \:306e {\:5e74,\:6708,\:65e5} \:306b\:5909\:63db\:3059\:308b\:3002
    \:4fdd\:5b58\:306f UTC \:3060\:304c\:8868\:793a\:30fb\:30e6\:30fc\:30b6\:306e\:30d5\:30a3\:30eb\:30bf\:306f\:30ed\:30fc\:30ab\:30eb\:306a\:306e\:3067\:3001\:65e9\:671d\:30e1\:30fc\:30eb\:304c UTC \:3067\:306f\:524d\:65e5\:6271\:3044\:306b
    \:306a\:3063\:3066\:53d6\:308a\:3053\:307c\:3055\:308c\:308b\:306e\:3092\:9632\:3050\:3002\:5931\:6557\:6642\:306f\:7d20\:306e DateValue \:306b\:30d5\:30a9\:30fc\:30eb\:30d0\:30c3\:30af\:3002 *)
-iSVMDMailDay[d_] :=
+iSVMDMailDayCompute[d_] :=
   Module[{do, r},
     do = Quiet@Check[DateObject[d], $Failed];
     r = If[Head[do] === DateObject,
@@ -388,6 +388,20 @@ iSVMDMailDay[d_] :=
         DateValue[TimeZoneConvert[do, $TimeZone], {"Year", "Month", "Day"}], $Failed],
       $Failed];
     If[MatchQ[r, {_Integer, _Integer, _Integer}], r, iSVMDDayListOf[d]]];
+(* 2026-11-25: the day of a date STRING is kept (per string and $TimeZone). A search with a date filter asks for the day of
+   every row it reads -- 1.5 s for the 28,000 rows of the owner's store, each time. The same string in the same time
+   zone gives the same day; only a day that was found is kept. Other forms (DateObject, lists) are computed as before. *)
+If[! AssociationQ[$iSVMDMailDayMemo], $iSVMDMailDayMemo = <||>];
+iSVMDMailDay[d_String] :=
+  Module[{k = {d, $TimeZone}, v},
+    v = Lookup[$iSVMDMailDayMemo, Key[k], Missing[]];
+    If[ListQ[v], Return[v]];
+    v = iSVMDMailDayCompute[d];
+    If[MatchQ[v, {_Integer, _Integer, _Integer}],
+      If[Length[$iSVMDMailDayMemo] > 300000, $iSVMDMailDayMemo = <||>];
+      $iSVMDMailDayMemo[k] = v];
+    v];
+iSVMDMailDay[d_] := iSVMDMailDayCompute[d];
 
 (* \:65e5\:4ed8\:30d5\:30a3\:30eb\:30bf\:3002fromDay/toDay \:306f iSVMDDayListOf \:3067\:6b63\:898f\:5316\:6e08\:307f\:306e {y,m,d} \:307e\:305f\:306f Automatic\:3002
    \:65e5\:5358\:4f4d\:306e\:5305\:542b\:6bd4\:8f03\:306a\:306e\:3067 DateFrom=DateTo=DateObject[{2026,1,10}] \:3067\:3082\:5f53\:65e5\:306e\:30e1\:30fc\:30eb\:304c\:4e00\:81f4\:3059\:308b\:3002
@@ -1141,13 +1155,43 @@ iSVMDWriteIndexFile[path_String, rows_List] :=
             Quiet @ Close[strm]]]],
       $Failed]];
 
-iSVMDReadIndexFile[path_String] :=
+(* The rows of an index file are kept per file, by the CONTENT of the file (2026-11-25).
+   Reading the index is base64 + BinaryDeserialize of every row of every month: 2.5 s for the 32,000 rows (34 MB) of the
+   owner's store, at every search over the whole store -- the work-series layer reads 1100 days, and that was 4 of the
+   12 seconds its lists took after a new mail. The bytes of a file are read as before (0.02 s for all files, 0.05 s for
+   their checksums); when they are the bytes that were parsed the last time (same length, CRC32 and Adler32), the rows
+   parsed then are returned.
+   The content decides, not the time of the file: a month rewritten by this kernel, by another kernel or by another
+   computer (Dropbox) has other bytes and is parsed again -- also when it is rewritten within the same second with the
+   same size. Nothing is written; the rows live in this kernel only. $iSVMDIndexRowCacheMax bounds the rows that are
+   kept (0: nothing is kept, every read parses). *)
+If[! AssociationQ[$iSVMDIndexRowCache], $iSVMDIndexRowCache = <||>];
+If[! IntegerQ[$iSVMDIndexRowCacheMax], $iSVMDIndexRowCacheMax = 200000];
+iSVMDParseIndexBytes[ba_ByteArray] :=
   Module[{raw, lines, rows},
-    If[! FileExistsQ[path], Return[{}]];
-    raw = Quiet@Check[ByteArrayToString[ReadByteArray[path], "ASCII"], ""];
+    raw = Quiet@Check[ByteArrayToString[ba, "ASCII"], ""];
+    If[! StringQ[raw], Return[{}]];
     lines = Select[StringSplit[raw, "\n"], StringTrim[#] =!= "" &];
     rows = Quiet@Check[BinaryDeserialize[BaseDecode[StringTrim[#]]], Nothing] & /@ lines;
     Select[rows, AssociationQ]];
+iSVMDReadIndexFile[path_String] :=
+  Module[{ba, key, c, rows},
+    If[! FileExistsQ[path],
+      If[KeyExistsQ[$iSVMDIndexRowCache, path], $iSVMDIndexRowCache = KeyDrop[$iSVMDIndexRowCache, path]];
+      Return[{}]];
+    ba = Quiet@Check[ReadByteArray[path], $Failed];
+    If[Head[ba] =!= ByteArray, Return[{}]];     (* an empty or unreadable file: no rows, as before *)
+    key = {Length[ba], Hash[ba, "CRC32"], Hash[ba, "Adler32"]};
+    c = Lookup[$iSVMDIndexRowCache, path, Missing[]];
+    If[ListQ[c] && Length[c] === 2 && c[[1]] === key, Return[c[[2]]]];
+    rows = iSVMDParseIndexBytes[ba];
+    If[IntegerQ[$iSVMDIndexRowCacheMax] && $iSVMDIndexRowCacheMax > 0,
+      (* over the bound: start again with this file (the files read next are parsed once more, then kept) *)
+      If[Total[(Length[#[[2]]] &) /@ Values[KeyDrop[$iSVMDIndexRowCache, path]]] + Length[rows] > $iSVMDIndexRowCacheMax,
+        $iSVMDIndexRowCache = <||>];
+      If[Length[rows] <= $iSVMDIndexRowCacheMax, $iSVMDIndexRowCache[path] = {key, rows}],
+      If[Length[$iSVMDIndexRowCache] > 0, $iSVMDIndexRowCache = <||>]];
+    rows];
 
 SourceVaultMailIndexedCount[mbox_ : All] :=
   Total[(Length[iSVMDReadIndexFile[#]]) & /@ iSVMDIndexFiles[mbox]];

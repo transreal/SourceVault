@@ -3650,23 +3650,36 @@ iSVSourcesRows[query_String] := iSVSourcesRows[query, <||>];
    ref: sv://snapshot/sha256/<hex> URI / SourceId / ingest 済み URL。
    enrichment (arXiv fetch 等) は行わない: レジストリ走査のみでオフライン安全。
    ============================================================ *)
+(* 2026-11-25: SourceId (src-...) の参照は、そのソース自身のメタだけを読んで解決する。
+   以前は参照の形に関わらず全ソースのメタと snapshot メタを読んで行を作ってから探していた
+   (所有者の vault: 250 件で 1 回 0.87 秒)。一覧の表は 1 行ごとに翻訳ノートブックの登録を引き
+   (SourceVault_papernb.wl の iPNEntry → 未登録の行はここで解決する)、200 行の描画が 172 秒に
+   なっていた。「ingest した論文のリスト」が ClaudeEval の 180 秒で打ち切られた原因。
+   SourceId は 1 ソースにしか一致しない (URI は sv://、URL は http で始まるので "src-" とは
+   一致しない) から、結果は全件を探したときと同じ。メタの SourceId がファイル名と食い違う
+   ときと、URI / URL の参照は、これまでどおり全件から探す。 *)
 SourceVaultResolveReference[ref_String] :=
-  Module[{ids, metas, rows, refCanon, hit},
+  Module[{ids, metas, rows, refCanon, hit = Missing[], own},
     iEnsureRoots[];
-    ids = SourceVaultList[];
-    metas = Select[iSourceMetaLoad /@ ids, AssociationQ];
-    rows = iSVSourceRowOf /@ metas;
-    (* URL 参照はカノニカル化して比較 (末尾スラッシュ等の揺れ吸収) *)
-    refCanon = If[StringMatchQ[ref, ("http://" | "https://") ~~ __],
-      Quiet @ Check[iCanonicalizeURL[ref], ref], ref];
-    hit = SelectFirst[rows,
-      Function[r,
-        Lookup[r, "URI", ""] === ref ||
-        Lookup[r, "Id", ""] === ref ||
-        With[{u = ToString @ Lookup[r, "URL", ""]},
-          u =!= "" && (u === ref || u === refCanon ||
-            Quiet @ Check[iCanonicalizeURL[u], u] === refCanon)]],
-      Missing[]];
+    If[StringStartsQ[ref, "src-"] && FileExistsQ[iSourceMetaPathOf[ref]],
+      own = iSourceMetaLoad[ref];
+      If[AssociationQ[own] && ToString[Lookup[own, "SourceId", ""]] === ref,
+        hit = iSVSourceRowOf[own]]];
+    If[!AssociationQ[hit],
+      ids = SourceVaultList[];
+      metas = Select[iSourceMetaLoad /@ ids, AssociationQ];
+      rows = iSVSourceRowOf /@ metas;
+      (* URL 参照はカノニカル化して比較 (末尾スラッシュ等の揺れ吸収) *)
+      refCanon = If[StringMatchQ[ref, ("http://" | "https://") ~~ __],
+        Quiet @ Check[iCanonicalizeURL[ref], ref], ref];
+      hit = SelectFirst[rows,
+        Function[r,
+          Lookup[r, "URI", ""] === ref ||
+          Lookup[r, "Id", ""] === ref ||
+          With[{u = ToString @ Lookup[r, "URL", ""]},
+            u =!= "" && (u === ref || u === refCanon ||
+              Quiet @ Check[iCanonicalizeURL[u], u] === refCanon)]],
+        Missing[]]];
     If[!AssociationQ[hit],
       Return[<|"Status" -> "NotFound", "Ref" -> ref|>]];
     <|"Status" -> "OK",
@@ -16225,7 +16238,9 @@ SourceVault`Private`iSVLoadPromptRouterExtension[] :=
        (* 分類訂正/学習層: maildb の $SourceVaultMailDerivedAdjuster シームへ
           自分を登録するので maildb より後。ソースは pure ASCII (\:xxxx)。 *)
        "SourceVault_mailfeedback.wl",
-       "SourceVault_diagnostics.wl", "SourceVault_autotrigger.wl"}];
+       (* 所有者のセキュリティキーの登録簿と検証 (2026-11-27、文書 13 の Y1)。autotrigger の所有者 ticket が
+          セキュリティキーの署名を検証するのに使う (弱結合)。privacy の後 (契約の登録)、autotrigger の前。 *)
+       "SourceVault_diagnostics.wl", "SourceVault_ownerkey.wl", "SourceVault_autotrigger.wl"}];
 
     path = FileNameJoin[{base, "SourceVault_promptrouter.wl"}];
     If[!FileExistsQ[path],

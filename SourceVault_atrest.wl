@@ -111,6 +111,18 @@ SourceVaultAtRestDeleteFile::usage =
 SourceVaultAtRestInventory::usage =
   "SourceVaultAtRestInventory[] は学生・成績の保管場所を走査し、分類ごとの件数 (平文・暗号文・両方・一時) とバイト数、段、鍵の組、強制の有無だけを返す (パスやハッシュは出さない)。";
 
+(* ---- 段 1 の鍵を PRF で守る (2026-11-27、文書 13 の Y4・14 章) ---- *)
+SourceVaultRotateClassKeyPRF::usage =
+  "SourceVaultRotateClassKeyPRF[opts] は段 1 の鍵の組 (既定は全部) を、所有者のセキュリティキーで守る新しい版 (SVEF v2) に交代させる。版ごとに RSA-3072 の組の鍵を作り、公開鍵は台帳に置く (書き手はそれだけで書ける)。秘密鍵は、所有者の鍵ごとの PRF と紙の回復キーで包む。使用中の鍵ごとにタッチ + PIN を 1 回ずつ求める (鍵を挿し替える案内が出る)。今の版は退役させ、書き直すまで古い版の暗号文はそのまま読める。opts: \"Groups\" -> Automatic | {組..}、\"AllowSingleKey\" -> False。FE 専用。その後 SourceVaultRecoveryDrill[] に合格すると、新しい書き込みが新しい版になる。";
+SourceVaultAtRestUnlock::usage =
+  "SourceVaultAtRestUnlock[opts] は、PRF で守る鍵の組の暗号文を読めるように解錠する。セキュリティキーにタッチ + PIN を 1 回求め、組の秘密鍵を FE のカーネルのメモリにだけ置く。最長 2 時間・使わない 30 分で終わり、スリープ・画面ロックを見つけたら終わる。service には渡さない。opts: \"Groups\" -> Automatic、\"MaxSeconds\" -> 7200、\"IdleSeconds\" -> 1800 (どちらも上限より長くはできない)、\"Method\" -> \"Key\" | \"Paper\" (紙の回復キー)。返すのは状態だけ。";
+SourceVaultAtRestLock::usage =
+  "SourceVaultAtRestLock[] は解錠の期間をすぐに終える (メモリの組の秘密鍵を消す)。";
+SourceVaultAtRestReencryptStore::usage =
+  "SourceVaultAtRestReencryptStore[opts] は、暗号化したファイルのうち今の版でないものを今の版で書き直す (鍵の交代の後)。既定は試し (\"DryRun\" -> True) で、組と版ごとの件数だけを返す。本番は \"MaxFiles\" (既定 500) ずつ。古い版 (SVEF v1) を読むのはこの機の鍵ストアの古い鍵で、新しい版 (v2) を書くのは公開鍵なので、解錠は要らない。作業中は MAINTENANCE.json で他のカーネルの書き込みを止める。やり直せる。";
+SourceVaultAtRestPurgeRetiredKeys::usage =
+  "SourceVaultAtRestPurgeRetiredKeys[opts] は、退役した版のうち使う暗号文が 1 件も残っていない版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外す。取り消せない。既定は試し (\"DryRun\" -> True) で、版ごとの残りの件数と外せるかだけを返す。本番は FE で、確認の窓と、所有者の鍵のタッチ + PIN の署名が要る。別の機で外した版の鍵がこの機に残っていれば、その署名を確かめてから外す (新しいタッチは要らない)。";
+
 Begin["`AtRestPrivate`"];
 
 (* ------------------------------------------------------------
@@ -312,14 +324,17 @@ $iATKeyringMacRef = "SourceVault:keyring:mac:v1";
 iATKeyRefs[group_String, v_Integer : 1] := <|"Enc" -> "SourceVault:dek:v" <> ToString[v] <> ":" <> group <> ":enc",
   "Mac" -> "SourceVault:dek:v" <> ToString[v] <> ":" <> group <> ":mac"|>;
 iATEntryVersion[e_Association] := Lookup[e, "KeyVersion", 1];
-iATEntryRefs[e_Association] := <|"Enc" -> e["EncKeyRef"], "Mac" -> e["MacKeyRef"]|>;
-(* 台帳の組の項目 → 今の版と退役した版の鍵の組の一覧 *)
+(* 2026-11-27: SVEF v2 (PRF で守る版) は暗号化の共通鍵を鍵ストアに持たない (Enc は Null)。MAC 鍵だけが H0 *)
+iATEntryRefs[e_Association] := <|"Enc" -> Lookup[e, "EncKeyRef", Null], "Mac" -> e["MacKeyRef"]|>;
+(* 台帳の組の項目 → 今の版と退役した版の鍵の組の一覧。Scheme は "svef1" (共通鍵) か "svef2" (PRF)、Record はその版の台帳の項目 *)
 iATEntryKeySets[e_Association] := Join[
-  {<|"Version" -> iATEntryVersion[e], "Refs" -> iATEntryRefs[e], "EncFingerprint" -> e["EncFingerprint"],
-     "MacFingerprint" -> e["MacFingerprint"], "Recovery" -> Lookup[Lookup[e, "Recipients", <||>], "Recovery", Null], "Current" -> True|>},
-  Function[r, <|"Version" -> r["KeyVersion"], "Refs" -> <|"Enc" -> r["EncKeyRef"], "Mac" -> r["MacKeyRef"]|>,
-     "EncFingerprint" -> r["EncFingerprint"], "MacFingerprint" -> r["MacFingerprint"],
-     "Recovery" -> Lookup[r, "Recovery", Null], "Current" -> False|>] /@ Lookup[e, "Retired", {}]];
+  {<|"Version" -> iATEntryVersion[e], "Scheme" -> Lookup[e, "Scheme", "svef1"], "Refs" -> iATEntryRefs[e],
+     "EncFingerprint" -> Lookup[e, "EncFingerprint", Null], "MacFingerprint" -> e["MacFingerprint"],
+     "Recovery" -> Lookup[Lookup[e, "Recipients", <||>], "Recovery", Null], "Current" -> True, "Record" -> e|>},
+  Function[r, <|"Version" -> r["KeyVersion"], "Scheme" -> Lookup[r, "Scheme", "svef1"],
+     "Refs" -> <|"Enc" -> Lookup[r, "EncKeyRef", Null], "Mac" -> r["MacKeyRef"]|>,
+     "EncFingerprint" -> Lookup[r, "EncFingerprint", Null], "MacFingerprint" -> r["MacFingerprint"],
+     "Recovery" -> Lookup[r, "Recovery", Null], "Current" -> False, "Record" -> r|>] /@ Lookup[e, "Retired", {}]];
 (* 鍵の操作の試し直し (2026-11-14): SystemCredential からの鍵の読み出しは、まれに一時的に失敗する
    (本番の移行で 7,169 件中 1 件が SVEFEncryptFailed。同じ鍵で前後のファイルは暗号化できていた)。
    読み出しの失敗を「MAC が合わない (改ざん)」と取り違えないよう、$Failed / Missing のときだけ 0.2 秒おいて 3 回まで試す。 *)
@@ -332,9 +347,10 @@ iATKeyRetry[f_] := Module[{r = $Failed, i = 0},
 iATFp[ref_String] := iATKeyRetry[NBAccess`NBKeyMaterialFingerprint[ref] &];
 iATMacHex[ref_String, bytes_ByteArray] := iATKeyRetry[NBAccess`NBMacWithKeyRef[ref, bytes] &];
 
-iATKeySetPresentQ[ks_Association] :=
-  iATFp[ks["Refs"]["Enc"]] === ks["EncFingerprint"] &&
-  iATFp[ks["Refs"]["Mac"]] === ks["MacFingerprint"];
+iATKeySetPresentQ[ks_Association] := If[Lookup[ks, "Scheme", "svef1"] === "svef2",
+  StringQ[ks["Refs"]["Mac"]] && iATFp[ks["Refs"]["Mac"]] === ks["MacFingerprint"],
+  StringQ[ks["Refs"]["Enc"]] && iATFp[ks["Refs"]["Enc"]] === ks["EncFingerprint"] &&
+  iATFp[ks["Refs"]["Mac"]] === ks["MacFingerprint"]];
 
 iATKeyringDirs[] := Module[{core = Quiet @ Check[SourceVault`SourceVaultCoreRoot[], $Failed], pv = iATRootValue["PrivateVault"], ls = iATRootValue["LocalState"]},
   DeleteDuplicatesBy[Select[{
@@ -451,14 +467,27 @@ iATDigitsOf[s_String] := Module[{cs = Characters[s]},
   If[! SubsetQ[$iATCrock, cs], Return[$Failed]];
   Flatten[Position[$iATCrock, #] & /@ cs] - 1];
 
+(* 2026-11-28: CHK だけが合わないとき (4 行は行ごとの検査文字が合っている) は、その旨と読み違えやすい文字を伝え、
+   "LinesOK" -> True を付ける (窓で入れたときは CHK だけを入れ直してもらう、iATRecoveryPrivateKey)。
+   所有者の訓練で、窓の CHK の欄に紙の表記ごと「CHK XXXX」と入れると、この失敗になった (欄の値が CHKCHKXXXX になる)。 *)
+$iATChkHint = "V と U、S と 5、B と 8、Z と 2、G と 6、D と 0 は読み違えやすい文字です。";
 iATCodeToBytes[digits_List, chk_String] := Module[{n, r},
   If[Length[digits] =!= 52, Return[iATFail["RecoveryCodeLength", "回復キーの文字数が合いません (52 文字)。"]]];
   n = FromDigits[digits, 32];
   If[Mod[n, 16] =!= 0, Return[iATFail["RecoveryCodeInvalid", "回復キーの最後の文字が正しくありません。4 行目を確かめてください。"]]];
   r = ByteArray[IntegerDigits[Quotient[n, 16], 256, 32]];
   If[iATEncodeCode[r]["CHK"] =!= chk,
-    Return[iATFail["RecoveryCodeChecksum", "全体の検査値 (CHK) が合いません。入力の誤りか、別の回復キーです。"]]];
+    Return[iATFail["RecoveryCodeChecksum",
+      "4 行は正しく入っています (行末の検査文字が合っています)。全体の検査値 (CHK) だけが合いません。紙の「CHK」の後ろの 4 文字を確かめてください。" <>
+        If[StringLength[chk] =!= 4, "入力された CHK は " <> ToString[StringLength[chk]] <> " 文字でした (4 文字です)。", ""] <> $iATChkHint,
+      <|"LinesOK" -> True|>]]];
   r];
+(* CHK の欄の値: 紙の表記ごと (「CHK XXXX」「CHK: XXXX」) 入れても、後ろの 4 文字として読む。
+   窓は "CHK " を前に付けて返すので、最初の CHK を落とした後に、まだ 5 文字以上あって CHK で始まるときだけもう 1 度落とす
+   (CHK の値そのものが CHK で始まる 4 文字のこともあるので、4 文字のときは落とさない) *)
+iATChkValue[chkLine_String] := Module[{v = StringTrim[StringDrop[iATNormChars[StringDelete[chkLine, Whitespace]], 3], ":"]},
+  If[StringLength[v] > 4 && StringStartsQ[v, "CHK"], v = StringTrim[StringDrop[v, 3], ":"]];
+  v];
 
 (* 紙の 4 行 + CHK、または QR の文字列 "SVR1:<52>:<CHK>" を解く *)
 iATParseCode[text_String] := Module[{t = text, m, lines, chkLine, bad = {}, digits = {}},
@@ -483,22 +512,37 @@ iATParseCode[text_String] := Module[{t = text, m, lines, chkLine, bad = {}, digi
     {i, 4}];
   If[bad =!= {},
     Return[iATFail["RecoveryCodeLine", "回復キーの次の行が正しくありません (行末の検査文字が合わない): " <> StringRiffle[ToString /@ bad, ", "], <|"Lines" -> bad|>]]];
-  iATCodeToBytes[digits, StringTrim[StringDrop[iATNormChars[StringDelete[chkLine, Whitespace]], 3], ":"]]];
+  iATCodeToBytes[digits, iATChkValue[chkLine]]];
 
 iATAskCode[title_String] := Module[{r},
   If[! TrueQ[$Notebooks], Return[iATFail["NoFrontEnd", "紙の回復キーの入力には FE が要ります。"]]];
+  (* 2026-11-28: CHK の欄は伏せ字にしない (回復キーそのものではなく、検査用の 4 文字。打った文字を目で確かめられるように) *)
   r = DialogInput[DynamicModule[{l1 = "", l2 = "", l3 = "", l4 = "", ck = ""},
       Column[{Style[title, Bold, 14],
         "紙の回復キーの各行を、行末の検査文字も含めて入力してください (空白はあってもなくても構いません)。",
+        "CHK の欄には、紙の「CHK」の後ろの 4 文字だけを入力してください。",
         Grid[{{"1:", InputField[Dynamic[l1], String, FieldMasked -> True, FieldSize -> 32]},
               {"2:", InputField[Dynamic[l2], String, FieldMasked -> True, FieldSize -> 32]},
               {"3:", InputField[Dynamic[l3], String, FieldMasked -> True, FieldSize -> 32]},
               {"4:", InputField[Dynamic[l4], String, FieldMasked -> True, FieldSize -> 32]},
-              {"CHK:", InputField[Dynamic[ck], String, FieldMasked -> True, FieldSize -> 8]}}, Alignment -> Left],
+              {"CHK:", InputField[Dynamic[ck], String, FieldSize -> 8]}}, Alignment -> Left],
         Row[{DefaultButton["確認", DialogReturn[StringRiffle[{"1: " <> l1, "2: " <> l2, "3: " <> l3, "4: " <> l4, "CHK " <> ck}, "\n"]]],
           Spacer[10], CancelButton["取消", DialogReturn[$Canceled]]}]}, Spacings -> 1]],
     WindowTitle -> "SourceVault 回復キーの入力"];
   If[StringQ[r], r, iATFail["RecoveryCancelled", "回復キーの入力が取り消されました。"]]];
+
+(* CHK だけを入れ直す窓 (4 行は合っているとき)。戻り値は CHK の文字列か $Canceled *)
+iATAskChk[title_String, attempt_Integer] := If[! TrueQ[$Notebooks], $Canceled,
+  DialogInput[DynamicModule[{ck = ""},
+      Column[{Style[title, Bold, 14],
+        "4 行は正しく入っています (行末の検査文字が合っています)。全体の検査値 (CHK) だけが合いませんでした (" <> ToString[attempt] <> " 回目)。",
+        "紙の「CHK」の後ろの 4 文字だけを入力してください。",
+        $iATChkHint,
+        Row[{"CHK: ", InputField[Dynamic[ck], String, FieldSize -> 8]}],
+        Row[{DefaultButton["確認", DialogReturn[ck]], Spacer[10], CancelButton["取消", DialogReturn[$Canceled]]}]}, Spacings -> 1]],
+    WindowTitle -> "SourceVault 回復キーの入力 (CHK)"]];
+iATReplaceChk[text_String, ck_String] := StringRiffle[
+  Replace[StringSplit[text, {"\r\n", "\n", "\r"}], l_String /; StringStartsQ[ToUpperCase[StringTrim[l]], "CHK"] :> "CHK " <> ck, {1}], "\n"];
 
 iATShowSheet[code_Association, keyId_String, dirs_List] := CreateDocument[{
     TextCell["SourceVault 回復キー (SVR1)", "Title"],
@@ -606,7 +650,15 @@ iATRecoveryPrivateKey[ring_Association, code_] := Module[{text, r, d, rec, ctByt
   text = Which[StringQ[code], code, ListQ[code], StringRiffle[code, "\n"],
     True, iATAskCode["SourceVault 回復キー (鍵 ID " <> rec["KeyId"] <> ")"]];
   If[FailureQ[text], Return[text]];
-  r = iATParseCode[text]; If[FailureQ[r], Return[r]];
+  r = iATParseCode[text];
+  (* 窓で入れたときに CHK だけが合わなければ、4 行を打ち直さずに CHK だけを入れ直してもらう (3 回まで) *)
+  If[! StringQ[code] && ! ListQ[code],
+    Do[If[! (MatchQ[r, Failure["RecoveryCodeChecksum", _]] && TrueQ[Lookup[r[[2]], "LinesOK", False]]), Break[]];
+      With[{ck = iATAskChk["SourceVault 回復キー (鍵 ID " <> rec["KeyId"] <> ")", i]},
+        If[! StringQ[ck], Break[]];
+        r = iATParseCode[iATReplaceChk[text, ck]]],
+      {i, 3}]];
+  If[FailureQ[r], Return[r]];
   d = iATDerive[r];
   If[d["KeyId"] =!= rec["KeyId"],
     Return[iATFail["RecoveryKeyIdMismatch", "入力した回復キーは、この台帳の回復キー (鍵 ID " <> rec["KeyId"] <> ") と違います。"]]];
@@ -626,26 +678,32 @@ iATRecoveryWrapped[ring_Association] := Module[{out = <||>, rec = ring["Recovery
   (* 今の版と退役した版の両方 (古い版の暗号文が残っている間は、その鍵も紙から戻せる必要がある) *)
   Scan[Function[e, Scan[Function[ks, Module[{rr = ks["Recovery"]},
         If[AssociationQ[rr] && rr["KeyId"] === rec["KeyId"],
-          out[ks["Refs"]["Enc"]] = <|"Ciphertext" -> BinaryDeserialize[BaseDecode[rr["EncWrappedB64"]]], "Fingerprint" -> ks["EncFingerprint"]|>;
-          out[ks["Refs"]["Mac"]] = <|"Ciphertext" -> BinaryDeserialize[BaseDecode[rr["MacWrappedB64"]]], "Fingerprint" -> ks["MacFingerprint"]|>]]],
+          (* SVEF v2 の版は鍵ストアに MAC 鍵しか持たない (組の秘密は SecretWrappedB64、解錠の道で使う) *)
+          If[StringQ[ks["Refs"]["Enc"]] && StringQ[Lookup[rr, "EncWrappedB64", Null]],
+            out[ks["Refs"]["Enc"]] = <|"Ciphertext" -> BinaryDeserialize[BaseDecode[rr["EncWrappedB64"]]], "Fingerprint" -> ks["EncFingerprint"]|>];
+          If[StringQ[ks["Refs"]["Mac"]] && StringQ[Lookup[rr, "MacWrappedB64", Null]],
+            out[ks["Refs"]["Mac"]] = <|"Ciphertext" -> BinaryDeserialize[BaseDecode[rr["MacWrappedB64"]]], "Fingerprint" -> ks["MacFingerprint"]|>]]]],
       iATEntryKeySets[e]]],
     Values[Lookup[ring, "KeyGroups", <||>]]];
   out];
 
 Options[SourceVaultRecoveryDrill] = {"Code" -> Automatic};
-SourceVaultRecoveryDrill[OptionsPattern[]] := Module[{rd, ring, pk, wrapped, res, ok, missing},
+SourceVaultRecoveryDrill[OptionsPattern[]] := Module[{rd, ring, pk, wrapped, res, ok, missing, v2bad},
   rd = iATReadKeyring[]; If[FailureQ[rd], Return[rd]];
   ring = rd["Ring"];
   pk = iATRecoveryPrivateKey[ring, OptionValue["Code"]]; If[FailureQ[pk], Return[pk]];
   wrapped = iATRecoveryWrapped[ring];
   res = NBAccess`NBUnwrapKeyRefsWithPrivateKey[wrapped, pk, "Verify"];
+  (* 2026-11-27: PRF で守る版 (SVEF v2) は、紙から組の秘密に届き、組の秘密鍵が公開鍵と対になることも確かめる *)
+  v2bad = iATDrillV2[ring, pk];
   ClearAll[pk];
-  missing = Keys[Select[Lookup[ring, "KeyGroups", <||>], ! AllTrue[iATEntryKeySets[#], KeyExistsQ[wrapped, #["Refs"]["Enc"]] &] &]];
-  ok = AssociationQ[res] && AllTrue[Values[res], #Status === "Verified" && #MatchesStore =!= False &] && missing === {};
+  (* MAC 鍵はどの版にもあるので、MAC 鍵が紙で包まれているかで「回復の受取人が無い組」を見る *)
+  missing = Keys[Select[Lookup[ring, "KeyGroups", <||>], ! AllTrue[iATEntryKeySets[#], KeyExistsQ[wrapped, #["Refs"]["Mac"]] &] &]];
+  ok = AssociationQ[res] && AllTrue[Values[res], #Status === "Verified" && #MatchesStore =!= False &] && missing === {} && v2bad === {};
   If[! ok,
     Return[iATFail["RecoveryDrillFailed",
       "訓練に失敗しました。紙から戻せない鍵があります。紙の回復キーを作り直す (SourceVaultCreateRecoveryKey[\"Replace\" -> True]) か、鍵の組を包み直してください。",
-      <|"Results" -> If[AssociationQ[res], #Status & /@ res, res], "GroupsWithoutRecovery" -> missing|>]]];
+      <|"Results" -> If[AssociationQ[res], #Status & /@ res, res], "GroupsWithoutRecovery" -> missing, "PRFVersionsNotRecoverable" -> v2bad|>]]];
   ring["Recovery", "DrillPassedAt"] = iATNowIso[];
   ring["Recovery", "DrillPassedOn"] = iATMachine[];
   (* 訓練で確かめた版を組ごとに記録する (時刻の比較は秒の精度で同じになりうるので使わない) *)
@@ -686,6 +744,13 @@ SourceVaultEnsureClassKey[group_String] := Module[{rd, ring, refs, e, pub, w, en
   ring = rd["Ring"];
   e = Lookup[Lookup[ring, "KeyGroups", <||>], group, Null];
   refs = If[AssociationQ[e], iATEntryRefs[e], iATKeyRefs[group, 1]];
+  (* PRF で守る版 (SVEF v2): 鍵ストアにあるのは MAC 鍵だけ。無ければ解錠 (SourceVaultAtRestUnlock) で取り込む *)
+  If[iATV2Q[e],
+    If[! NBAccess`NBKeyMaterialExistsQ[refs["Mac"]],
+      Return[iATFail["KeyMissing", "鍵の組 " <> group <> " の MAC 鍵がこの機にありません。SourceVaultAtRestUnlock[] で解錠すると取り込みます。"]]];
+    If[iATFp[refs["Mac"]] =!= e["MacFingerprint"],
+      Return[iATFail["KeyFingerprintMismatch", "鍵の組 " <> group <> " の MAC 鍵の指紋が台帳と違います。所有者が確かめてください。"]]];
+    Return[<|"Status" -> "Exists", "KeyGroup" -> group|>]];
   If[AssociationQ[e],
     If[! (NBAccess`NBKeyMaterialExistsQ[refs["Enc"]] && NBAccess`NBKeyMaterialExistsQ[refs["Mac"]]),
       Return[iATFail["KeyMissing", "鍵の組 " <> group <> " は台帳にありますが、この機の鍵ストアに鍵がありません。作り直さずに、SourceVaultRecoverKeys[] で紙の回復キーから戻してください。"]]];
@@ -730,15 +795,17 @@ SourceVaultAtRestSetup[] := Module[{rd, ring, created = {}, rec},
 
 (* 書き込みの準備: 今の版の鍵がこの機にあり指紋が台帳と一致、今の版と退役した版がすべて今の紙で戻せ、
    今の版を作った後に訓練に合格している。<|Ready, Refs (今の版), Version|> *)
-iATGroupState[group_String] := Module[{rd = iATReadKeyring[], ring, rec, e, sets},
-  If[FailureQ[rd] || rd["Status"] =!= "OK", Return[<|"Ready" -> False, "Refs" -> Missing[], "Version" -> Missing[]|>]];
+iATGroupState[group_String] := Module[{rd = iATReadKeyring[], ring, rec, e, sets, ready},
+  If[FailureQ[rd] || rd["Status"] =!= "OK", Return[<|"Ready" -> False, "Refs" -> Missing[], "Version" -> Missing[], "Scheme" -> Missing[]|>]];
   ring = rd["Ring"]; rec = ring["Recovery"]; e = Lookup[Lookup[ring, "KeyGroups", <||>], group, Null];
-  If[! AssociationQ[e], Return[<|"Ready" -> False, "Refs" -> Missing[], "Version" -> Missing[]|>]];
+  If[! AssociationQ[e], Return[<|"Ready" -> False, "Refs" -> Missing[], "Version" -> Missing[], "Scheme" -> Missing[]|>]];
   sets = iATEntryKeySets[e];
-  <|"Ready" -> TrueQ[AssociationQ[rec] && StringQ[Lookup[rec, "DrillPassedAt", Null]] &&
+  ready = TrueQ[AssociationQ[rec] && StringQ[Lookup[rec, "DrillPassedAt", Null]] &&
       AllTrue[sets, AssociationQ[#Recovery] && #Recovery["KeyId"] === rec["KeyId"] &] &&
-      Lookup[e, "DrillVerifiedVersion", 0] === iATEntryVersion[e] && iATKeySetPresentQ[First[sets]]],
-    "Refs" -> iATEntryRefs[e], "Version" -> iATEntryVersion[e]|>];
+      Lookup[e, "DrillVerifiedVersion", 0] === iATEntryVersion[e] && iATKeySetPresentQ[First[sets]]];
+  (* PRF で守る版: 書き手が使う公開鍵が台帳の指紋と合い、所有者の鍵の PIN つきの署名で裏付けられていること *)
+  If[ready && iATV2Q[e], ready = iATGroupPub[e] =!= $Failed && iATEndorsedQ[group, e]];
+  <|"Ready" -> ready, "Refs" -> iATEntryRefs[e], "Version" -> iATEntryVersion[e], "Scheme" -> Lookup[e, "Scheme", "svef1"], "Record" -> e|>];
 
 SourceVaultAtRestReadyQ[group_String] := TrueQ[iATGroupState[group]["Ready"]];
 
@@ -746,6 +813,7 @@ SourceVaultAtRestReadyQ[group_String] := TrueQ[iATGroupState[group]["Ready"]];
    その間は同じ Windows 利用者で動くプロセス (service・MCP のカーネル・エージェントのシェルを含む) が復号できる。
    今の暗号化が防ぐのは、Dropbox 社・同期先の機・写し (バックアップや版の履歴を除く) からの読み取りまで。 *)
 $iATAssuranceNote = "段 1 の鍵は暫定で SystemCredential にあります (PRF に移すまで)。同じ Windows 利用者で動くプロセスは復号できます。防げるのは Dropbox 社・同期先・写しからの読み取りです。";
+$iATAssuranceNoteRetired = "退役した共通鍵の版 (SVEF v1) の鍵が、この機の SystemCredential に残っています。その版の暗号文 (書き直す前のもの・写し・Dropbox の版の履歴) は、同じ Windows 利用者で動くプロセスが復号できます。SourceVaultAtRestReencryptStore で書き直してから、SourceVaultAtRestPurgeRetiredKeys で外してください。";
 iATAssurance[e_Association] := Which[
   TrueQ[Lookup[Lookup[Lookup[e, "Recipients", <||>], "OSCredential", <||>], "Temporary", False]], "OSCredentialTemporary",
   KeyExistsQ[Lookup[e, "Recipients", <||>], "PRF"], "PRF",
@@ -762,11 +830,20 @@ SourceVaultAtRestStatus[] := Module[{rd = iATReadKeyring[], ring, rec, groups},
     "KeyGroups" -> Association[Function[g, Module[{e = Lookup[groups, g, Null]},
         g -> <|"Tier" -> $SourceVaultKeyGroups[g]["Tier"], "InKeyring" -> AssociationQ[e],
           "KeyVersion" -> If[AssociationQ[e], iATEntryVersion[e], Missing[]],
+          "Scheme" -> If[AssociationQ[e], Lookup[e, "Scheme", "svef1"], Missing[]],
           "RetiredVersions" -> If[AssociationQ[e], Length[Lookup[e, "Retired", {}]], 0],
+          (* 共通鍵 (SVEF v1) の退役した版の鍵がこの機の鍵ストアに残っている数 (SourceVaultAtRestPurgeRetiredKeys で外す) *)
+          "RetiredSharedKeysOnThisMachine" -> If[AssociationQ[e],
+            Count[Rest[iATEntryKeySets[e]], ks_ /; ks["Scheme"] === "svef1" && StringQ[ks["Refs"]["Enc"]] && NBAccess`NBKeyMaterialExistsQ[ks["Refs"]["Enc"]]], 0],
           "KeysOnThisMachine" -> (AssociationQ[e] && AllTrue[iATEntryKeySets[e], iATKeySetPresentQ]),
           "Assurance" -> If[AssociationQ[e], iATAssurance[e], Missing[]],
           "Ready" -> SourceVaultAtRestReadyQ[g], "Enforced" -> MemberQ[iATEnforcedGroups[], g]|>]] /@ Keys[$SourceVaultKeyGroups]],
-    "AssuranceNote" -> If[AnyTrue[Values[groups], iATAssurance[#] === "OSCredentialTemporary" &], $iATAssuranceNote, None],
+    "AssuranceNote" -> Which[
+      AnyTrue[Values[groups], iATAssurance[#] === "OSCredentialTemporary" &], $iATAssuranceNote,
+      AnyTrue[Values[groups], Function[e, AnyTrue[Rest[iATEntryKeySets[e]], #Scheme === "svef1" && StringQ[#Refs["Enc"]] && NBAccess`NBKeyMaterialExistsQ[#Refs["Enc"]] &]]],
+        $iATAssuranceNoteRetired,
+      True, None],
+    "Lease" -> iATLeaseInfo[],
     "EnforcedGroups" -> Lookup[ring, "EnforcedGroups", {}], "EnforcedInThisKernel" -> $SourceVaultAtRestEnforce,
     "Maintenance" -> With[{m = iATMaintenanceInfo[]}, If[AssociationQ[m],
       <|"Machine" -> Lookup[m, "Machine", Missing[]], "StartedAt" -> Lookup[m, "StartedAt", Missing[]], "OwnedByThisKernel" -> (Lookup[m, "RunId", ""] === $iATMaintenanceRun)|>, None]],
@@ -781,6 +858,7 @@ SourceVaultRotateClassKey[group_String] := Module[{rd, ring, e, v, nv, refs, met
   rd = iATReadKeyring[]; If[FailureQ[rd], Return[rd]];
   ring = rd["Ring"]; e = Lookup[Lookup[ring, "KeyGroups", <||>], group, Null];
   If[! AssociationQ[e], Return[iATFail["KeyGroupMissing", "鍵の組 " <> group <> " は台帳にありません。先に SourceVaultEnsureClassKey で作ってください。"]]];
+  If[iATV2Q[e], Return[iATFail["UsePRFRotation", "鍵の組 " <> group <> " はセキュリティキーで守る版 (SVEF v2) です。交代は SourceVaultRotateClassKeyPRF で行います (共通鍵の版に戻すことはしません)。"]]];
   If[! AssociationQ[ring["Recovery"]], Return[iATFail["RecoveryKeyMissing", "紙の回復キーがありません。"]]];
   If[! AllTrue[iATEntryKeySets[e], iATKeySetPresentQ],
     Return[iATFail["KeyMissing", "鍵の組 " <> group <> " の今の版か退役した版の鍵が、この機に無いか指紋が違います。交代の前に SourceVaultRecoverKeys[] で戻してください。"]]];
@@ -809,6 +887,469 @@ SourceVaultRotateClassKey[group_String] := Module[{rd, ring, e, v, nv, refs, met
   <|"Status" -> "Rotated", "KeyGroup" -> group, "KeyVersion" -> nv, "RetiredVersion" -> v,
     "Next" -> "SourceVaultRecoveryDrill[] に合格すると新しい版で書けるようになります。その後、古い版の暗号文を SourceVaultAtRestReencryptFile で書き直してください。"|>];
 
+(* ============================================================
+   段 1 の鍵を PRF で守る: SVEF v2 (2026-11-27、文書 13 の Y4・14 章、所有者の決定「その案で進める」)
+   - 鍵の組の版ごとに RSA-3072 の組の鍵を作る。公開鍵は台帳に置き、書き手はそれだけで書ける
+     (ファイルごとの 32 バイトの鍵 DEK を OAEP で包む)。書くのにセキュリティキーは要らない。
+   - 組の秘密鍵は、版ごとの 32 バイトの秘密 S で包んで台帳に置く。S は受取人ごとに包む:
+       PRF  = 所有者の鍵 (セキュリティキー) ごと。KEK = HMAC(PRF の値, "SVAR2 kek|組|版")。PRF の値は svfido の prfsign で
+              タッチ + PIN のたびに取り出し、ファイルには書かない
+       紙   = 紙の回復の公開鍵 (OAEP)
+   - 改ざんの検出は今までどおり SystemCredential の MAC 鍵 (H0)。Dropbox や同期先が書き換えた暗号文は MAC で落ちる。
+     MAC 鍵は S で包んだ写しも台帳に置き、解錠した機に無ければ取り込む (2 台目の機で紙を打たずに済む)。
+   - 読むには解錠の期間 (lease) が要る: タッチ + PIN 1 回で組の秘密鍵をほどき、FE のカーネルのメモリにだけ置く。
+     最長 2 時間・使わない 30 分で終わる。読むときに 2 分に 1 回まで、画面ロックとスリープを確かめ、見つけたら終わる。
+     service や -script のカーネルには渡さない (委任はしない、所有者の決定)。
+   - 公開鍵は所有者の鍵の PIN つきの署名 (Endorsements) で裏付ける。同じ Windows 利用者のコードが台帳の公開鍵を
+     差し替えても、書き手は署名の無い公開鍵を使わない。
+   ============================================================ *)
+$iATMagic2 = ByteArray[{83, 86, 69, 70, 2, 0}];   (* "SVEF" 02 00 *)
+$iATProofPrefix = "SourceVaultOwnerKeyProof/1\n";
+iATPrfSalt[] := iATSha256[StringToByteArray["SourceVault at-rest PRF v1", "UTF-8"]];
+iATV2Q[r_] := AssociationQ[r] && Lookup[r, "Scheme", "svef1"] === "svef2";
+iATSym[key_ByteArray] := SymmetricKey[<|"Cipher" -> "AES256", "BlockMode" -> "CBC", "Key" -> key|>];
+iATRandom32[] := GenerateSymmetricKey[]["Key"];   (* 32 バイト、暗号用の乱数 *)
+iATMacHexKey[key_ByteArray, bytes_ByteArray] := SourceVault`SourceVaultHMACSHA256Hex[key, bytes];
+iATCtEq[a_String, b_String] := SourceVault`SourceVaultConstantTimeEqualQ[a, b];
+iATCtEq[___] := False;
+iATBytesFp[b_ByteArray] := "sha256:" <> ToLowerCase[Hash[b, "SHA256", "HexString"]];
+iATInteractiveQ[] := TrueQ[$Notebooks] || NBAccess`$NBCredentialBackend === "Memory";
+iATOwnerKeyQ[] := Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKUnlockPrf]] > 0;
+iATNonce[] := StringTake[ToLowerCase[Hash[iATRandom32[], "SHA256", "HexString"]], 16];
+
+(* 確認の窓。試験 (Memory の鍵ストア) だけ $iATPrompt で差し替えられる *)
+If[! ValueQ[$iATPrompt], $iATPrompt = Automatic];
+iATAsk[kind_String, text_String] := Which[
+  NBAccess`$NBCredentialBackend === "Memory" && $iATPrompt =!= Automatic, TrueQ[$iATPrompt[kind, text]],
+  (* 文面は幅 520 の Pane の中の Style で折り返し、高さ 400 を超える分は縦にスクロールする。
+     TextCell + ImageSizeAction -> "Scrollable" は折り返さず、本物の窓では右端で切れた (2026-11-28 の所有者の画面。
+     式だけの Rasterize では切れて見えないので、CreateDialog の窓を隠れた FE で描いて確かめる) *)
+  TrueQ[$Notebooks], TrueQ[Quiet @ Check[ChoiceDialog[Column[{Style["保存時の暗号化 (SourceVault)", Bold, 13, RGBColor[0.75, 0.3, 0.1]],
+      Pane[Style[text, FontSize -> 11, LineSpacing -> {1.15, 0}, LineBreakWithin -> Automatic], {520, UpTo[400]},
+        Scrollbars -> {False, Automatic}, AppearanceElements -> None]}, Spacings -> 0.8],
+      {"進める" -> True, "取消" -> False}, WindowTitle -> "SourceVault at-rest"], False]],
+  True, False];
+
+(* 秘密 S から導く鍵と、受取人ごとの KEK *)
+iATSecretKeys[s_ByteArray] := <|"PrivEnc" -> iATHmac[s, "SVAR2 priv enc"], "PrivMac" -> iATHmac[s, "SVAR2 priv mac"],
+  "MacKeyWrap" -> iATHmac[s, "SVAR2 mackey wrap"]|>;
+iATKek[p_ByteArray, g_String, v_Integer] := <|"Enc" -> iATHmac[p, "SVAR2 kek|" <> g <> "|" <> ToString[v]],
+  "Mac" -> iATHmac[p, "SVAR2 kekmac|" <> g <> "|" <> ToString[v]]|>;
+(* 共通鍵で包む (暗号化してから MAC)。ほどくときは MAC を先に確かめる *)
+iATWrapSym[key_ByteArray, mackey_ByteArray, data_ByteArray] := With[{ct = BinarySerialize[Encrypt[iATSym[key], data]]},
+  <|"WrappedB64" -> BaseEncode[ct], "Mac" -> iATMacHexKey[mackey, ct]|>];
+iATUnwrapSym[w_Association, key_ByteArray, mackey_ByteArray] := Module[{ct, pt},
+  ct = Quiet @ Check[BaseDecode[ToString @ Lookup[w, "WrappedB64", ""]], $Failed];
+  If[! ByteArrayQ[ct] || ! iATCtEq[iATMacHexKey[mackey, ct], ToString @ Lookup[w, "Mac", ""]], Return[$Failed]];
+  pt = Quiet @ Check[Decrypt[iATSym[key], BinaryDeserialize[ct]], $Failed];
+  If[ByteArrayQ[pt], pt, $Failed]];
+iATUnwrapSym[___] := $Failed;
+
+(* 組の公開鍵 (指紋の照合つき) と秘密鍵 (S でほどき、公開鍵と対になることを確かめる) *)
+iATGroupPub[r_Association] := Module[{b = Quiet @ Check[BaseDecode[ToString @ Lookup[r, "GroupPublicKeyB64", ""]], $Failed], pub},
+  If[! ByteArrayQ[b] || iATBytesFp[b] =!= Lookup[r, "GroupKeyFingerprint", ""], Return[$Failed]];
+  pub = Quiet @ Check[BinaryDeserialize[b], $Failed];
+  If[Head[pub] === PublicKey && Lookup[pub[[1]], "Type", ""] === "RSA", pub, $Failed]];
+iATGroupPub[_] := $Failed;
+iATOpenGroupPrivate[r_Association, s_ByteArray] := Module[{k = iATSecretKeys[s], pt, pk, pub = iATGroupPub[r]},
+  If[pub === $Failed, Return[$Failed]];
+  pt = iATUnwrapSym[<|"WrappedB64" -> Lookup[r, "GroupPrivateKeyCtB64", ""], "Mac" -> Lookup[r, "GroupPrivateKeyMac", ""]|>, k["PrivEnc"], k["PrivMac"]];
+  If[! ByteArrayQ[pt], Return[$Failed]];
+  pk = Quiet @ Check[BinaryDeserialize[pt], $Failed];
+  If[Head[pk] =!= PrivateKey || Lookup[pk[[1]], "PublicModulus", 0] =!= Lookup[pub[[1]], "PublicModulus", 1], Return[$Failed]];
+  pk];
+iATOpenGroupPrivate[___] := $Failed;
+
+(* 公開鍵の裏付け: 所有者の鍵 (使用中か退役) の PIN つきの署名の文に「組|版|指紋」の行がある。確かめられたものだけ覚える *)
+iATEndorseLine[g_String, v_Integer, fp_String] := g <> "|" <> ToString[v] <> "|" <> fp;
+If[! AssociationQ[$iATEndorseCache], $iATEndorseCache = <||>];
+iATEndorsedQ[g_String, r_Association] := Module[{v = iATEntryVersion[r], fp = Lookup[r, "GroupKeyFingerprint", ""], ok},
+  If[TrueQ[Lookup[$iATEndorseCache, Key[{g, v, fp}], False]], Return[True]];
+  If[Length[DownValues[SourceVault`SourceVaultOwnerKeyVerifyAssertion]] === 0, Return[False]];
+  ok = AnyTrue[Lookup[r, "Endorsements", {}], Function[en, AssociationQ[en] && StringQ[Lookup[en, "Payload", Null]] &&
+      StringStartsQ[en["Payload"], $iATProofPrefix <> "atrest-groupkeys\n"] &&
+      MemberQ[StringSplit[en["Payload"], "\n"], iATEndorseLine[g, v, fp]] && AssociationQ[Lookup[en, "Signature", Null]] &&
+      TrueQ[Quiet @ Check[SourceVault`SourceVaultOwnerKeyVerifyAssertion[en["Payload"], en["Signature"],
+        "RequireUV" -> True, "AllowStates" -> {"Active", "Retired"}]["Valid"], False]]]];
+  If[ok, $iATEndorseCache[{g, v, fp}] = True];
+  ok];
+
+(* MAC 鍵がこの機に無ければ、S で包んだ写しから取り込む (指紋が合わなければ消して失敗) *)
+iATEnsureV2MacKey[r_Association, s_ByteArray] := Module[{ref = r["MacKeyRef"], w, got},
+  If[NBAccess`NBKeyMaterialExistsQ[ref], Return[{}]];
+  w = Quiet @ Check[BinaryDeserialize[BaseDecode[ToString @ Lookup[r, "MacKeyWrappedB64", ""]]], $Failed];
+  If[! AssociationQ[w] || ! KeyExistsQ[w, ref], Return[{}]];
+  got = Quiet @ Check[NBAccess`NBImportWrappedKeys[KeyTake[w, {ref}], iATSym[iATSecretKeys[s]["MacKeyWrap"]]], {}];
+  If[! MemberQ[got, ref], Return[{}]];
+  If[iATFp[ref] =!= r["MacFingerprint"], Quiet @ NBAccess`NBDeleteCredentialKey[ref]; Return[{}]];
+  {ref}];
+
+(* 退役させるときに残す項目 (古い版の暗号文を読み続けるため) *)
+iATRetireRecord[e_Association] := If[iATV2Q[e],
+  Join[KeyTake[e, {"Scheme", "KeyVersion", "MacKeyRef", "MacFingerprint", "MacKeyWrappedB64", "GroupPublicKeyB64", "GroupKeyFingerprint",
+      "GroupPrivateKeyCtB64", "GroupPrivateKeyMac", "Endorsements", "Recipients", "CreatedAt", "CreatedOn"}],
+    <|"Recovery" -> Lookup[Lookup[e, "Recipients", <||>], "Recovery", Null], "RetiredAt" -> iATNowIso[]|>],
+  <|"KeyVersion" -> iATEntryVersion[e], "EncKeyRef" -> e["EncKeyRef"], "MacKeyRef" -> e["MacKeyRef"],
+    "EncFingerprint" -> e["EncFingerprint"], "MacFingerprint" -> e["MacFingerprint"],
+    "Recovery" -> Lookup[Lookup[e, "Recipients", <||>], "Recovery", Null], "CreatedAt" -> Lookup[e, "CreatedAt", Null], "RetiredAt" -> iATNowIso[]|>];
+
+(* 訓練: 紙から PRF の版の秘密 S に届き、組の秘密鍵が公開鍵と対になるか。届かない版の一覧を返す *)
+iATDrillV2[ring_Association, pk_PrivateKey] := Flatten[KeyValueMap[Function[{g, e},
+    Function[ks, If[ks["Scheme"] =!= "svef2", {},
+      With[{sw = ks["Recovery"]},
+        With[{s = If[AssociationQ[sw] && StringQ[Lookup[sw, "SecretWrappedB64", Null]],
+            Quiet @ Check[Decrypt[pk, BinaryDeserialize[BaseDecode[sw["SecretWrappedB64"]]]], $Failed], $Failed]},
+          If[ByteArrayQ[s] && Head[iATOpenGroupPrivate[ks["Record"], s]] === PrivateKey, {}, {g <> " v" <> ToString[ks["Version"]]}]]]]] /@
+      iATEntryKeySets[e]], Lookup[ring, "KeyGroups", <||>]]];
+iATDrillV2[___] := {"RecoveryPrivateKeyUnavailable"};
+
+(* ------------------------------------------------------------
+   解錠の期間 (lease)。FE のカーネルのメモリにだけある。
+   ------------------------------------------------------------ *)
+If[! ValueQ[$iATLease], $iATLease = None];
+If[! ValueQ[$iATSessionProbe], $iATSessionProbe = Automatic];   (* 試験 (Memory の鍵ストア) だけ差し替える *)
+$iATLeaseCaps = <|"MaxSeconds" -> 7200, "IdleSeconds" -> 1800|>;   (* 2026-11-27 所有者の決定 *)
+$iATLeaseProbeSeconds = 120;
+iATUnlockLog[] := FileNameJoin[{iATLocalStateDir[], "atrest", "unlock.jsonl"}];
+iATUtcToAbs[s_String] := Module[{m = StringCases[s,
+    RegularExpression["(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})"] :> (FromDigits /@ {"$1", "$2", "$3", "$4", "$5", "$6"}), 1]},
+  If[m === {}, Missing[], Quiet @ Check[AbsoluteTime[DateObject[First[m], TimeZone -> 0]], Missing[]]]];
+(* 画面ロック (LogonUI.exe が動いている) と、最後にスリープに入った時刻 (Kernel-Power 42)。測った値: 約 375 ms + 約 50 ms *)
+iATSessionProbeReal[] := Module[{lk, sl, t},
+  If[$OperatingSystem =!= "Windows", Return[<|"Locked" -> False, "LastSleepAt" -> Missing[]|>]];
+  lk = Quiet @ Check[RunProcess[{"tasklist", "/FI", "IMAGENAME eq LogonUI.exe", "/NH"}], $Failed];
+  sl = Quiet @ Check[RunProcess[{"wevtutil", "qe", "System",
+      "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=42)]]", "/c:1", "/rd:true", "/f:xml"}], $Failed];
+  t = If[AssociationQ[sl], StringCases[ToString[sl["StandardOutput"]], "SystemTime='" ~~ x : Except["'"] .. ~~ "'" :> x, 1], {}];
+  <|"Locked" -> (AssociationQ[lk] && StringContainsQ[ToLowerCase[ToString[lk["StandardOutput"]]], "logonui.exe"]),
+    "LastSleepAt" -> If[t === {}, Missing[], iATUtcToAbs[First[t]]]|>];
+iATSessionProbe[] := If[NBAccess`$NBCredentialBackend === "Memory" && $iATSessionProbe =!= Automatic, $iATSessionProbe[], iATSessionProbeReal[]];
+
+iATLeaseClose[reason_String] := (
+  If[AssociationQ[$iATLease],
+    iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Closed", "Reason" -> reason, "Machine" -> iATMachine[],
+      "OpenedAt" -> $iATLease["OpenedAtUTC"], "Method" -> $iATLease["Method"], "Reads" -> $iATLease["Reads"]|>]];
+  $iATLease = None);
+iATLockedFail[g_String, tag_String] := iATFail[tag,
+  "鍵の組 " <> g <> " (段 1) の暗号文を読むには解錠が要ります。FE のセルで評価すると、その場で解錠して読むかを尋ねます (Dynamic・既定の Button・裏のタスクの中からは尋ねられません)。まとまった作業では SourceVaultAtRestUnlock[] で解錠できます (最長 2 時間、使わない 30 分で終わります)。",
+  <|"KeyGroup" -> g|>];
+(* 読むときの鍵: まず SourceVaultAtRestUnlock[] の解錠、無ければ読むときの問い合わせ (下の節) *)
+iATLeaseKey[g_String, v_Integer, header_ : <||>] := With[{k = iATBroadLeaseKey[g, v]},
+  If[Head[k] === PrivateKey, k, iATReadUnlockKey[g, v, header, k]]];
+iATBroadLeaseKey[g_String, v_Integer] := Module[{l = $iATLease, now = AbsoluteTime[], pr, k},
+  If[! AssociationQ[l], Return[iATLockedFail[g, "AtRestLocked"]]];
+  If[now - l["OpenedAt"] > l["MaxSeconds"], iATLeaseClose["MaxReached"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
+  If[now - l["LastUse"] > l["IdleSeconds"], iATLeaseClose["Idle"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
+  If[now - l["LastProbeAt"] >= $iATLeaseProbeSeconds,
+    pr = iATSessionProbe[];
+    $iATLease["LastProbeAt"] = now;
+    If[TrueQ[Lookup[pr, "Locked", False]], iATLeaseClose["ScreenLocked"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
+    If[NumericQ[Lookup[pr, "LastSleepAt", Missing[]]] && pr["LastSleepAt"] > l["OpenedAt"],
+      iATLeaseClose["Slept"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]]];
+  k = Lookup[l["Keys"], Key[{g, v}], None];
+  If[Head[k] =!= PrivateKey,
+    Return[iATFail["AtRestNotInLease", "今の解錠に、鍵の組 " <> g <> " の版 " <> ToString[v] <> " は入っていません。SourceVaultAtRestUnlock[] で解錠し直してください。",
+      <|"KeyGroup" -> g, "KeyVersion" -> v|>]]];
+  $iATLease["LastUse"] = now;
+  $iATLease["Reads"] = Append[$iATLease["Reads"], g -> Lookup[$iATLease["Reads"], g, 0] + 1];
+  k];
+iATLeaseInfo[] := Append[If[AssociationQ[$iATLease],
+  With[{l = $iATLease, now = AbsoluteTime[]},
+    <|"Open" -> True, "Groups" -> l["Groups"], "Method" -> l["Method"], "KeyName" -> l["KeyName"], "OpenedAt" -> l["OpenedAtUTC"],
+      "ExpiresInSeconds" -> Max[0, Round[l["OpenedAt"] + l["MaxSeconds"] - now]],
+      "IdleExpiresInSeconds" -> Max[0, Round[l["LastUse"] + l["IdleSeconds"] - now]], "Reads" -> l["Reads"]|>],
+  <|"Open" -> False|>], "ReadUnlocks" -> iATReadUnlockInfo[]];
+
+(* PRF で守る版 (今の版と退役した版) を持つ組 → {{組, 鍵の組の版の項目}..} *)
+iATV2Versions[ring_Association, groups_List] := Flatten[Function[g,
+    {g, #} & /@ Select[iATEntryKeySets[ring["KeyGroups", g]], #Scheme === "svef2" &]] /@ groups, 1];
+
+Options[SourceVaultAtRestUnlock] = {"Groups" -> Automatic, "MaxSeconds" -> 7200, "IdleSeconds" -> 1800, "Method" -> "Key", "Code" -> Automatic};
+SourceVaultAtRestUnlock[OptionsPattern[]] := Module[
+  {rd, ring, all, groups, versions, mx = OptionValue["MaxSeconds"], idle = OptionValue["IdleSeconds"], method = OptionValue["Method"],
+   keys = <||>, notOpened = {}, keyName = Null, pk, imported = {}, open, o},
+  If[! iATInteractiveQ[], Return[iATFail["NoFrontEnd", "解錠は FE のノートブックからだけ行えます (service や -script のカーネルには鍵を渡しません)。"]]];
+  rd = iATReadKeyring[]; If[FailureQ[rd], Return[rd]];
+  ring = rd["Ring"];
+  all = Select[Keys[Lookup[ring, "KeyGroups", <||>]], AnyTrue[iATEntryKeySets[ring["KeyGroups", #]], Function[ks, ks["Scheme"] === "svef2"]] &];
+  If[all === {}, Return[iATFail["NoPRFGroups", "セキュリティキーで守る鍵の組がまだありません (SourceVaultRotateClassKeyPRF で交代させます)。"]]];
+  groups = Replace[OptionValue["Groups"], Automatic -> all];
+  If[StringQ[groups], groups = {groups}];
+  If[! ListQ[groups] || groups === {} || ! SubsetQ[all, groups],
+    Return[iATFail["BadGroups", "解錠できる鍵の組は " <> StringRiffle[all, ", "] <> " です。"]]];
+  If[! (NumericQ[mx] && 0 < mx <= $iATLeaseCaps["MaxSeconds"]) || ! (NumericQ[idle] && 0 < idle <= $iATLeaseCaps["IdleSeconds"]),
+    Return[iATFail["BadLeaseLength", "解錠の期間は最長 7200 秒 (2 時間)、使わない時間は最長 1800 秒 (30 分) までです (2026-11-27 所有者の決定)。"]]];
+  versions = iATV2Versions[ring, groups];
+  (* 1 つの版をほどく: S → 組の秘密鍵 (と、無ければ MAC 鍵の取り込み) *)
+  open[gk_List, s_] := Module[{g = gk[[1]], ks = gk[[2]], pkk},
+    pkk = If[ByteArrayQ[s] && Length[s] === 32, iATOpenGroupPrivate[ks["Record"], s], $Failed];
+    If[Head[pkk] =!= PrivateKey,
+      AppendTo[notOpened, <|"KeyGroup" -> g, "KeyVersion" -> ks["Version"], "Reason" -> "UnwrapFailed"|>],
+      AssociateTo[keys, {g, ks["Version"]} -> pkk];
+      imported = Join[imported, iATEnsureV2MacKey[ks["Record"], s]]]];
+  Switch[method,
+    "Key",
+      o = iATKeyOpen[versions, groups, "atrest-unlock"];
+      If[FailureQ[o], Return[o]];
+      keys = o["Keys"]; notOpened = o["NotOpened"]; imported = o["Imported"]; keyName = o["KeyName"],
+    "Paper",
+      pk = iATRecoveryPrivateKey[ring, OptionValue["Code"]]; If[FailureQ[pk], Return[pk]];
+      Scan[Function[gk, With[{sw = gk[[2]]["Recovery"]},
+          open[gk, If[AssociationQ[sw] && StringQ[Lookup[sw, "SecretWrappedB64", Null]],
+            Quiet @ Check[Decrypt[pk, BinaryDeserialize[BaseDecode[sw["SecretWrappedB64"]]]], $Failed], $Failed]]]], versions];
+      ClearAll[pk]; keyName = "paper",
+    _, Return[iATFail["BadMethod", "Method は \"Key\" (セキュリティキー) か \"Paper\" (紙の回復キー) です。"]]];
+  If[keys === <||>, Return[iATFail["UnlockFailed", "どの鍵の組もほどけませんでした。", <|"NotOpened" -> notOpened|>]]];
+  If[AssociationQ[$iATLease], iATLeaseClose["Replaced"]];
+  $iATLease = <|"Keys" -> keys, "OpenedAt" -> AbsoluteTime[], "OpenedAtUTC" -> iATNowIso[], "LastUse" -> AbsoluteTime[],
+    "LastProbeAt" -> AbsoluteTime[], "MaxSeconds" -> mx, "IdleSeconds" -> idle, "Method" -> method, "KeyName" -> keyName,
+    "Groups" -> Union[First /@ Keys[keys]], "Reads" -> <||>|>;
+  iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Opened", "Method" -> method, "Key" -> keyName, "Machine" -> iATMachine[],
+    "Groups" -> $iATLease["Groups"], "Versions" -> Length[keys], "MaxSeconds" -> mx, "IdleSeconds" -> idle, "MacKeysImported" -> Length[imported]|>];
+  <|"Status" -> "Unlocked", "Groups" -> $iATLease["Groups"], "Versions" -> Length[keys], "Method" -> method, "KeyName" -> keyName,
+    "ExpiresInSeconds" -> mx, "IdleSeconds" -> idle, "NotOpened" -> notOpened, "MacKeysImported" -> Length[imported]|>];
+SourceVaultAtRestUnlock[___] := iATFail["BadArguments", "SourceVaultAtRestUnlock[] か、\"Groups\" などのオプションを渡してください。"];
+
+SourceVaultAtRestLock[] := Module[{was = AssociationQ[$iATLease] || Length[$iATReadUnlocks] > 0},
+  iATLeaseClose["Owner"]; Scan[iATReadClose[#, "Owner"] &, Keys[$iATReadUnlocks]]; $iATReadDeclined = <||>;
+  <|"Status" -> "Locked", "WasOpen" -> was|>];
+SourceVaultAtRestLock[___] := iATFail["BadArguments", "SourceVaultAtRestLock[] に引数は要りません。"];
+
+(* セキュリティキーの PRF で、版の一覧 ({{組, 版の項目}..}) をほどく。<|Keys, NotOpened, KeyName, Imported|> か Failure。
+   PRF の値はこの関数の中だけに置く *)
+iATKeyOpen[versions_List, groups_List, purpose_String] := Module[
+  {payload, r, p, fp, keyName, keys = <||>, notOpened = {}, imported = {}},
+  If[! iATOwnerKeyQ[], Return[iATFail["OwnerKeyModuleAbsent", "SourceVault_ownerkey.wl が読み込まれていません。"]]];
+  payload = $iATProofPrefix <> StringRiffle[{purpose, iATMachine[], iATNonce[], StringRiffle[Sort[groups], ","]}, "\n"];
+  r = SourceVault`OwnerKeyPrivate`iSVOKUnlockPrf[payload, iATPrfSalt[]];
+  If[MatchQ[r, _Failure], Return[r]];
+  p = r["PRF"]; fp = r["Fingerprint"]; keyName = r["KeyName"];
+  Scan[Function[gk, Module[{w = Lookup[Lookup[Lookup[gk[[2]]["Record"], "Recipients", <||>], "PRF", <||>], fp, None], s, pkk},
+      If[! AssociationQ[w],
+        AppendTo[notOpened, <|"KeyGroup" -> gk[[1]], "KeyVersion" -> gk[[2]]["Version"], "Reason" -> "NotARecipient"|>],
+        s = With[{k = iATKek[p, gk[[1]], gk[[2]]["Version"]]}, iATUnwrapSym[w, k["Enc"], k["Mac"]]];
+        pkk = If[ByteArrayQ[s] && Length[s] === 32, iATOpenGroupPrivate[gk[[2]]["Record"], s], $Failed];
+        If[Head[pkk] =!= PrivateKey,
+          AppendTo[notOpened, <|"KeyGroup" -> gk[[1]], "KeyVersion" -> gk[[2]]["Version"], "Reason" -> "UnwrapFailed"|>],
+          AssociateTo[keys, {gk[[1]], gk[[2]]["Version"]} -> pkk];
+          imported = Join[imported, iATEnsureV2MacKey[gk[[2]]["Record"], s]]]]]], versions];
+  ClearAll[p, r];
+  <|"Keys" -> keys, "NotOpened" -> notOpened, "KeyName" -> keyName, "Imported" -> imported|>];
+
+(* ------------------------------------------------------------
+   読むときの問い合わせ (2026-11-28 所有者の依頼)
+   解錠していない組の暗号文 (SVEF v2) を読もうとしたとき、FE の通常の評価なら、その場で「この組を、この評価の間だけ
+   解錠して読むか」を尋ねる。進めるなら PIN + タッチで、その組の鍵だけをほどき、今の評価 (In の番号) に結び付ける。
+   別のセルの評価・使わない 60 秒・最長 10 分・画面ロック / スリープで閉じる。
+   割り込みの評価 (Dynamic・既定の Button・ScheduledTask・LLM の tick) では尋ねず、この解錠も使えない
+   (FE の DialogInput が断る条件 System`FEDump`disallowPreemptiveUse と同じ)。
+   取消・PIN の取消のあとは、同じ評価の中では同じ組をもう尋ねない (ファイルの数だけ窓を出さない)。
+   SourceVaultAtRestUnlock[] (全組・最長 2 時間) は、移行の確かめのようなまとまった作業のために残す。
+   ------------------------------------------------------------ *)
+If[! AssociationQ[$iATReadUnlocks], $iATReadUnlocks = <||>];     (* 組 → 期間 (鍵はここにだけ) *)
+If[! AssociationQ[$iATReadDeclined], $iATReadDeclined = <||>];   (* 組 → 断った評価 *)
+If[! ValueQ[$iATReadSweepTask], $iATReadSweepTask = None];
+If[! ValueQ[$iATEvalSeam], $iATEvalSeam = Automatic];   (* 試験 (Memory の鍵ストア) だけ: <|"Line", "Preemptive", "Input"|> *)
+$iATReadUnlockCaps = <|"IdleSeconds" -> 60, "MaxSeconds" -> 600|>;
+
+iATEvalSeamQ[] := NBAccess`$NBCredentialBackend === "Memory" && AssociationQ[$iATEvalSeam];
+iATLineNow[] := If[iATEvalSeamQ[], $iATEvalSeam["Line"], {$SessionID, $Line}];
+iATAskableQ[] := If[iATEvalSeamQ[], ! TrueQ[$iATEvalSeam["Preemptive"]],
+  TrueQ[$Notebooks] && ! TrueQ[$SynchronousEvaluation] && ! TrueQ[Quiet[MathLink`IsPreemptive[]]] &&
+    Quiet[MathLink`PreemptionEnabledQ[]] =!= False];
+(* 今の評価。尋ねられない評価なら None (この解錠も使えない) *)
+iATEvalScope[] := If[iATAskableQ[], <|"Line" -> iATLineNow[]|>, None];
+(* 評価中のセルの入力 (In[n]) を、評価せずに文字列にする *)
+iATInputText[] := If[iATEvalSeamQ[], Lookup[$iATEvalSeam, "Input", None],
+  Module[{n = $Line, r},
+    r = SelectFirst[Quiet @ Check[DownValues[In], {}], Quiet @ Check[Extract[#, {1, 1, 1}], None] === n &, None];
+    If[r === None, None,
+      "In[" <> ToString[n] <> "]  " <> iATClipText[Extract[r, {2}, Function[e, ToString[Unevaluated[e], InputForm], HoldAll]], 240]]]];
+iATClipText[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
+iATClipText[_, _] := "";
+
+iATReadUnlockInfo[] := KeyValueMap[Function[{g, e}, <|"KeyGroup" -> g, "OpenedAt" -> e["OpenedAtUTC"], "KeyName" -> e["KeyName"],
+    "Reads" -> e["Reads"], "Versions" -> Length[e["Keys"]],
+    "IdleExpiresInSeconds" -> Max[0, Round[e["LastUse"] + $iATReadUnlockCaps["IdleSeconds"] - AbsoluteTime[]]]|>], $iATReadUnlocks];
+
+iATReadClose[g_String, reason_String] := With[{e = Lookup[$iATReadUnlocks, g, None]},
+  If[AssociationQ[e],
+    iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Closed", "Kind" -> "Read", "Reason" -> reason, "Machine" -> iATMachine[],
+      "Groups" -> {g}, "OpenedAt" -> e["OpenedAtUTC"], "Reads" -> <|g -> e["Reads"]|>|>]];
+  $iATReadUnlocks = KeyDrop[$iATReadUnlocks, g]];
+iATReadDecline[g_String, scope_Association, reason_String] := (
+  $iATReadDeclined[g] = <|"Scope" -> scope, "At" -> AbsoluteTime[]|>;
+  iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Declined", "Kind" -> "Read", "Reason" -> reason,
+    "Machine" -> iATMachine[], "Groups" -> {g}|>]);
+
+(* 終わった期間を閉じる。probeQ が True なら画面ロック・スリープも確かめる (タスクからは確かめない: RunProcess を割り込みで走らせない) *)
+iATReadSweep[probeQ_ : True] := Module[{now = AbsoluteTime[], ln = iATLineNow[], pr = None},
+  KeyValueMap[Function[{g, e}, Module[{why},
+      why = Which[
+        e["Scope"]["Line"] =!= ln, "EvaluationEnded",
+        now - e["LastUse"] > $iATReadUnlockCaps["IdleSeconds"], "Idle",
+        now - e["OpenedAt"] > $iATReadUnlockCaps["MaxSeconds"], "MaxReached",
+        True, None];
+      If[why === None && TrueQ[probeQ] && now - e["LastProbeAt"] >= $iATLeaseProbeSeconds,
+        If[pr === None, pr = iATSessionProbe[]];
+        If[KeyExistsQ[$iATReadUnlocks, g], $iATReadUnlocks[g, "LastProbeAt"] = now];
+        why = Which[TrueQ[Lookup[pr, "Locked", False]], "ScreenLocked",
+          NumericQ[Lookup[pr, "LastSleepAt", Missing[]]] && pr["LastSleepAt"] > e["OpenedAt"], "Slept", True, None]];
+      If[why =!= None, iATReadClose[g, why]]]], $iATReadUnlocks];
+  $iATReadDeclined = Select[$iATReadDeclined, #["Scope"]["Line"] === ln && now - #["At"] <= $iATReadUnlockCaps["MaxSeconds"] &];];
+(* 評価が終わった後に鍵を残さないため、20 秒ごとに閉じる (最長 10 分 + 余裕)。FE には触れない *)
+iATReadSweepTaskEnsure[] := If[! iATEvalSeamQ[] && TrueQ[$Notebooks],
+  If[$iATReadSweepTask =!= None, Quiet @ Check[TaskRemove[$iATReadSweepTask], Null]];
+  $iATReadSweepTask = Quiet @ Check[SessionSubmit[ScheduledTask[Quiet @ Check[iATReadSweep[False], Null], {20, 33}]], None]];
+
+iATReadAskText[g_String, header_, input_] := Module[{cat = Lookup[Lookup[$SourceVaultKeyGroups, g, <||>], "Category", g], h},
+  h = If[AssociationQ[header], header, <||>];
+  StringJoin[
+    "暗号化した「", ToString[cat], "」(鍵の組 ", g, ") を読もうとしています。この組は、いま解錠していません。\n\n",
+    "読むもの: ", ToString[Lookup[h, "ClassId", "?"]], "  (", ToString[Lookup[h, "Store", "?"]], ") ",
+    iATClipText[ToString[Lookup[h, "LogicalPath", ""]], 120], "\n",
+    If[StringQ[input], "評価中の入力: " <> input <> "\n", ""],
+    "\n「進める」と、セキュリティキーの PIN とタッチを求めます。ほどくのはこの組の鍵だけで、使えるのはこの評価の中だけです",
+    " (使わない 60 秒・最長 10 分で閉じます。ほかのセルの評価や、裏の処理 (Dynamic・タスク) からは使えません)。\n",
+    "「取消」なら読みません。この評価の中では、この組についてもう尋ねません。"]];
+
+iATReadUnlockKey[g_String, v_Integer, header_, why_] := Module[{scope, e, k, d, rd, ring, versions, ok, o, now},
+  scope = iATEvalScope[];
+  If[scope === None, Return[why]];   (* 割り込みの評価・FE の無いカーネル: 尋ねず、従来どおり断る *)
+  iATReadSweep[True];
+  e = Lookup[$iATReadUnlocks, g, None];
+  If[AssociationQ[e] && e["Scope"] === scope,
+    k = Lookup[e["Keys"], Key[{g, v}], None];
+    If[Head[k] =!= PrivateKey,
+      Return[iATFail["AtRestNotInLease", "今の読み出しの解錠に、鍵の組 " <> g <> " の版 " <> ToString[v] <> " は入っていません。",
+        <|"KeyGroup" -> g, "KeyVersion" -> v|>]]];
+    If[KeyExistsQ[$iATReadUnlocks, g],
+      $iATReadUnlocks[g, "LastUse"] = AbsoluteTime[]; $iATReadUnlocks[g, "Reads"] = e["Reads"] + 1];
+    Return[k]];
+  d = Lookup[$iATReadDeclined, g, None];
+  If[AssociationQ[d] && d["Scope"] === scope,
+    Return[iATFail["AtRestDeclined", "この評価では、鍵の組 " <> g <> " を読まないことにしました (問い合わせで取消)。読むには、もう一度評価してください。",
+      <|"KeyGroup" -> g|>]]];
+  If[! iATOwnerKeyQ[], Return[why]];
+  rd = iATReadKeyring[]; If[FailureQ[rd], Return[why]];
+  ring = rd["Ring"];
+  versions = iATV2Versions[ring, {g}];
+  If[! MemberQ[#[[2]]["Version"] & /@ versions, v], Return[why]];
+  ok = iATAsk["ReadUnlock", iATReadAskText[g, header, iATInputText[]]];
+  If[! ok,
+    iATReadDecline[g, scope, "Owner"];
+    Return[iATFail["AtRestDeclined", "読むのをやめました (問い合わせで取消)。この評価の中では、鍵の組 " <> g <> " についてもう尋ねません。",
+      <|"KeyGroup" -> g|>]]];
+  o = iATKeyOpen[versions, {g}, "atrest-read"];
+  If[FailureQ[o], iATReadDecline[g, scope, ToString[First[o]]]; Return[o]];
+  If[o["Keys"] === <||>,
+    iATReadDecline[g, scope, "UnwrapFailed"];
+    Return[iATFail["UnlockFailed", "鍵の組 " <> g <> " をほどけませんでした。", <|"NotOpened" -> o["NotOpened"]|>]]];
+  If[AssociationQ[e], iATReadClose[g, "Replaced"]];
+  now = AbsoluteTime[];
+  $iATReadUnlocks[g] = <|"Keys" -> o["Keys"], "Scope" -> scope, "OpenedAt" -> now, "OpenedAtUTC" -> iATNowIso[], "LastUse" -> now,
+    "LastProbeAt" -> now, "KeyName" -> o["KeyName"], "Reads" -> 0|>;
+  iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Opened", "Kind" -> "Read", "Method" -> "Key", "Key" -> o["KeyName"],
+    "Machine" -> iATMachine[], "Groups" -> {g}, "Versions" -> Length[o["Keys"]], "MaxSeconds" -> $iATReadUnlockCaps["MaxSeconds"],
+    "IdleSeconds" -> $iATReadUnlockCaps["IdleSeconds"], "MacKeysImported" -> Length[o["Imported"]]|>];
+  iATReadSweepTaskEnsure[];
+  k = Lookup[o["Keys"], Key[{g, v}], None];
+  If[Head[k] =!= PrivateKey,
+    Return[iATFail["AtRestNotInLease", "今の読み出しの解錠に、鍵の組 " <> g <> " の版 " <> ToString[v] <> " は入っていません。",
+      <|"KeyGroup" -> g, "KeyVersion" -> v|>]]];
+  $iATReadUnlocks[g, "Reads"] = 1;
+  k];
+
+(* ------------------------------------------------------------
+   交代: 段 1 の鍵の組を PRF で守る新しい版にする
+   ------------------------------------------------------------ *)
+Options[SourceVaultRotateClassKeyPRF] = {"Groups" -> Automatic, "AllowSingleKey" -> False};
+SourceVaultRotateClassKeyPRF[OptionsPattern[]] := Module[
+  {rd, ring, groups, bad, missing, recRec, recPub, owners, gen = <||>, lines, nonce, prfs = <||>, ends = {}, created = {}, newRing, res, cleanup},
+  cleanup[] := Scan[Quiet @ NBAccess`NBDeleteCredentialKey[#] &, created];
+  res = Catch[
+    If[! iATInteractiveQ[], Throw[iATFail["NoFrontEnd", "鍵の交代は FE のノートブックで評価してください (セキュリティキーに触れます)。"], "atRot"]];
+    If[! iATOwnerKeyQ[], Throw[iATFail["OwnerKeyModuleAbsent", "SourceVault_ownerkey.wl が読み込まれていません。"], "atRot"]];
+    rd = iATReadKeyring[]; If[FailureQ[rd], Throw[rd, "atRot"]];
+    If[rd["Status"] =!= "OK", Throw[iATFail["KeyringUnverified", "鍵の台帳を検証できません。SourceVaultAtRestStatus[] で確かめてください。"], "atRot"]];
+    ring = rd["Ring"]; recRec = ring["Recovery"];
+    If[! AssociationQ[recRec] || ! StringQ[Lookup[recRec, "DrillPassedAt", Null]],
+      Throw[iATFail["RecoveryNotDrilled", "紙の回復キーと訓練 (SourceVaultRecoveryDrill[]) が先に要ります。"], "atRot"]];
+    groups = Replace[OptionValue["Groups"], Automatic :> Select[Keys[$SourceVaultKeyGroups], $SourceVaultKeyGroups[#]["Tier"] === 1 &]];
+    If[StringQ[groups], groups = {groups}];
+    bad = Select[groups, ! (KeyExistsQ[$SourceVaultKeyGroups, #] && AssociationQ[Lookup[Lookup[ring, "KeyGroups", <||>], #, None]]) &];
+    If[! ListQ[groups] || groups === {} || bad =!= {},
+      Throw[iATFail["KeyGroupMissing", "台帳に無い鍵の組があります: " <> StringRiffle[bad, ", "]], "atRot"]];
+    missing = Select[groups, ! AllTrue[iATEntryKeySets[ring["KeyGroups", #]], iATKeySetPresentQ] &];
+    If[missing =!= {},
+      Throw[iATFail["KeyMissing", "今の版か退役した版の鍵が、この機に無いか指紋が違う組があります: " <> StringRiffle[missing, ", "] <>
+        "。古い版の暗号文を読むのに要るので、交代の前に SourceVaultRecoverKeys[] で戻してください。"], "atRot"]];
+    owners = SourceVault`OwnerKeyPrivate`iSVOKActiveKeys[];
+    If[MatchQ[owners, _Failure], Throw[owners, "atRot"]];
+    If[owners === {}, Throw[iATFail["OwnerKeyNoKeys", "所有者の鍵が登録されていません (SourceVaultOwnerKeyEnroll)。"], "atRot"]];
+    If[Length[owners] < 2 && ! TrueQ[OptionValue["AllowSingleKey"]],
+      Throw[iATFail["OwnerKeySingle", "使用中の所有者の鍵が 1 本だけです。鍵を失くしても読めなくならないよう、2 本を登録してから交代させてください (1 本で進めるなら \"AllowSingleKey\" -> True。紙の回復キーは別に効きます)。"], "atRot"]];
+    recPub = BinaryDeserialize[BaseDecode[recRec["PublicKeyB64"]]];
+    (* 1. 組ごとに新しい版の鍵を作る。MAC 鍵は鍵ストア (H0)、組の鍵対と秘密 S は台帳に書くまでメモリだけ *)
+    Scan[Function[g, Module[{e = ring["KeyGroups", g], v, nv, macRef, kp, pubB},
+        v = iATEntryVersion[e]; nv = Max[Append[Lookup[Lookup[e, "Retired", {}], "KeyVersion", {}], v]] + 1;
+        macRef = iATKeyRefs[g, nv]["Mac"];
+        NBAccess`NBGenerateMacKeyRef[macRef, <|"Owner" -> "SourceVault", "KeyGroup" -> g, "Tier" -> 1, "KeyVersion" -> nv,
+          "Purpose" -> "at-rest mac " <> g|>, "CreateOnly" -> True];
+        If[! NBAccess`NBKeyMaterialExistsQ[macRef], Throw[iATFail["KeyCreateFailed", "新しい版の MAC 鍵を鍵ストアに書けませんでした。"], "atRot"]];
+        AppendTo[created, macRef];
+        kp = GenerateAsymmetricKeyPair[Method -> <|"Type" -> "RSA", "KeySize" -> 3072|>];
+        pubB = BinarySerialize[kp["PublicKey"]];
+        gen[g] = <|"Version" -> nv, "MacRef" -> macRef, "Private" -> kp["PrivateKey"], "PublicBytes" -> pubB,
+          "Fp" -> iATBytesFp[pubB], "Secret" -> iATRandom32[]|>]], groups];
+    lines = iATEndorseLine[#, gen[#]["Version"], gen[#]["Fp"]] & /@ Sort[groups];
+    nonce = iATNonce[];
+    (* 2. 所有者の鍵ごとに 1 回ずつ、タッチ + PIN で PRF を取り出し、同じタッチで新しい公開鍵に署名する *)
+    Do[Module[{k = owners[[i]], payload, r},
+        If[! iATAsk["RotateKey", "鍵の組 (" <> StringRiffle[groups, "・"] <> ") の新しい版を、所有者の鍵 \"" <> k["Name"] <> "\" に結び付けます (" <>
+            ToString[i] <> " / " <> ToString[Length[owners]] <> ")。\n\n\"" <> k["Name"] <> "\" だけを挿してから「進める」を押し、PIN を入れてキーに触れてください。"],
+          Throw[iATFail["OwnerCancelled", "交代を取り消しました。台帳は変えていません。"], "atRot"]];
+        payload = $iATProofPrefix <> StringRiffle[Join[{"atrest-groupkeys", iATMachine[], nonce, k["Name"]}, lines], "\n"];
+        r = SourceVault`OwnerKeyPrivate`iSVOKUnlockPrf[payload, iATPrfSalt[], {k["Fingerprint"]}];
+        If[MatchQ[r, _Failure], Throw[r, "atRot"]];
+        If[r["Fingerprint"] =!= k["Fingerprint"], Throw[iATFail["OwnerKeyMismatch", "別の鍵が答えました。案内の鍵だけを挿してやり直してください。"], "atRot"]];
+        prfs[k["Fingerprint"]] = <|"PRF" -> r["PRF"], "Name" -> k["Name"]|>;
+        AppendTo[ends, <|"Payload" -> payload, "Signature" -> r["Signature"], "KeyName" -> k["Name"],
+          "SignerFingerprint" -> r["Fingerprint"], "SignedAtUTC" -> iATNowIso[]|>]],
+      {i, Length[owners]}];
+    (* 3. 受取人ごとに S を包み、台帳を書く (全部の組を 1 回で) *)
+    newRing = ring;
+    Scan[Function[g, Module[{e = ring["KeyGroups", g], x = gen[g], sk, seal, prfRec, macW, recW},
+        sk = iATSecretKeys[x["Secret"]];
+        seal = iATWrapSym[sk["PrivEnc"], sk["PrivMac"], BinarySerialize[x["Private"]]];
+        prfRec = Association[KeyValueMap[Function[{fp, pr}, With[{k = iATKek[pr["PRF"], g, x["Version"]]},
+            fp -> Join[iATWrapSym[k["Enc"], k["Mac"], x["Secret"]], <|"KeyName" -> pr["Name"], "WrappedAt" -> iATNowIso[]|>]]], prfs]];
+        macW = NBAccess`NBWrapKeyRefsForPublicKey[{x["MacRef"]}, recPub];
+        If[! AssociationQ[macW] || ! KeyExistsQ[macW, x["MacRef"]], Throw[iATFail["RecoveryWrapFailed", "新しい MAC 鍵を紙の回復の公開鍵で包めませんでした。"], "atRot"]];
+        recW = <|"KeyId" -> recRec["KeyId"], "MacWrappedB64" -> BaseEncode[BinarySerialize[macW[x["MacRef"]]["Ciphertext"]]],
+          "SecretWrappedB64" -> BaseEncode[BinarySerialize[Encrypt[recPub, x["Secret"], Method -> <|"Padding" -> "OAEP"|>]]],
+          "WrappedAt" -> iATNowIso[]|>;
+        newRing["KeyGroups", g] = <|"Tier" -> Lookup[e, "Tier", 1], "Scheme" -> "svef2", "KeyVersion" -> x["Version"],
+          "MacKeyRef" -> x["MacRef"], "MacFingerprint" -> iATFp[x["MacRef"]],
+          "MacKeyWrappedB64" -> BaseEncode[BinarySerialize[NBAccess`NBExportWrappedKeys[{x["MacRef"]}, iATSym[sk["MacKeyWrap"]]]]],
+          "GroupPublicKeyB64" -> BaseEncode[x["PublicBytes"]], "GroupKeyFingerprint" -> x["Fp"],
+          "GroupPrivateKeyCtB64" -> seal["WrappedB64"], "GroupPrivateKeyMac" -> seal["Mac"],
+          "Endorsements" -> ends, "Recipients" -> <|"PRF" -> prfRec, "Recovery" -> recW|>,
+          "CreatedAt" -> iATNowIso[], "CreatedOn" -> iATMachine[],
+          "Retired" -> Append[Lookup[e, "Retired", {}], iATRetireRecord[e]],
+          (* 訓練に合格するまで、新しい版では書かない *)
+          "DrillVerifiedVersion" -> Lookup[e, "DrillVerifiedVersion", 0]|>]], groups];
+    newRing = iATWriteKeyring[newRing];
+    If[FailureQ[newRing], Throw[newRing, "atRot"]];
+    <|"Status" -> "Rotated", "Versions" -> Association[# -> gen[#]["Version"] & /@ groups],
+      "Recipients" -> Values[prfs[[All, "Name"]]], "KeyringGeneration" -> newRing["Generation"],
+      "Next" -> "SourceVaultRecoveryDrill[] で紙の回復キーを確かめると、新しい書き込みが新しい版になります。続けて SourceVaultAtRestReencryptStore[] (試し → \"DryRun\" -> False) で古い版の暗号文を書き直します。"|>,
+    "atRot"];
+  ClearAll[gen, prfs];
+  If[MatchQ[res, _Failure], cleanup[]];
+  res];
+SourceVaultRotateClassKeyPRF[___] := iATFail["BadArguments", "SourceVaultRotateClassKeyPRF[] か、\"Groups\" などのオプションを渡してください。"];
+
 (* ------------------------------------------------------------
    SVEF v1
    ------------------------------------------------------------ *)
@@ -832,10 +1373,31 @@ iATEncodeSVEF[plain_ByteArray, header0_Association, encRef_String, macRef_String
   If[! StringQ[mac], Return[iATFail["SVEFMacFailed", "MAC を計算できませんでした (鍵がありません)。"]]];
   Join[pre, hb, iATU32[Length[ct]], ct, iATHexToBytes[mac]]];
 
+(* SVEF v2 (2026-11-27): ファイルごとの鍵 DEK で AES-256-CBC、DEK は組の公開鍵で OAEP。MAC は v1 と同じ形で H0 の MAC 鍵。
+   書き手は公開鍵と MAC 鍵だけで書ける。戻り値 <|Bytes, DEK|> (DEK は書いた直後の照合だけに使い、すぐ捨てる) *)
+iATEncodeSVEF2[plain_ByteArray, header0_Association, group_String, rec_Association] := Module[
+  {pub = iATGroupPub[rec], dek, ct, wdek, header, hb, pre, macIn, mac, macRef = rec["MacKeyRef"]},
+  If[pub === $Failed, Return[iATFail["SVEFBadGroupKey", "台帳の組の公開鍵を読めません (指紋が合いません)。"]]];
+  dek = iATRandom32[];
+  ct = BinarySerialize[Encrypt[iATSym[dek], plain]];
+  wdek = Quiet @ Check[BinarySerialize[Encrypt[pub, dek, Method -> <|"Padding" -> "OAEP"|>]], $Failed];
+  If[! ByteArrayQ[wdek], Return[iATFail["SVEFEncryptFailed", "ファイルの鍵を組の公開鍵で包めませんでした。"]]];
+  header = Join[header0, <|"SVEF" -> 2, "KeyGroup" -> group, "KeyVersion" -> iATEntryVersion[rec], "MacKeyRef" -> macRef,
+    "GroupKeyFingerprint" -> rec["GroupKeyFingerprint"], "WrappedDEKB64" -> BaseEncode[wdek],
+    "PlaintextLength" -> Length[plain], "CiphertextLength" -> Length[ct], "CreatedAtUTC" -> iATNowIso[]|>];
+  hb = iATCJson[header];
+  pre = Join[$iATMagic2, iATU32[Length[hb]]];
+  macIn = Join[pre, hb, iATU32[Length[ct]], iATSha256[ct]];
+  mac = iATMacHex[macRef, macIn];
+  If[! StringQ[mac], Return[iATFail["SVEFMacFailed", "MAC を計算できませんでした (鍵がありません)。"]]];
+  <|"Bytes" -> Join[pre, hb, iATU32[Length[ct]], ct, iATHexToBytes[mac]], "DEK" -> dek|>];
+
 (* bytes → <|Header, Bytes|> または Failure。expectedLogical が文字列なら LogicalPath と照合する。 *)
 (* decrypt -> False は MAC と論理パスの検証だけ (上書きの前の確認用、復号しない) *)
-iATDecodeSVEF[bytes_ByteArray, expectedLogical_, decrypt_ : True] := Module[{n = Length[bytes], hlen, hb, header, clen, ctStart, ct, mac, macIn, group, refs, plain, ver},
-  If[n < 46 || bytes[[1 ;; 6]] =!= $iATMagic, Return[iATFail["SVEFBadFormat", "SVEF の形式ではありません。"]]];
+(* 2026-11-27: SVEF v2 も読む。v2 の復号は解錠の期間の組の秘密鍵を使う (dek0 を渡せば、書いた直後の照合としてそれを使う) *)
+iATDecodeSVEF[bytes_ByteArray, expectedLogical_, decrypt_ : True, dek0_ : None] := Module[{n = Length[bytes], hlen, hb, header, clen, ctStart, ct, mac, macIn, group, refs, plain, ver, v2, pk, dek},
+  If[n < 46 || ! MemberQ[{$iATMagic, $iATMagic2}, bytes[[1 ;; 6]]], Return[iATFail["SVEFBadFormat", "SVEF の形式ではありません。"]]];
+  v2 = bytes[[1 ;; 6]] === $iATMagic2;
   hlen = iATReadU32[bytes, 7];
   If[10 + hlen + 4 + 32 > n, Return[iATFail["SVEFTruncated", "SVEF のファイルが途中で切れています。"]]];
   hb = bytes[[11 ;; 10 + hlen]];
@@ -849,12 +1411,20 @@ iATDecodeSVEF[bytes_ByteArray, expectedLogical_, decrypt_ : True] := Module[{n =
   (* 鍵の名前は見出しの値をそのまま信じず、分類表の鍵の組から導いた名前と一致することを確かめる *)
   group = Lookup[header, "KeyGroup", Null];
   If[! StringQ[group] || ! KeyExistsQ[$SourceVaultKeyGroups, group], Return[iATFail["SVEFUnknownKeyGroup", "SVEF の鍵の組が表にありません。"]]];
-  (* 版は見出しの鍵の名前から読むが、名前は鍵の組と版から導いた形と完全に一致しなければならない (別の組の鍵は使わない) *)
-  ver = StringCases[ToString[Lookup[header, "EncKeyRef", ""]],
-    StartOfString ~~ "SourceVault:dek:v" ~~ d : DigitCharacter .. ~~ ":" ~~ group ~~ ":enc" ~~ EndOfString :> FromDigits[d]];
-  If[ver === {}, Return[iATFail["SVEFKeyRefMismatch", "SVEF の鍵の名前が鍵の組と一致しません。"]]];
-  refs = iATKeyRefs[group, First[ver]];
-  If[header["EncKeyRef"] =!= refs["Enc"] || header["MacKeyRef"] =!= refs["Mac"], Return[iATFail["SVEFKeyRefMismatch", "SVEF の鍵の名前が鍵の組と一致しません。"]]];
+  If[v2,
+    (* v2: 版は見出しの整数。MAC 鍵の名前は鍵の組と版から導いた形と完全に一致しなければならない *)
+    ver = Lookup[header, "KeyVersion", Null];
+    If[! IntegerQ[ver] || ver < 1 || Lookup[header, "SVEF", 0] =!= 2, Return[iATFail["SVEFKeyRefMismatch", "SVEF v2 の見出しの版が読めません。"]]];
+    ver = {ver};
+    refs = iATKeyRefs[group, First[ver]];
+    If[header["MacKeyRef"] =!= refs["Mac"] || ! StringQ[Lookup[header, "WrappedDEKB64", Null]],
+      Return[iATFail["SVEFKeyRefMismatch", "SVEF の鍵の名前が鍵の組と一致しません。"]]],
+    (* 版は見出しの鍵の名前から読むが、名前は鍵の組と版から導いた形と完全に一致しなければならない (別の組の鍵は使わない) *)
+    ver = StringCases[ToString[Lookup[header, "EncKeyRef", ""]],
+      StartOfString ~~ "SourceVault:dek:v" ~~ d : DigitCharacter .. ~~ ":" ~~ group ~~ ":enc" ~~ EndOfString :> FromDigits[d]];
+    If[ver === {}, Return[iATFail["SVEFKeyRefMismatch", "SVEF の鍵の名前が鍵の組と一致しません。"]]];
+    refs = iATKeyRefs[group, First[ver]];
+    If[header["EncKeyRef"] =!= refs["Enc"] || header["MacKeyRef"] =!= refs["Mac"], Return[iATFail["SVEFKeyRefMismatch", "SVEF の鍵の名前が鍵の組と一致しません。"]]]];
   If[iATKeyRetry[If[NBAccess`NBKeyMaterialExistsQ[refs["Mac"]], True, $Failed] &] =!= True,
     Return[iATFail["KeyUnavailable", "この機に鍵の組 " <> group <> " (版 " <> ToString[First[ver]] <> ") の鍵がありません。SourceVaultRecoverKeys[] で戻すか、鍵のある機で読んでください。"]]];
   macIn = Join[bytes[[1 ;; 10]], hb, iATU32[clen], iATSha256[ct]];
@@ -865,11 +1435,18 @@ iATDecodeSVEF[bytes_ByteArray, expectedLogical_, decrypt_ : True] := Module[{n =
     If[! SourceVault`SourceVaultConstantTimeEqualQ[calc, iATBytesToHex[mac]], Return[iATFail["SVEFMacMismatch", "SVEF の MAC が合いません (改ざんか破損、または別の鍵)。"]]]];
   If[StringQ[expectedLogical] && ToLowerCase[Lookup[header, "LogicalPath", ""]] =!= ToLowerCase[expectedLogical],
     Return[iATFail["SVEFPathMismatch", "SVEF の論理パスが置き場所と一致しません (ファイルの入れ替え)。"]]];
-  If[! TrueQ[decrypt], Return[<|"Header" -> header, "KeyVersion" -> First[ver]|>]];
-  plain = iATKeyRetry[NBAccess`NBDecryptWithKeyRef[refs["Enc"], BaseEncode[ct]] &];
+  If[! TrueQ[decrypt], Return[<|"Header" -> header, "KeyVersion" -> First[ver], "Scheme" -> If[v2, "svef2", "svef1"]|>]];
+  If[v2,
+    pk = If[ByteArrayQ[dek0], None, iATLeaseKey[group, First[ver], header]];
+    If[FailureQ[pk], Return[pk]];
+    dek = If[ByteArrayQ[dek0], dek0,
+      Quiet @ Check[Decrypt[pk, BinaryDeserialize[BaseDecode[header["WrappedDEKB64"]]]], $Failed]];
+    If[! ByteArrayQ[dek] || Length[dek] =!= 32, Return[iATFail["SVEFDecryptFailed", "ファイルの鍵をほどけませんでした (組の鍵が違う)。"]]];
+    plain = Quiet @ Check[Decrypt[iATSym[dek], BinaryDeserialize[ct]], $Failed],
+    plain = iATKeyRetry[NBAccess`NBDecryptWithKeyRef[refs["Enc"], BaseEncode[ct]] &]];
   If[Head[plain] =!= ByteArray || Length[plain] =!= Lookup[header, "PlaintextLength", -1],
     Return[iATFail["SVEFDecryptFailed", "SVEF を復号できませんでした。"]]];
-  <|"Header" -> header, "Bytes" -> plain, "KeyVersion" -> First[ver]|>];
+  <|"Header" -> header, "Bytes" -> plain, "KeyVersion" -> First[ver], "Scheme" -> If[v2, "svef2", "svef1"]|>];
 
 (* ------------------------------------------------------------
    保護した読み書き
@@ -913,16 +1490,18 @@ SourceVaultAtRestWriteBytes[path_String, bytes_ByteArray, classId_String, Option
           Return[iATFail["ExistingUnverifiable",
             "既にある暗号文を検証できないので上書きしません (この機に鍵が無い・改ざん・別の鍵)。元のファイルはそのままです。",
             <|"Reason" -> cur[[1]]|>], Module]]];
-      enc = iATEncodeSVEF[bytes,
-        <|"Store" -> st["Store"], "LogicalPath" -> st["LogicalPath"], "ClassId" -> classId, "KeyGroup" -> group,
-          "Tier" -> tier, "PL" -> ToString[pl], "PLProvenance" -> ci["Provenance"], "MediaType" -> iATMediaType[path]|>,
-        refs["Enc"], refs["Mac"]];
+      (* 2026-11-27: 今の版が PRF で守る版 (SVEF v2) なら、組の公開鍵で書く (解錠は要らない) *)
+      enc = With[{h0 = <|"Store" -> st["Store"], "LogicalPath" -> st["LogicalPath"], "ClassId" -> classId, "KeyGroup" -> group,
+          "Tier" -> tier, "PL" -> ToString[pl], "PLProvenance" -> ci["Provenance"], "MediaType" -> iATMediaType[path]|>},
+        If[gs["Scheme"] === "svef2",
+          iATEncodeSVEF2[bytes, h0, group, gs["Record"]],
+          With[{b = iATEncodeSVEF[bytes, h0, refs["Enc"], refs["Mac"]]}, If[FailureQ[b], b, <|"Bytes" -> b, "DEK" -> None|>]]]];
       If[FailureQ[enc], Return[enc, Module]];
       iATEnsureDir[DirectoryName[target]];
       tmp = target <> ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8];
-      If[iATWriteBytesFile[tmp, enc] === $Failed, Return[iATFail["AtRestWriteFailed", "一時ファイルを書けませんでした。"], Module]];
+      If[iATWriteBytesFile[tmp, enc["Bytes"]] === $Failed, Return[iATFail["AtRestWriteFailed", "一時ファイルを書けませんでした。"], Module]];
       back = Quiet @ Check[iATReadFile[tmp], $Failed];
-      dec = If[Head[back] === ByteArray, iATDecodeSVEF[back, st["LogicalPath"]], $Failed];
+      dec = If[Head[back] === ByteArray, iATDecodeSVEF[back, st["LogicalPath"], True, enc["DEK"]], $Failed];
       If[! AssociationQ[dec] || dec["Bytes"] =!= bytes,
         Quiet @ DeleteFile[tmp];
         Return[iATFail["AtRestVerifyFailed", "書いた暗号文を読み直して検証できませんでした。元のファイルはそのままです。"], Module]];
@@ -930,8 +1509,8 @@ SourceVaultAtRestWriteBytes[path_String, bytes_ByteArray, classId_String, Option
         Quiet @ DeleteFile[tmp];
         Return[iATFail["AtRestRenameFailed", "暗号文を置き換えられませんでした。元のファイルはそのままです。"], Module]];
       If[TrueQ[OptionValue["DeletePlaintext"]] && FileExistsQ[path], Quiet @ DeleteFile[path]];
-      <|"Status" -> "Encrypted", "Tier" -> tier, "KeyGroup" -> group, "KeyVersion" -> gs["Version"], "Bytes" -> Length[bytes],
-        "PlaintextRemains" -> FileExistsQ[path]|>]]];
+      <|"Status" -> "Encrypted", "Tier" -> tier, "KeyGroup" -> group, "KeyVersion" -> gs["Version"], "Scheme" -> gs["Scheme"],
+        "Bytes" -> Length[bytes], "PlaintextRemains" -> FileExistsQ[path]|>]]];
 
 (* 古い版の鍵で暗号化したファイルを今の版で書き直す (鍵の交代の後)。中身は変えない。 *)
 SourceVaultAtRestReencryptFile[path_String] := Module[{sve = iATSve[path], bytes, dec, hdr, gs, w},
@@ -1267,6 +1846,156 @@ SourceVaultDecryptStoreToPlaintext[OptionsPattern[]] := Module[{dry, classes, it
     "Unenforced" -> If[dry || ! TrueQ[OptionValue["Unenforce"]], {}, fullGroups]|>];
 
 (* ------------------------------------------------------------
+   鍵の交代の後の書き直しと、古い版の鍵の破棄 (2026-11-27、文書 13 の 12.4 節・14 章)
+   ------------------------------------------------------------ *)
+(* 見出しだけを読む (本体は読まない、MAC も確かめない。数えるためだけ): <|Scheme, KeyGroup, KeyVersion|> | $Failed *)
+iATSveHeader[sve_String] := Module[{s, pre = $Failed, hb = $Failed, hlen, h, v2, ver},
+  s = Quiet @ Check[OpenRead[sve, BinaryFormat -> True], $Failed];
+  If[Head[s] =!= InputStream, Return[$Failed]];
+  WithCleanup[
+    pre = Quiet @ ReadByteArray[s, 10];
+    If[ByteArrayQ[pre] && Length[pre] === 10 && MemberQ[{$iATMagic, $iATMagic2}, pre[[1 ;; 6]]],
+      hlen = iATReadU32[pre, 7];
+      If[0 < hlen < 10^6, hb = Quiet @ ReadByteArray[s, hlen]]],
+    Close[s]];
+  If[! ByteArrayQ[hb], Return[$Failed]];
+  h = Quiet @ Check[ImportByteArray[hb, "RawJSON"], $Failed];
+  If[! AssociationQ[h], Return[$Failed]];
+  v2 = pre[[1 ;; 6]] === $iATMagic2;
+  ver = If[v2, Lookup[h, "KeyVersion", Null],
+    With[{c = StringCases[ToString[Lookup[h, "EncKeyRef", ""]], StartOfString ~~ "SourceVault:dek:v" ~~ d : DigitCharacter .. ~~ ":" :> FromDigits[d]]},
+      If[c === {}, Null, First[c]]]];
+  <|"Scheme" -> If[v2, "svef2", "svef1"], "KeyGroup" -> Lookup[h, "KeyGroup", Null], "KeyVersion" -> ver|>];
+
+(* 暗号化したファイルの版ごとの件数: <|{組, 版} -> 件数|> と、見出しを読めなかった件数 *)
+iATVersionUsage[] := Module[{items = Select[First[iATItems[]], #Encrypted &], hs},
+  hs = iATSveHeader[#Path <> ".sve"] & /@ items;
+  <|"Usage" -> Counts[{#KeyGroup, #KeyVersion} & /@ Select[hs, AssociationQ]], "Unreadable" -> Count[hs, $Failed], "Files" -> Length[items]|>];
+
+Options[SourceVaultAtRestReencryptStore] = {"Classes" -> All, "DryRun" -> True, "MaxFiles" -> 500, "AllowScript" -> False};
+SourceVaultAtRestReencryptStore[OptionsPattern[]] := Module[
+  {dry = TrueQ[OptionValue["DryRun"]], classes, items, groups, cur, notReady, runId, journal, maint, results, done = 0, n = OptionValue["MaxFiles"],
+   hs, need, uncovered},
+  classes = iATScopeClasses[OptionValue["Classes"]];
+  If[classes === $Failed, Return[iATFail["UnknownClass", "分類表に無い分類が指定されています。"]]];
+  If[! dry && ! TrueQ[$Notebooks] && ! TrueQ[OptionValue["AllowScript"]] && NBAccess`$NBCredentialBackend =!= "Memory",
+    Return[iATFail["RunInFrontEnd", "書き直しの本番は所有者の FE のノートブックで評価してください。"]]];
+  items = SortBy[Select[First[iATItems[]], MemberQ[classes, #Class] && #Encrypted &], #Path &];
+  groups = Union[$SourceVaultClassPrivacyRegistry[#]["KeyGroup"] & /@ classes];
+  cur = Association[# -> iATGroupState[#] & /@ groups];
+  notReady = Select[groups, ! TrueQ[cur[#]["Ready"]] &];
+  If[! dry && notReady =!= {},
+    Return[iATFail["AtRestNotReady", "今の版の準備 (訓練の合格・公開鍵の裏付け) が済んでいない組があります: " <> StringRiffle[notReady, ", "] <>
+      "。鍵の交代の後なら、先に SourceVaultRecoveryDrill[] を済ませてください。"]]];
+  hs = Association[# -> iATSveHeader[#["Path"] <> ".sve"] & /@ items];
+  (* 古い版が PRF で守る版 (v2) のファイルを書き直すには、その版を読むための解錠が要る (v1 は鍵ストアの古い鍵で読める) *)
+  need = Union[Cases[Values[hs], h_Association /; h["Scheme"] === "svef2" && KeyExistsQ[cur, h["KeyGroup"]] &&
+      h["KeyVersion"] =!= cur[h["KeyGroup"]]["Version"] :> {h["KeyGroup"], h["KeyVersion"]}]];
+  uncovered = Select[need, ! (AssociationQ[$iATLease] && Head[Lookup[$iATLease["Keys"], Key[#], None]] === PrivateKey) &];
+  If[! dry && uncovered =!= {},
+    Return[iATFail["AtRestLocked", "古い版がセキュリティキーで守る版 (SVEF v2) の暗号文を書き直すには、その版を読む解錠が要ります: " <>
+      StringRiffle[(#[[1]] <> " 版 " <> ToString[#[[2]]]) & /@ uncovered, ", "] <> "。SourceVaultAtRestUnlock[] で解錠してから、もう一度評価してください。",
+      <|"Versions" -> uncovered|>]]];
+  runId = iATRunId[];
+  journal = FileNameJoin[{iATLocalStateDir[], "atrest", "migration", runId <> "-reencrypt" <> If[dry, "-dryrun", ""] <> ".jsonl"}];
+  If[! dry,
+    maint = iATBeginMaintenance[runId, <|"Kind" -> "ReencryptStore", "Classes" -> classes|>];
+    If[FailureQ[maint], Return[maint]]];
+  results = WithCleanup[
+    Map[Function[it, Module[{h = hs[it], g = $SourceVaultClassPrivacyRegistry[it["Class"]]["KeyGroup"], r},
+        r = Which[
+          ! AssociationQ[h], "HeaderUnreadable",
+          h["KeyVersion"] === cur[g]["Version"], "Current",
+          dry, "WouldReencrypt",
+          IntegerQ[n] && done >= n, "Deferred",
+          True, done++;
+            With[{x = SourceVaultAtRestReencryptFile[it["Path"]]}, If[FailureQ[x], "Failed:" <> ToString[x[[1]]], x["Status"]]]];
+        If[! dry && ! MemberQ[{"Current", "Deferred"}, r],
+          iATJournal[journal, <|"At" -> iATNowIso[], "Class" -> it["Class"], "Path" -> it["Path"], "From" -> If[AssociationQ[h], h["KeyVersion"], Null], "Result" -> r|>]];
+        <|"KeyGroup" -> g, "From" -> If[AssociationQ[h], h["KeyVersion"], Null], "Result" -> r|>]], items],
+    If[! dry, iATEndMaintenance[runId]]];
+  <|"Status" -> If[dry, "DryRun", "Done"], "RunId" -> runId, "Items" -> Length[items], "Reencrypted" -> Count[results, KeyValuePattern["Result" -> "Reencrypted"]],
+    "CurrentVersions" -> Association[# -> cur[#]["Version"] & /@ groups],
+    "NeedsUnlock" -> (uncovered =!= {}),
+    "Totals" -> Counts[results[[All, "Result"]]],
+    "ByGroupFromVersion" -> GroupBy[results, #KeyGroup &, Counts[#[[All, "From"]]] &],
+    "Remaining" -> Count[results, KeyValuePattern["Result" -> ("WouldReencrypt" | "Deferred" | _?(StringStartsQ[#, "Failed"] &))]],
+    "Next" -> Which[
+      dry, "件数を確かめてから \"DryRun\" -> False で書き直します (\"MaxFiles\" ずつ。Remaining が 0 になるまで繰り返す)。",
+      Count[results, KeyValuePattern["Result" -> "Deferred"]] > 0, "まだ残りがあります。同じ呼び出しを繰り返してください。",
+      True, "書き直しが済みました。SourceVaultAtRestUnlock[] で解錠し、SourceVaultAtRestVerifyMigration[] で照合してから、SourceVaultAtRestPurgeRetiredKeys[] (試し) で古い版の鍵を外せるか確かめてください。"]|>];
+SourceVaultAtRestReencryptStore[___] := iATFail["BadArguments", "SourceVaultAtRestReencryptStore[] か、\"DryRun\" などのオプションを渡してください。"];
+
+(* 古い版の鍵の破棄 (取り消せない)。外せるのは退役した版のうち、使う暗号文が 1 件も無い版だけ。
+   1 台目: 確認の窓 + 所有者の鍵の PIN つきの署名で、鍵ストアと台帳 (紙の回復の包みを含む) から外し、台帳の PurgedVersions に署名つきで記録する。
+   2 台目: 台帳の PurgedVersions の署名を確かめて、この機の鍵ストアに残る鍵を外す (新しいタッチは要らない)。 *)
+iATPurgeLine[g_String, v_Integer] := g <> "|" <> ToString[v];
+iATPurgeRecordValidQ[p_Association] := Length[DownValues[SourceVault`SourceVaultOwnerKeyVerifyAssertion]] > 0 &&
+  AssociationQ[Lookup[p, "Endorsement", Null]] && StringQ[Lookup[p["Endorsement"], "Payload", Null]] &&
+  StringStartsQ[p["Endorsement"]["Payload"], $iATProofPrefix <> "atrest-purge\n"] &&
+  MemberQ[StringSplit[p["Endorsement"]["Payload"], "\n"], iATPurgeLine[ToString @ p["KeyGroup"], p["KeyVersion"]]] &&
+  TrueQ[Quiet @ Check[SourceVault`SourceVaultOwnerKeyVerifyAssertion[p["Endorsement"]["Payload"], p["Endorsement"]["Signature"],
+    "RequireUV" -> True, "AllowStates" -> {"Active", "Retired"}]["Valid"], False]];
+iATRefsLocalQ[refs_Association] := AnyTrue[Select[Values[refs], StringQ], NBAccess`NBKeyMaterialExistsQ];
+
+Options[SourceVaultAtRestPurgeRetiredKeys] = {"DryRun" -> True, "Groups" -> Automatic};
+SourceVaultAtRestPurgeRetiredKeys[OptionsPattern[]] := Module[
+  {dry = TrueQ[OptionValue["DryRun"]], rd, ring, groups, use, plan, purgeable, stale, payload, sig, newRing, done = {}, staleDone = {}},
+  rd = iATReadKeyring[]; If[FailureQ[rd], Return[rd]];
+  If[rd["Status"] =!= "OK", Return[iATFail["KeyringUnverified", "鍵の台帳を検証できません。"]]];
+  ring = rd["Ring"];
+  groups = Replace[OptionValue["Groups"], Automatic :> Keys[Lookup[ring, "KeyGroups", <||>]]];
+  If[StringQ[groups], groups = {groups}];
+  use = iATVersionUsage[];
+  plan = Flatten[Function[g, Module[{e = ring["KeyGroups", g], cur},
+      cur = iATGroupState[g];
+      Function[ks, With[{nfiles = Lookup[use["Usage"], Key[{g, ks["Version"]}], 0]},
+          <|"KeyGroup" -> g, "KeyVersion" -> ks["Version"], "Scheme" -> ks["Scheme"], "Files" -> nfiles,
+            "KeysOnThisMachine" -> iATRefsLocalQ[ks["Refs"]], "Refs" -> ks["Refs"],
+            (* 外してよいのは: 使う暗号文が 0 件、見出しを読めないファイルが無い、今の版の準備が済んでいる *)
+            "Purgeable" -> (nfiles === 0 && use["Unreadable"] === 0 && TrueQ[cur["Ready"]])|>]] /@ Rest[iATEntryKeySets[e]]]] /@
+    Select[groups, AssociationQ[Lookup[Lookup[ring, "KeyGroups", <||>], #, None]] &], 1];
+  purgeable = Select[plan, #Purgeable &];
+  (* 別の機で外した版で、この機の鍵ストアに鍵が残っているもの *)
+  stale = Select[Lookup[ring, "PurgedVersions", {}], AssociationQ[#] && AssociationQ[Lookup[#, "Refs", Null]] && iATRefsLocalQ[#["Refs"]] &];
+  If[dry,
+    Return[<|"Status" -> "DryRun", "Versions" -> (KeyDrop[#, "Refs"] & /@ plan), "Purgeable" -> Length[purgeable],
+      "StaleOnThisMachine" -> Length[stale], "UnreadableHeaders" -> use["Unreadable"],
+      "Next" -> If[purgeable === {} && stale === {}, "外せる版はありません (まだ使う暗号文があるか、今の版の準備が済んでいません)。",
+        "\"DryRun\" -> False で外します。取り消せません (確認の窓と、セキュリティキーのタッチ + PIN)。"]|>]];
+  If[! iATInteractiveQ[], Return[iATFail["NoFrontEnd", "鍵の破棄は FE のノートブックで評価してください。"]]];
+  (* この機に残る、別の機で外した版の鍵: 記録の署名を確かめてから外す *)
+  Scan[Function[p, If[iATPurgeRecordValidQ[p],
+      Scan[Quiet @ NBAccess`NBDeleteCredentialKey[#] &, Select[Values[p["Refs"]], StringQ]];
+      AppendTo[staleDone, <|"KeyGroup" -> p["KeyGroup"], "KeyVersion" -> p["KeyVersion"]|>]]], stale];
+  If[purgeable =!= {},
+    If[! iATOwnerKeyQ[] || Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKSignProof]] === 0,
+      Return[iATFail["OwnerKeyModuleAbsent", "SourceVault_ownerkey.wl が読み込まれていません。"]]];
+    If[! iATAsk["Purge", "次の古い版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外します。取り消せません。\n\n" <>
+        StringRiffle[(#KeyGroup <> " 版 " <> ToString[#KeyVersion] <> " (" <> #Scheme <> ")") & /@ purgeable, "\n"] <>
+        "\n\nこれらの版の暗号文は、保管先に 1 件も残っていません。Dropbox の版の履歴と D: のバックアップにある古い暗号文は、外した後は読めなくなります。\n\n「進める」を押し、PIN を入れてキーに触れてください。"],
+      Return[iATFail["OwnerCancelled", "取り消しました。何も外していません。"]]];
+    payload = $iATProofPrefix <> StringRiffle[Join[{"atrest-purge", iATMachine[], iATNonce[]}, iATPurgeLine[#KeyGroup, #KeyVersion] & /@ purgeable], "\n"];
+    sig = SourceVault`OwnerKeyPrivate`iSVOKSignProof[payload, "required"];
+    If[MatchQ[sig, _Failure], Return[sig]];
+    newRing = ring;
+    Scan[Function[pv, Module[{g = pv["KeyGroup"]},
+        newRing["KeyGroups", g, "Retired"] = Select[Lookup[newRing["KeyGroups", g], "Retired", {}], #["KeyVersion"] =!= pv["KeyVersion"] &];
+        newRing["PurgedVersions"] = Append[Lookup[newRing, "PurgedVersions", {}],
+          <|"KeyGroup" -> g, "KeyVersion" -> pv["KeyVersion"], "Scheme" -> pv["Scheme"], "Refs" -> pv["Refs"],
+            "PurgedAt" -> iATNowIso[], "PurgedOn" -> iATMachine[],
+            "Endorsement" -> <|"Payload" -> payload, "Signature" -> sig["Signature"], "KeyName" -> sig["KeyName"]|>|>]]], purgeable];
+    newRing = iATWriteKeyring[newRing];
+    If[FailureQ[newRing], Return[newRing]];
+    (* 台帳から外せたら、この機の鍵ストアからも外す *)
+    Scan[Function[pv, Scan[Quiet @ NBAccess`NBDeleteCredentialKey[#] &, Select[Values[pv["Refs"]], StringQ]];
+        AppendTo[done, <|"KeyGroup" -> pv["KeyGroup"], "KeyVersion" -> pv["KeyVersion"]|>]], purgeable]];
+  <|"Status" -> "Purged", "Purged" -> done, "StaleRemoved" -> staleDone,
+    "Kept" -> (KeyTake[#, {"KeyGroup", "KeyVersion", "Files"}] & /@ Select[plan, ! #Purgeable &]),
+    "Next" -> "もう 1 台の機でも SourceVaultAtRestPurgeRetiredKeys[\"DryRun\" -> False] を評価してください (その機に残る鍵を外します。タッチは要りません)。Dropbox の版の履歴と D: のバックアップには古い暗号文と古い台帳が残ります。"|>];
+SourceVaultAtRestPurgeRetiredKeys[___] := iATFail["BadArguments", "SourceVaultAtRestPurgeRetiredKeys[] か、\"DryRun\" などのオプションを渡してください。"];
+
+(* ------------------------------------------------------------
    表示用の平文 (2026-11-14、比較レビュー 5 章の 6 を受けて)
    暗号化したデータを OS の閲覧ソフトで開くには平文のファイルが要る。Dropbox の外 (LocalState/atrest/view) に置き、
    $SourceVaultAtRestViewTTL 秒 (既定 30 分) を過ぎたら次の呼び出しで消す。開いたままで消せないものは次に回す。
@@ -1324,6 +2053,8 @@ Quiet @ Check[
     "SourceVaultEnsureClassKey", "SourceVaultAtRestSetup", "SourceVaultAtRestDeleteFile",
     "SourceVaultRotateClassKey", "SourceVaultAtRestReencryptFile",
     "SourceVaultMigrateToEncrypted", "SourceVaultDecryptStoreToPlaintext", "SourceVaultAtRestSetEnforced", "SourceVaultAtRestEndMaintenance",
+    (* 2026-11-27 (Y4): 鍵の交代・解錠 (この FE のカーネルが段 1 を読めるようになる)・書き直し・破棄 *)
+    "SourceVaultRotateClassKeyPRF", "SourceVaultAtRestUnlock", "SourceVaultAtRestReencryptStore", "SourceVaultAtRestPurgeRetiredKeys",
     (* 任意のパスの暗号文を復号して返す / 書く / 平文の表示用ファイルを作る口。
        SourceVault の中からの呼び出しは承認の対象外 (関所はモデルの提案コードだけを見る) *)
     "SourceVaultAtRestReadBytes", "SourceVaultAtRestWriteBytes", "SourceVaultAtRestViewFile"}];
@@ -1377,6 +2108,12 @@ iATRegisterPrivacyContracts[] := Quiet @ Check[
        {"SourceVaultAtRestReadyQ", "台帳と鍵の指紋を確かめて、真偽だけを返す。"},
        {"SourceVaultEnsureClassKey", "鍵を鍵ストアに作り、紙の回復の公開鍵で包んで台帳に記録する。返すのは状態・鍵の組の名前・段だけで、鍵は戻り値に出ない。"},
        {"SourceVaultRotateClassKey", "新しい版の鍵を鍵ストアに作って台帳に記録する。返すのは状態・鍵の組の名前・版の番号だけで、鍵は戻り値に出ない。"},
+       (* 2026-11-27 (Y4) *)
+       {"SourceVaultRotateClassKeyPRF", "新しい版の組の鍵を作り、所有者の鍵の PRF と紙の回復の公開鍵で包んで台帳に記録する。返すのは状態・組ごとの版・受取人の鍵の名前・台帳の世代だけで、鍵・PRF の値・組の秘密は戻り値に出ない。保管先のデータは読まない。"},
+       {"SourceVaultAtRestUnlock", "組の秘密鍵をほどいてこのカーネルのメモリに置き、状態・組の名前・版の数・方式・鍵の名前・期限・ほどけなかった版の理由だけを返す。秘密鍵と PRF の値は戻り値に出ない。保管先のデータは読まない (読むのは呼び出し側の読み出しの関数で、その出口は SourceVaultAtRestReadBytes の機密ヘッド)。"},
+       {"SourceVaultAtRestLock", "メモリの組の秘密鍵を消し、状態と、開いていたかの真偽だけを返す。"},
+       {"SourceVaultAtRestReencryptStore", "暗号文を復号して今の版で書き直す。返すのは件数・組と版ごとの件数・理由のコードだけで、復号した中身・パス・ファイル名は戻り値に出ない (パスは LocalState の日誌だけ)。"},
+       {"SourceVaultAtRestPurgeRetiredKeys", "使われていない古い版の鍵を鍵ストアと台帳から外し、組の名前・版の番号・件数・理由だけを返す。鍵は戻り値に出ない。保管先のファイルは見出し (組・版) だけを読む。"},
        {"SourceVaultAtRestSetup", "台帳の MAC 鍵・紙の回復キー・鍵の組の鍵を用意する。返すのは状態、作った鍵の組の名前、準備の真偽だけ。回復キーは保存しない FE の窓 (Memory の鍵ストアの試験では受け口) にだけ出る。"},
        {"SourceVaultCreateRecoveryKey", "紙の回復キーは保存しない FE の窓 (Memory の鍵ストアの試験では受け口) にだけ出し、ファイルにも戻り値にも書かない。返すのは状態・鍵 ID・台帳の世代だけ。"},
        {"SourceVaultRecoveryDrill", "紙の回復キーは伏せ字の窓で受け取り、鍵の指紋の照合にだけ使う。返すのは合否・鍵 ID・確かめた鍵の数・日時 (失敗のときは鍵の名前ごとの状態) だけ。"},

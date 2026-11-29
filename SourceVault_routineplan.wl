@@ -735,6 +735,23 @@ iSVRPAllDayRank[item_] := Switch[Lookup[item, "Kind", ""],
 iSVRPOpenTodoQ[td_Association] :=
   !MemberQ[{"Done", "Pass"}, Lookup[td, "Status", ""]];
 iSVRPOpenTodoQ[___] := False;
+(* The todo items of a notebook are read from its file, and for that the whole notebook is parsed. 2026-11-25: the
+   overdue band read its notebooks again at every agenda -- 25 notebooks, 6 s on the owner's disk each time the agenda
+   was opened. A file of the same size and time gives the same items, so they are kept per path (in this kernel only;
+   nothing is written). *)
+If[!AssociationQ[$iSVRPTodoCache], $iSVRPTodoCache = <||>];
+iSVRPFileStamp[p_String] := If[FileExistsQ[p],
+  {Quiet@Check[FileByteCount[p], -1],
+   Quiet@Check[AbsoluteTime[FileDate[p, "Modification"]], 0]}, None];
+iSVRPNotebookTodos[p_String] := Module[
+  {stamp = iSVRPFileStamp[p], c = Lookup[$iSVRPTodoCache, p, Missing[]], td},
+  If[stamp =!= None && ListQ[c] && Length[c] === 2 && c[[1]] === stamp, Return[c[[2]]]];
+  td = iSVRPReadList[
+    Symbol[Identity["SourceVault`SourceVaultExtractNotebookTodos"]][p]];
+  If[stamp =!= None,
+    If[Length[$iSVRPTodoCache] > 400, $iSVRPTodoCache = <||>];
+    $iSVRPTodoCache[p] = {stamp, td}];
+  td];
 iSVRPAttachOpenTodos[item_Association] := Module[
   {td = Lookup[item, "Todos", Missing[]],
    p = Lookup[item, "Path", Missing[]]},
@@ -748,8 +765,7 @@ iSVRPAttachOpenTodos[item_Association] := Module[
       (* Symbol[Identity[...]], not a literal Symbol["Ctx`name"]: a literal lookup that once came back unevaluated stays unevaluated on every later call (WL 15, 2026-10-30) *)
       With[{sym = Symbol[Identity["SourceVault`SourceVaultExtractNotebookTodos"]]},
         Length[DownValues[sym]] > 0],
-    td = iSVRPReadList[
-      Symbol[Identity["SourceVault`SourceVaultExtractNotebookTodos"]][p]]];
+    td = iSVRPNotebookTodos[p]];
   If[!ListQ[td], td = {}];
   Append[item,
     "OpenTodos" -> Select[Cases[td, _Association], iSVRPOpenTodoQ]]];

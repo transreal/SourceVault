@@ -56,7 +56,7 @@ arXiv ソース一覧の表 (SourceVaultSourcesView の `"Kind" -> "arxiv"` 版)
 → Grid | Column | Style
 Options: SourceVaultSourcesView と同じ
 ### SourceVaultBackfillArXivSummaries[opts]
-既存の arXiv ソースのうち Summary が未設定 (または過去の LLM エラー本文) のものに arXiv アブストラクトを取得し `$Language` へ翻訳して付与する。cloud LLM 使用 (arXiv は公開データなので PrivacyLevel 0.0)。`$Language` が Japanese のセッションで実行すること (headless では英語原文のまま格納)。
+既存の arXiv ソースのうち Summary が未設定 (または過去の LLM エラー本文) のものに arXiv アブストラクトを取得し `$Language` へ翻訳して付与する (ingest 時の自動付与と同じ処理)。cloud LLM 使用 (arXiv は公開データなので PrivacyLevel 0.0)。`$Language` が Japanese のセッションで実行すること (headless では英語原文のまま格納)。
 → `<|"Candidates", "Updated", "AlreadyPresent", "NoAbstract", "Failed", "Results"|>`
 Options: `"Force"` -> False (True で既存 Summary も再生成), `"Model"` -> Automatic, `"Limit"` -> Automatic|n
 ### SourceVaultBackfillSourceSummaries[opts]
@@ -88,10 +88,10 @@ Options: `"Providers"` -> All|`{"sources", "eagle", "mail", "pdfindex", "workflo
 `"Folder"` を指定すると、フォルダの概念を持つ provider (現在は eagle) だけを引き、その provider がフォルダ内の item の行 (ゴミ箱の item は除く。eagle は保存済みサマリーのある item だけ) に絞る。sources / mail などフォルダを持たない provider の行は混ぜない: `"Providers"` にそうした provider を書くと `SourceVaultSummaries::folderprov` で知らせてその行を返さない。見つからないフォルダ指定は `SourceVaultSummaries::nofolder` で知らせる。
 pdfindex 行の本文検索 (チャンク単位・gate 付き) は SourceVaultSearch[query, "Group" -> name] を使うこと。
 ### SourceVaultSummariesView[query, opts] / SourceVaultSummariesView[rows]
-横断検索の結果をユーザー提示用の表 (Grid) で返す View。タイトル/サマリークリックは種別ごとの表示アクションを呼ぶ: arxiv/web/local → サマリーノート、eagle → Eagle サマリー、**mail → メール本文ウインドウ (`SourceVaultMailShowBody`。返信/全員に返信/翻訳して返信/翻訳表示 + アジェンダ操作つき。索引行の ShardKey から必要シャードだけ遅延ロード)**、「▶ 開く」は mail ならスレッド窓 (`SourceVaultMailThreadNotebook`)。自前 Select で絞った行リストも `SourceVaultSummariesView[rows]` で表示する。
+横断検索の結果をユーザー提示用の表 (Grid) で返す View。タイトル/サマリークリックは種別ごとの表示アクションを呼ぶ: arxiv/web/local → サマリーノート、eagle → Eagle サマリー、**mail → メール本文ウインドウ (`SourceVaultMailShowBody`。返信/全員に返信/翻訳して返信/翻訳表示 + アジェンダ操作つき。索引行の ShardKey から必要シャードだけ遅延ロード)**、「▶ 開く」は mail ならスレッド窓 (`SourceVaultMailThreadNotebook`)。自前 Select で絞った行リストも `SourceVaultSummariesView[rows]` で表示する (素の Dataset/Grid を手組みしないこと)。
 「翻訳NB」列 (`SourceVault_papernb.wl` の翻訳ノートブック登録簿。`$Language` の訳が登録済みなら「▶ 翻訳NB」で開く、未登録でファイルがあれば「＋ 翻訳NB」で生成) は、arxiv/web/local の行は SourceId で、eagle の行は PDF の item だけ正準 URI (`sv://object/eagle-<id>`) で登録簿を引く (`SourceVaultEagleView` の「訳」ボタンと同じ登録)。画像など PDF 以外の eagle 行とその他の種別は空欄。
 → Grid | Column | Style
-Options: SourceVaultSummaries と同じ (`"Folder"` を含む) + `"MaxRows"` -> Automatic
+Options: SourceVaultSummaries と同じ (`"Folder"` を含む) + `"MaxRows"` -> Automatic (`$SourceVaultCatalogViewMaxRows` 行で描画打ち切り。All で全行)
 ### SourceVaultRegisterSummaryProvider[name, fn]
 `SourceVaultSummaries` の横断検索 provider を登録する。fn のシグネチャ: `fn[query_String, opts_Association]` → 共通スキーマ行 (SourceVaultSourceRow 参照) のリスト。opts には `"FetchMetadata"`、`"Kind"`、`"Folder"` (フォルダ指定のリスト。未指定は `{}`) が入る。`"Folder"` で絞れる provider は SourceVault 内部の表にも名乗る (現在は Eagle adapter だけ)。名乗っていない provider は `"Folder"` 指定時には呼ばれない。
 → なし
@@ -120,7 +120,7 @@ index 時のサイズ上限 (MB)。`NBAccess`NBFileLoadSlim` 経由でグラフ�
 型: Real, 初期値: 500
 index 時に `.nb` をそもそも読み込む (Import する) かどうかの上限 (MB)。これを超えるファイルは一切読まずファイル情報だけの軽量 snapshot を作る (Skipped)。グラフィック剥離が失敗し原文 parse に fallback した場合のメモリ枯渇を防ぐハード上限。
 ### SourceVaultIngest[source, opts]
-外部 source を登録し raw snapshot を PrivateVault に保存する。source は ローカルファイルパス / HTTPS URL / arXiv ID (`arXiv:NNNN.NNNNN[vN]`) を受け付ける。arXiv ID は `arxiv.org/pdf/...` に canonicalize して URL ingest する。戻り値に content-addressed 正準 URI `"URI" -> sv://snapshot/sha256/<hex>` を含む (SourceVaultSources の行・SourceVaultParseURI/mcp との join/参照キー)。
+外部 source を登録し raw snapshot を PrivateVault に保存する。source は ローカルファイルパス / HTTP(S) URL / arXiv ID (`arXiv:NNNN.NNNNN[vN]`) を受け付ける。arXiv ID は `arxiv.org/pdf/...` に canonicalize して URL ingest する。戻り値に content-addressed 正準 URI `"URI" -> sv://snapshot/sha256/<hex>` を含む (SourceVaultSources の行・SourceVaultParseURI/mcp との join/参照キー)。
 → Association (`"Status"`, `"SourceId"`, `"SnapshotId"`, `"URI"`, ...)
 Options:
 - `Topic` -> Automatic | String
@@ -391,7 +391,7 @@ OriginalPath が存在しなくなった (移動された) notebook source を�
 Options: `"Scope"` -> Automatic, `"Recursive"` -> True, `"DryRun"` -> True (既定、安全側), `"ApplyNameOnly"` -> False, `"DeleteStale"` -> False (True で StaleDuplicate の残骸 record を sources/ から削除), `"ExcludePatterns"` -> `{"*.bak.nb", "Untitled*.nb"}`
 ## Stage 9: Notebook 管理 (P0)
 ### SourceVaultRegisterNotebook[path] → Association
-指定 path の notebook を SourceVault に登録する。NotebookRef は path-based hash で安定生成される。
+指定 path の notebook を SourceVault に登録する。path は絶対パスまたはローカルパス。NotebookRef は path-based hash で安定生成される。
 返却キー: `"Status"`, `"NotebookRef"`, `"Path"`, `"RegisteredAt"`
 ### SourceVaultIndexNotebook[path, opts]
 notebook の Header / Todo / Cell を抽出して index を更新する。
@@ -415,7 +415,7 @@ notebook 内の TodoItem スタイルセルを列挙する。Status 判定は Ta
 ### SourceVaultFindNotebooks[opts]
 index 済み notebook を検索する。LLM 不要の deterministic query。
 → `{record, ...}` (各 record は Association)
-record キー: `"Path"` / `"OriginalPath"` (同値エイリアス), `"Title"`, `"NotebookRef"`, `"Header"` (Keywords/Deadline/NextReview/Eventdate/Status/Title), `"Todos"` (`{<|"Text", "Status"(Open|Done|Pass), ...|>, ...}`), `"TodoCount"` / `"OpenTodoCount"` / `"DoneTodoCount"` / `"PassTodoCount"`, `"ReviewState"` / `"DeadlineState"`, `"Lint"`
+record キー: `"Path"` / `"OriginalPath"` (同値エイリアス), `"Title"` (Header.Title または FileBaseName), `"NotebookRef"`, `"Header"` (Keywords/Deadline/NextReview/Eventdate/Status/Title), `"Todos"` (`{<|"Text", "Status"(Open|Done|Pass), ...|>, ...}`), `"TodoCount"` / `"OpenTodoCount"` / `"DoneTodoCount"` / `"PassTodoCount"`, `"ReviewState"` / `"DeadlineState"`, `"Lint"`
 Options:
 - `"OpenTodos"` -> True | False (未完了 Todo を含む / 含まない notebook。既定 Missing[] = 絞り込まない)
 - `"NextReview"` -> `"Today"` | `"Overdue"` | `"ThisWeek"` | `"DueSoon"` | `<|"From" -> _, "To" -> _|>`  (`"Today"` は厳密に今日のみ、`"ThisWeek"`/`"DueSoon"` は今日±7 日以内で遠い過去は除外、`"Overdue"` は期限切れ全部。既定 Missing[])

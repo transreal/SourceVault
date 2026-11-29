@@ -1122,12 +1122,124 @@ iEventFilesSince[since_String] := Module[{dir = iSub["events"], cut, years, days
   If[days === {}, {}, FileNames["*.json", days]]
 ];
 
+(* ---- 2026-11-28: EventClass つきの読みの索引 ----
+   全件読みは 45,106 件で 1 回 20 秒 (一覧 3.2 秒 + 読み 15.7 秒、温まった状態で実測)。Cerezo は講義名から回を探すたびに
+   これを行い、保存時の暗号化の問い合わせの窓が出るまで 20 秒待たせていた。
+   索引 = 日フォルダ (events の深さ 3 のフォルダ) ごとに「更新時刻・調べた時刻・ファイル名 → そのファイルに現れる EventClass の値」。
+   - イベントは 1 件 1 ファイルで、作るだけで書き換えない。だからファイル名ごとに 1 回読めば足りる。
+   - フォルダにファイルが入る・消える・名前が変わると、そのフォルダの更新時刻が変わる (NTFS。Dropbox が他の機の記録を
+     遅れて古い日のフォルダに置いても同じ)。変わったフォルダだけ一覧し直し、新しいファイルだけ読む。
+   - 更新時刻は 1 秒単位 (実測)。調べた時刻の 2 秒前より後に変わったフォルダは、次も一覧し直す。
+   - 日フォルダの中にさらにフォルダがあれば、そのフォルダは毎回すべて一覧し直す (中の変化は日フォルダの時刻に出ない)。
+   - 深さ 0〜2 のフォルダに直接置かれた .json は、毎回一覧して読む。
+   - 読めなかったファイル・JSON として読めないファイル (書きかけのおそれ) は「該当なし」と覚えず、毎回読み直す。
+   - 値に \ を含む EventClass は "*" (どの問い合わせにも候補) として覚える。
+   - 索引は LocalState/events-index/ に JSON で保存する (機ごと。評価される形式にしない)。保存できなければメモリだけ。
+   - 使うのは "EventClass" が文字列で "Since" が無いときだけ。候補のファイルから先の作り方 (部分一致・パース・
+     EventClass の厳密な一致・並べ替え・Limit) は従来どおりなので、結果は全件読みと同じ。索引の道で何か失敗すれば全件読みに戻る。 *)
+If[! AssociationQ[$iEvIndex], $iEvIndex = <||>];
+If[! ValueQ[$iEvIndexEnabled], $iEvIndexEnabled = True];
+$iEvIndexVersion = 1;
+$iEvIndexRecentSeconds = 2;
+$iEvIndexPersistEvery = 120;   (* 小さな変化の保存は 2 分に 1 回まで (今日のフォルダは書かれるたびに変わる) *)
+$iEvClassRegex = RegularExpression["\"EventClass\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""];
+
+iEvIndexFile[dir_String] := Module[{ls = SourceVaultRoot["LocalState"]},
+  If[! StringQ[ls] || StringLength[ls] == 0, None,
+    FileNameJoin[{ls, "events-index", StringTake[iSHA256Hex[iStreamPathCanon[dir]], 16] <> ".json"}]]];
+
+iEvIndexLoad[dir_String] := Module[{f = iEvIndexFile[dir], b, a},
+  If[f === None || ! FileExistsQ[f], Return[<||>]];
+  b = iReadFileFresh[f];
+  a = If[ByteArrayQ[b], Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed], $Failed];
+  If[AssociationQ[a] && Lookup[a, "Version", 0] === $iEvIndexVersion && Lookup[a, "EventsDir", ""] === iStreamPathCanon[dir] &&
+      AssociationQ[Lookup[a, "Folders", Null]] &&
+      AllTrue[Values[a["Folders"]], AssociationQ[#] && AssociationQ[Lookup[#, "Files", Null]] && ListQ[Lookup[#, "Retry", Null]] &],
+    a["Folders"], <||>]];
+
+iEvIndexSave[dir_String, folders_Association] := Module[{f = iEvIndexFile[dir], tmp, bytes},
+  If[f === None, Return[$Failed]];
+  bytes = Quiet @ Check[ExportByteArray[<|"Version" -> $iEvIndexVersion, "EventsDir" -> iStreamPathCanon[dir],
+      "Machine" -> ToString[$MachineName], "SavedAt" -> iUTCNow[], "Folders" -> folders|>, "RawJSON", "Compact" -> True], $Failed];
+  If[! ByteArrayQ[bytes], Return[$Failed]];
+  iEnsureDir[DirectoryName[f]];
+  tmp = f <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 8];
+  If[iWriteBytesFile[tmp, bytes] === $Failed, Quiet @ DeleteFile[tmp]; Return[$Failed]];
+  If[! StringQ[Quiet @ RenameFile[tmp, f, OverwriteTarget -> True]], Quiet @ DeleteFile[tmp]; Return[$Failed]];
+  f];
+iWriteBytesFile[path_String, bytes_ByteArray] := Module[{s},
+  s = Quiet @ OpenWrite[path, BinaryFormat -> True];
+  If[Head[s] =!= OutputStream, Return[$Failed]];
+  WithCleanup[BinaryWrite[s, bytes], Quiet @ Close[s]];
+  path];
+
+(* 1 つのファイルに現れる EventClass の値の一覧。読めない・JSON でない (書きかけのおそれ) なら $Failed *)
+iEvClassesOf[path_String] := Module[{s = iReadStringUTF8[path], raw, ev},
+  If[! StringQ[s], Return[$Failed]];
+  raw = StringCases[s, $iEvClassRegex :> "$1"];
+  If[raw === {},
+    ev = iFromJSON[s];
+    Return[Which[! AssociationQ[ev], $Failed, StringQ[Lookup[ev, "EventClass", Null]], {"*"}, True, {}]]];
+  DeleteDuplicates[If[StringContainsQ[#, "\\"],
+      With[{d = Quiet @ Check[ImportString["[\"" <> # <> "\"]", "RawJSON"], $Failed]}, If[MatchQ[d, {_String}], First[d], "*"]], #] & /@ raw]];
+
+iEvRel[base_String, p_String] := StringDrop[p, StringLength[base] + 1];
+
+(* 索引を今の events に合わせる。<|"Folders" -> .., "Loose" -> {深さ 0〜2 の .json}|> か $Failed *)
+iEvIndexRefresh[dir_String] := Module[
+  {key = iStreamPathCanon[dir], st, folders, now = AbsoluteTime[], years, months, days, rels, loose, changed = False, newFiles = 0},
+  st = Lookup[$iEvIndex, key, None];
+  If[! AssociationQ[st], st = <|"Folders" -> iEvIndexLoad[dir], "PersistedAt" -> now|>];
+  folders = st["Folders"];
+  years = Select[FileNames["*", dir], DirectoryQ];
+  months = Select[FileNames["*", years], DirectoryQ];
+  days = Select[FileNames["*", months], DirectoryQ];
+  loose = FileNames["*.json", Join[{dir}, years, months]];
+  rels = iEvRel[dir, #] & /@ days;
+  If[! SubsetQ[rels, Keys[folders]], folders = KeyTake[folders, rels]; changed = True];
+  MapThread[Function[{d, r}, Module[{e = Lookup[folders, r, None], m, nested, names, files, retry, todo},
+      m = Quiet @ Check[AbsoluteTime[FileDate[d, "Modification"]], None];
+      If[! (AssociationQ[e] && NumericQ[m] && e["Mtime"] === m && NumericQ[e["ScannedAt"]] && m < e["ScannedAt"] - $iEvIndexRecentSeconds &&
+            ! TrueQ[e["Nested"]] && e["Retry"] === {}),
+        nested = FileNames["*", d, {2}] =!= {};
+        names = iEvRel[d, #] & /@ If[nested, FileNames["*.json", d, Infinity], FileNames["*.json", d]];
+        files = If[AssociationQ[e], KeyTake[e["Files"], names], <||>];
+        retry = {};
+        todo = Union[Complement[names, Keys[files]], If[AssociationQ[e], Intersection[e["Retry"], names], {}]];
+        Scan[Function[n, With[{c = iEvClassesOf[FileNameJoin[{d, n}]]},
+            If[ListQ[c], files[n] = c; newFiles++, AppendTo[retry, n]]]], todo];
+        If[! AssociationQ[e] || e["Mtime"] =!= m || Sort[Keys[e["Files"]]] =!= Sort[Keys[files]] || e["Retry"] =!= retry || todo =!= {}, changed = True];
+        folders[r] = <|"Mtime" -> If[NumericQ[m], m, Null], "ScannedAt" -> now, "Nested" -> nested, "Files" -> files, "Retry" -> retry|>]]],
+    {days, rels}];
+  st = <|"Folders" -> folders, "PersistedAt" -> st["PersistedAt"]|>;
+  If[changed && (newFiles > 200 || now - st["PersistedAt"] >= $iEvIndexPersistEvery || ! KeyExistsQ[$iEvIndex, key]),
+    If[StringQ[iEvIndexSave[dir, folders]], st["PersistedAt"] = now]];
+  $iEvIndex[key] = st;
+  <|"Folders" -> folders, "Loose" -> loose|>];
+
+(* EventClass が cls になりうるファイル (全件読みのうち、部分一致・厳密な一致を通りうるもの全部) *)
+iEvIndexCandidates[cls_String] := Module[{dir = iSub["events"], ix},
+  If[FailureQ[dir] || ! DirectoryQ[dir], Return[{}]];
+  ix = iEvIndexRefresh[dir];
+  If[! AssociationQ[ix], Return[$Failed]];
+  Join[
+    Flatten[KeyValueMap[Function[{r, e},
+        FileNameJoin[{dir, r, #}] & /@ Join[Keys[Select[e["Files"], MemberQ[#, cls] || MemberQ[#, "*"] &]], e["Retry"]]],
+      ix["Folders"]]],
+    ix["Loose"]]];
+
 Options[SourceVaultTransactionLog] = {"Limit" -> 100, "EventClass" -> All, "Since" -> All};
 SourceVaultTransactionLog[OptionsPattern[]] := Module[{files, strs, evs, limit, cls, since},
   limit = OptionValue["Limit"]; cls = OptionValue["EventClass"]; since = OptionValue["Since"];
   (* 性能 (2026-11-04): 全件読みは OS のファイルキャッシュが冷えていると 42,617 件で ~225s かかる
-     (温まっていれば ~3s)。期間で足りる呼び手は "Since" で読むフォルダを絞る。 *)
-  files = If[StringQ[since], iEventFilesSince[since], iAllEventFiles[]];
+     (温まっていれば ~3s)。期間で足りる呼び手は "Since" で読むフォルダを絞る。
+     2026-11-28: EventClass を指定し Since が無いときは索引で候補のファイルだけを読む (上の節) *)
+  files = Which[
+    StringQ[since], iEventFilesSince[since],
+    StringQ[cls] && TrueQ[$iEvIndexEnabled],
+      With[{c = Quiet @ Check[iEvIndexCandidates[cls], $Failed]},
+        If[ListQ[c] && AllTrue[c, StringQ], c, iAllEventFiles[]]],
+    True, iAllEventFiles[]];
   strs = iReadStringUTF8 /@ files;
   (* 性能 (2026-07-22): EventClass 指定時は「クラス名を含まない本文」を **パース前に** 捨てる。
      event は 1 件 1 ファイルで、読み込み自体は安い (実測 17,448 件で ~1.1s) が JSON パースは

@@ -2444,6 +2444,14 @@ SourceVaultDiagnosticsTick[opts : OptionsPattern[]] :=
     $iSVDiagLastTickResult = status;
     status];
 
+(* 2026-11-28: the shared tick's "DueFn". The same throttle as SourceVaultDiagnosticsTick, checked
+   in the kernel only (no FE): when it returns False the shared tick skips this handler without its
+   FE probe. The probe (one FE round trip per RunInline handler every 3 s) met a synchronous FE
+   request when the owner opened a notebook and froze FE + kernel (strixhalo128 15:06). *)
+iSVDiagTickDueQ[interval_] :=
+  Module[{last = $iSVDiagLastTickTime},
+    ! (NumberQ[last] && NumericQ[interval] && (AbsoluteTime[] - last) < interval)];
+
 (* resolve a claudecode polling-base symbol by name, weakly (no intern) *)
 iSVDiagClaudeSym[base_String] :=
   Module[{nm = Join[Names["ClaudeCode`" <> base], Names[base]]},
@@ -2463,7 +2471,8 @@ SourceVaultDiagnosticsStartTick[opts : OptionsPattern[]] :=
         "Caller" -> "SourceVaultDiagnostics",
         "Priority" -> 1,
         "Suppressible" -> True,
-        "RunInline" -> True],
+        "RunInline" -> True,
+        "DueFn" -> Function[Null, iSVDiagTickDueQ[interval]]],
       $Failed];
     <|"Status" -> "Registered", "Key" -> $iSVDiagTickKey, "IntervalSeconds" -> interval|>];
 

@@ -62,7 +62,8 @@
 		"SourceVault_provenance.wl",
 		"SourceVault_seriesview.wl",
 		"SourceVault_series.wl",
-		"SourceVault_taskdates.wl"
+		"SourceVault_taskdates.wl",
+		"SourceVault_ownerkey.wl"
 	],
 	"directories":[
 		"SourceVault_info",

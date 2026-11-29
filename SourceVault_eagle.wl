@@ -588,25 +588,37 @@ SourceVaultEagleSaveCache[OptionsPattern[]] :=
 
 Options[SourceVaultEagleItems] = {"Library" -> Automatic, "Force" -> False};
 SourceVaultEagleItems[OptionsPattern[]] :=
-  Module[{lib = iSVEGLib[OptionValue["Library"]], force, now, ttl, st, mt, ids,
+  Module[{lib = iSVEGLib[OptionValue["Library"]]},
+    If[! StringQ[lib], Return[{}]];
+    iSVEGItemsSync[lib, TrueQ[OptionValue["Force"]]];
+    Values[Lookup[$iSVEGItemCache, lib, <||>]]];
+
+(* item キャッシュ ($iSVEGItemCache[lib]) をライブラリの今の状態に合わせる。何も返さない。
+   2026-11-25: 以前はこの処理が SourceVaultEagleItems の本体で、最後に必ず全 item のリスト
+   (Values[cache]) を作って返していた。item 1 件を引く SourceVaultEagleItem[id] は
+   「キャッシュ更新」のためだけにそれを呼び、返り値を捨てていたので、1 件引くたびに全 item
+   (所有者のライブラリで 61,163 件) のリストを作っていた: 1 回 4 ミリ秒。横断検索の eagle provider
+   (iSVEGCommonRows) は行ごとに原本のパスを引く (SourceVaultEagleItemPath → SourceVaultEagleItem)
+   ので、保存済みサマリー 5,415 行で毎回 21 秒かかっていた。合わせるだけの口を分け、
+   1 件を引く側はこちらを呼ぶ。合わせ方そのものは変えていない。 *)
+iSVEGItemsSync[lib_String, force0_ : False] :=
+  Module[{force = TrueQ[force0], now, ttl, st, mt, ids,
       seen, cache, suspect, reconciled, changed, nChanged = 0, dropped,
       commit, flush, lastFlush, flushTTL},
-    If[! StringQ[lib], Return[{}]];
     iSVEGDiskCacheLoad[lib];
     cache = Lookup[$iSVEGItemCache, lib, <||>];
-    force = TrueQ[OptionValue["Force"]];
     (* オフライン: キャッシュ上の「最後に見えた状態」をエラー無しで返す *)
-    If[! iSVEGOnlineQ[lib], Return[Values[cache]]];
+    If[! iSVEGOnlineQ[lib], Return[Null]];
     (* stamp チェック自体も TTL で間引く (連続検索の高速化) *)
     now = AbsoluteTime[];
     ttl = If[NumericQ[$SourceVaultEagleMtimeTTL], $SourceVaultEagleMtimeTTL, 5];
     If[! force && Length[cache] > 0,
       With[{e = Lookup[$iSVEGMtimeCache, lib, Missing[]]},
-        If[ListQ[e] && now - e[[1]] < ttl, Return[Values[cache]]]]];
+        If[ListQ[e] && now - e[[1]] < ttl, Return[Null]]]];
     st = iSVEGMtimeStamp[lib];
     If[! force && Length[cache] > 0 && st === Lookup[$iSVEGItemsStamp, lib, None],
       AssociateTo[$iSVEGMtimeCache, lib -> {now, st}];
-      Return[Values[cache]]];
+      Return[Null]];
     (* 照合: id の真実源は images/ ディレクトリ走査。
        mtime.json は変更検知のオーバーレイとしてだけ使い、エントリが無い item は
        「前回読み込み以降未変更」とみなす。載る item の集合は Eagle の版・運用で
@@ -616,12 +628,12 @@ SourceVaultEagleItems[OptionsPattern[]] :=
     mt = iSVEGMtimes[lib];
     If[! AssociationQ[mt],
       If[! iSVEGOnlineProbe[lib],
-        iSVEGMarkOffline[lib]; Return[Values[cache]]];
+        iSVEGMarkOffline[lib]; Return[Null]];
       mt = <||>];
     ids = iSVEGScanIds[lib];
     If[ids === {} && ! iSVEGOnlineProbe[lib],
       (* NAS 瞬断で空走査になった場合はキャッシュを破棄せず温存 *)
-      iSVEGMarkOffline[lib]; Return[Values[cache]]];
+      iSVEGMarkOffline[lib]; Return[Null]];
     seen = Lookup[$iSVEGItemCacheSeen, lib, <||>];
     suspect = If[force, ids,
       Select[ids,
@@ -687,13 +699,13 @@ SourceVaultEagleItems[OptionsPattern[]] :=
         ($iSVEGCacheDirty[lib] > 0 &&
          ! TrueQ[Quiet@Check[FileExistsQ[iSVEGCachePath[lib]], False]])),
       iSVEGDiskCacheSave[lib]];
-    Values[cache]];
+    Null];
 
 Options[SourceVaultEagleItem] = {"Library" -> Automatic};
 SourceVaultEagleItem[id_String, OptionsPattern[]] :=
   Module[{lib = iSVEGLib[OptionValue["Library"]], cache},
     If[lib === $Failed, Return[Missing["NoLibrary"]]];
-    SourceVaultEagleItems["Library" -> lib];   (* キャッシュ更新 *)
+    iSVEGItemsSync[lib];   (* キャッシュ更新 (全 item のリストは作らない) *)
     cache = Lookup[$iSVEGItemCache, lib, <||>];
     Lookup[cache, id, Missing["ItemNotFound", id]]];
 
@@ -2245,9 +2257,24 @@ If[! ValueQ[$iSVEGSummaryCache], $iSVEGSummaryCache = None]; (* {count, <|id->re
 
 iSVEGSummaryDir[] := FileNameJoin[{iSVEGStoreRoot[], "summaries"}];
 
+(* 2026-11-26: 以前は呼び出しのたびにフォルダの一覧 (FileNames) を取ってファイル数を確かめていた。所有者の保管先では
+   要約が 5,415 個あり、一覧 1 回が 0.13 秒。要約を 1 件ずつ引く経路 (SourceVaultEagleSummaryRow を item ごとに呼ぶ。
+   定型業務の「関連ファイル」は ScanSnap の 1,500 件) では、それだけで 204 秒かかっていた。
+   フォルダにファイルが足される・消えるとフォルダ自身の更新時刻が変わるので、まずそれだけを見る (1 回の問い合わせ)。
+   変わっていなければ一覧は取らない。変わっていれば従来どおり一覧を取り、数が違えば作り直す。
+   一覧を取った時点でフォルダが 2 秒以上静かだったときだけ、その時刻を次回の判定に使う (同じ時刻の刻みの中で
+   足されたファイルを見落とさないため)。$iSVEGSummaryFilesFn は試験用の差し替え (Function[dir])。 *)
+If[! ValueQ[$iSVEGSummaryStamp], $iSVEGSummaryStamp = {None, None, False}];   (* {dir, 更新時刻, 次回に使ってよいか} *)
+iSVEGSummaryFiles[dir_] := If[MatchQ[$iSVEGSummaryFilesFn, _Function], $iSVEGSummaryFilesFn[dir],
+  If[Quiet@Check[DirectoryQ[dir], False], FileNames["*.json", dir], {}]];
 iSVEGSummaryCacheEnsure[] :=
-  Module[{dir = iSVEGSummaryDir[], files},
-    files = If[Quiet@Check[DirectoryQ[dir], False], FileNames["*.json", dir], {}];
+  Module[{dir = iSVEGSummaryDir[], files, mt},
+    mt = Quiet@Check[AbsoluteTime[FileDate[dir, "Modification"]], $Failed];
+    If[ListQ[$iSVEGSummaryCache] && NumberQ[mt] && ListQ[$iSVEGSummaryStamp] &&
+        $iSVEGSummaryStamp[[1]] === dir && $iSVEGSummaryStamp[[2]] === mt && TrueQ[$iSVEGSummaryStamp[[3]]],
+      Return[$iSVEGSummaryCache[[2]]]];
+    files = iSVEGSummaryFiles[dir];
+    $iSVEGSummaryStamp = {dir, mt, NumberQ[mt] && AbsoluteTime[] - mt > 2.};
     If[ListQ[$iSVEGSummaryCache] && $iSVEGSummaryCache[[1]] === Length[files],
       Return[$iSVEGSummaryCache[[2]]]];
     $iSVEGSummaryCache = {Length[files], Association[

@@ -2484,7 +2484,7 @@ iGenRunWls[dir_String, kind_String, serviceId_String, root_String, pkgRoot_Strin
           "SourceVault_slidedeck.wl",
           "SourceVault_servicemanager.wl", "SourceVault_webingest.wl", "SourceVault_webguard.wl",
           "SourceVault_contracts.wl", "SourceVault_packageapi.wl", "SourceVault_mcp.wl",
-          "SourceVault_llmlog.wl", "SourceVault_autotrigger.wl", "SourceVault_provenance.wl", "SourceVault_integrity.wl",
+          "SourceVault_llmlog.wl", "SourceVault_ownerkey.wl", "SourceVault_autotrigger.wl", "SourceVault_provenance.wl", "SourceVault_integrity.wl",
           "SourceVault_mining.wl", "ClaudeOrchestrator_turnwiki.wl"},
         "InjectedRootHash" -> rootHash,
         "HasPrelude" -> (StringLength[prelude] > 0),
@@ -2547,6 +2547,10 @@ iGenRunWls[dir_String, kind_String, serviceId_String, root_String, pkgRoot_Strin
            side-effect free (レジストリ基盤のみ; scheduler auto-start は SourceVault.wl
            の FE ガード側にあり service kernel では走らない)。存在ガードで fail-soft。
            実行 stack (workflowregistry/engine) は opt-in マシンでのみ遅延ロードされる。 *)
+        (* ownerkey (2026-11-27、文書 13 の Y1): 所有者のセキュリティキーの登録簿と、公開鍵での検証だけを使う。
+           service は署名しない (キーに触れない・窓を出さない)。台帳に載る ticket つきの記録を、autotrigger の
+           SourceVaultOwnerTicketCheckRecord が公開鍵で確かめるのに要る。autotrigger の前。存在ガードで fail-soft。 *)
+        "  With[{okpath = FileNameJoin[{", q[pkgRoot], ", \"SourceVault_ownerkey.wl\"}]}, If[FileExistsQ[okpath], Get[okpath]]];\n",
         "  With[{tpath = FileNameJoin[{", q[pkgRoot], ", \"SourceVault_autotrigger.wl\"}]}, If[FileExistsQ[tpath], Get[tpath]]];\n",
         (* provenance (03 v0.4 Inc1a 来歴台帳の中核、2026-11-09 第 3 週): service が単一書き手として spool を台帳へ取り込む。
            core・crypto・autotrigger の後、integrity (service tick) の前。存在ガードで fail-soft。 *)

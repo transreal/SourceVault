@@ -593,8 +593,11 @@ SourceVaultOwnerTicketVerify::usage =
 \"BindMismatch\" | \"AlreadyConsumed\"|>. bind is the Association of digests recomputed by the caller from the current \
 state; it must equal the ticket's Bind exactly (one differing, missing or extra entry rejects). Options: \"Action\" -> \
 Automatic | String (must match), \"Subject\" -> Automatic | Association (every given entry must match). Only Type \
-SourceVaultOwnerTicket with KeyId owner | development is accepted: an AutoTrigger permit, an MCP AccessGrant, an \
-Issue approval signature or any other token is BadTicket. Does NOT consume.";
+SourceVaultOwnerTicket with KeyId owner | development | owner-hw | root-hw is accepted: an AutoTrigger permit, an MCP \
+AccessGrant, an Issue approval signature or any other token is BadTicket. Does NOT consume. Since 2026-11-27 a valid \
+result also has \"Assurance\"; a hardware ticket (owner-hw | root-hw) is verified with the public key of the owner key \
+registry and can also fail with UnknownSigner | SignerRevoked | SignerRetired | PresenceMissing | VerificationMissing | \
+WrongMachine; any owner ticket below $SourceVaultOwnerTicketMinAssurance for its Action fails with AssuranceTooLow.";
 
 SourceVaultOwnerTicketConsume::usage =
   "SourceVaultOwnerTicketConsume[ticket, bind, opts] re-verifies the ticket (same checks and options as \
@@ -609,7 +612,12 @@ SourceVaultOwnerTicketDialog::usage =
 ChoiceDialog with the Action, the Subject and the Display text, and on confirmation mints the ticket with \
 Bind[\"Display\"] = SourceVaultOwnerTicketDigest[displayed text] while $SourceVaultPrincipal is Block-bound to OwnerFE \
 (the first of the five binding points, 03 v0.4 6.1). Without a front end ($Notebooks False, -script, service kernel) it \
-returns Failure[\"NoFrontEnd\"]; a cancelled dialog returns Failure[\"OwnerCancelled\"]. NBAccess approval head.";
+returns Failure[\"NoFrontEnd\"]; a cancelled dialog returns Failure[\"OwnerCancelled\"]. NBAccess approval head. \
+Since 2026-11-27: when the owner's security key is enrolled and usable on this machine (SourceVaultOwnerKeyStatus[]), \
+the first choice signs the ticket with the key (KeyId owner-hw: touch; with \"Level\" -> \"H2\" or an Action whose floor is \
+HardwareVerified, KeyId root-hw: touch + PIN). Where the Action's floor allows it, a second choice issues the earlier \
+HMAC ticket as a provisional approval, listed by SourceVaultOwnerTicketProvisional[] until SourceVaultOwnerTicketRatify[]. \
+If the floor needs the key and the key is not usable, it returns Failure[\"OwnerTicketHardwareRequired\"].";
 
 SourceVaultOwnerTicketCheckRecord::usage =
   "SourceVaultOwnerTicketCheckRecord[ticket, action, bind] re-checks, after the fact and read-only, an owner ticket \
@@ -617,7 +625,33 @@ that a ledger record carries (03 v0.4 7.1 Registry, Inc3 2026-11-10). Returns <|
 \"Action\" -> True | False, \"Bind\" -> True | False (every key of bind equals the ticket's Bind entry; Display is not \
 recomputed), \"Consumed\" -> True | False | Missing[\"StoreUnavailable\"], \"Signature\" -> \"OK\" | \"Bad\" | \
 \"KeyUnavailable\", \"Issuer\" -> the ticket Principal (OwnerFE | Development), \"Nonce\"|>. Expiry is not checked \
-(consumption proves the ticket was valid when it was redeemed). Never consumes.";
+(consumption proves the ticket was valid when it was redeemed). Never consumes. Hardware-signed tickets (KeyId owner-hw | \
+root-hw) are checked with the public key of the owner key registry (SourceVault_ownerkey.wl); a retired signer is still OK, \
+a revoked signer is OK only for tickets issued before the revocation. The result also has \"Assurance\".";
+
+(* ---- 2026-11-27 (文書 13 の Y1): セキュリティキーで署名する所有者 ticket ----
+   KeyId owner-hw (H1: キーに触れる) / root-hw (H2: 触れる + PIN)。署名は WebAuthn の ES256 (Scheme "webauthn-es256")、
+   検証は SourceVault_ownerkey.wl の登録簿の公開鍵で行い、このカーネルにも service にも秘密は無い。
+   今までの HMAC の ticket (KeyId owner) は、確かさ SoftwareDialog の「仮」として残す (6.1 節の決定 3)。 *)
+$SourceVaultOwnerTicketMinAssurance::usage =
+  "$SourceVaultOwnerTicketMinAssurance は、所有者 ticket の Action ごとに要る確かさの下限の表。既定は所有者の決定 (2026-11-27、方針の緩和系だけ必須): \
+AcceptBaseline・AuthorizeInstruction・Release・ResolveFinding・RegisterVerifier・RecordOwnerReview・ProvChainRestart は \"HardwarePresence\"、\
+ほかは \"Default\" -> \"SoftwareDialog\"。\
+値は \"SoftwareDialog\" (承認の窓 + HMAC) < \"PlatformPresence\" < \"HardwarePresence\" (セキュリティキーに触れた) < \
+\"HardwareVerified\" (触れて PIN も入れた)。下限に届かない ticket は Verify / Consume が AssuranceTooLow で断る。\
+知らない値は HardwareVerified として扱う。代入は NBAccess の承認対象。";
+
+SourceVaultOwnerTicketAssurance::usage =
+  "SourceVaultOwnerTicketAssurance[ticket] は ticket の確かさ (\"HardwareVerified\" | \"HardwarePresence\" | \"SoftwareDialog\" | \
+\"Development\") を、KeyId と署名の印から返す。署名は確かめない (確かめるのは SourceVaultOwnerTicketVerify)。";
+
+SourceVaultOwnerTicketProvisional::usage =
+  "SourceVaultOwnerTicketProvisional[] は、セキュリティキーを登録した後に「仮の承認」(確かさ SoftwareDialog) で使われ、\
+まだ追認していない判断の一覧を返す (Nonce・Action・ConsumedAtUTC・RatifyByUTC・Overdue)。この機の分だけ。";
+
+SourceVaultOwnerTicketRatify::usage =
+  "SourceVaultOwnerTicketRatify[] は、仮の承認の一覧を窓に出し、セキュリティキーの署名 1 回でまとめて追認する。\
+FE 専用。追認するものが無ければ何もしない。NBAccess の承認対象。";
 
 Begin["`Private`"];
 
@@ -866,6 +900,76 @@ iSVOTKeyMaterial[_] := $Failed;
 iSVOTSign[t_Association] := Module[{key = iSVOTKeyMaterial[ToString[Lookup[t, "KeyId", ""]]]},
   If[key === $Failed, $Failed, iSVATHMAC[key, iSVOTPayload[t]]]];
 
+(* ---- hardware-signed owner tickets (2026-11-27, design doc 13 step Y1) ----
+   KeyId owner-hw (touch) / root-hw (touch + PIN). Version 2, Scheme "webauthn-es256". The signed text is iSVOTPayload2
+   (the v1 fields plus Scheme and Machine); its SHA-256 is the WebAuthn challenge. Signature is an Association of Base64
+   strings (AuthData, ClientDataJSON, Sig, CredentialId). Signing and verification live in SourceVault_ownerkey.wl
+   (weakly coupled): without that module such a ticket is KeyUnavailable, never accepted. *)
+$iSVOTHardwareKeyIds = {"owner-hw", "root-hw"};
+$iSVOTAssuranceRank = <|"SoftwareDialog" -> 1, "PlatformPresence" -> 2, "HardwarePresence" -> 3, "HardwareVerified" -> 4|>;
+(* actions that never accept a software ticket, whatever the owner's table says *)
+$iSVOTBuiltinMinAssurance = <|"RatifyProvisional" -> "HardwarePresence"|>;
+$iSVOTRatifyWithinSeconds = 7*86400;
+iSVOTHardwareQ[t_] := AssociationQ[t] && MemberQ[$iSVOTHardwareKeyIds, Lookup[t, "KeyId", ""]];
+iSVOTMachine[] := ToLowerCase @ If[Length[DownValues[SourceVault`SourceVaultMachineTag]] > 0,
+  SourceVault`SourceVaultMachineTag[], ToString[$MachineName]];
+iSVOTPayload2[t_Association] := StringRiffle[{
+  "SourceVaultOwnerTicket/2",
+  ToString[Lookup[t, "Type", ""]], ToString[Lookup[t, "Action", ""]], ToString[Lookup[t, "Principal", ""]],
+  iSVOTCanonAssoc[Lookup[t, "Subject", <||>]], iSVOTCanonAssoc[Lookup[t, "Bind", <||>]],
+  ToString[Lookup[t, "Nonce", ""]], ToString[Lookup[t, "KeyId", ""]],
+  ToString[Lookup[t, "IssuedAtUTC", ""]], ToString[Lookup[t, "ExpiresAtUTC", ""]],
+  ToString[Lookup[t, "Scheme", ""]], ToString[Lookup[t, "Machine", ""]]}, "\n"];
+iSVOTOwnerKeyQ[] := Length[DownValues[SourceVault`SourceVaultOwnerKeyVerifyAssertion]] > 0;
+
+(* <|"Reason" -> "OK", "UV", "Counter", "Fingerprint", "KeyName", "State"|> or <|"Reason" -> why|>.
+   states: signer states accepted (Verify / Consume: Active only). checkMachine: the ticket must have been issued on this machine. *)
+iSVOTHardwareCheck[ticket_Association, states_List, checkMachine_] := Module[
+  {sig = Lookup[ticket, "Signature", Missing[]], keyId = Lookup[ticket, "KeyId", ""], v},
+  If[Lookup[ticket, "Scheme", ""] =!= "webauthn-es256" || ! AssociationQ[sig] || ! StringQ[Lookup[ticket, "Machine", Missing[]]],
+    Return[<|"Reason" -> "BadTicket"|>]];
+  If[! iSVOTOwnerKeyQ[], Return[<|"Reason" -> "KeyUnavailable"|>]];
+  v = Quiet @ Check[SourceVault`SourceVaultOwnerKeyVerifyAssertion[iSVOTPayload2[ticket], sig,
+    "RequireUV" -> (keyId === "root-hw"), "AllowStates" -> states], $Failed];
+  If[! AssociationQ[v], Return[<|"Reason" -> "KeyUnavailable"|>]];
+  If[! TrueQ[v["Valid"]],
+    Return[<|"Reason" -> Replace[ToString @ Lookup[v, "Reason", "BadSignature"], {"RegistryUntrusted" -> "KeyUnavailable",
+      r : ("UnknownSigner" | "SignerRevoked" | "SignerRetired" | "PresenceMissing" | "VerificationMissing") :> r, _ -> "BadSignature"}]|>]];
+  (* the readable copies in the ticket must agree with what the key signed *)
+  If[Lookup[ticket, "AuthFlags", None] =!= v["Flags"] || Lookup[ticket, "Counter", None] =!= v["Counter"] ||
+      Lookup[ticket, "SignerFingerprint", None] =!= v["Fingerprint"], Return[<|"Reason" -> "BadSignature"|>]];
+  If[TrueQ[checkMachine] && ticket["Machine"] =!= iSVOTMachine[], Return[<|"Reason" -> "WrongMachine"|>]];
+  <|"Reason" -> "OK", "UV" -> v["UV"], "Counter" -> v["Counter"], "Fingerprint" -> v["Fingerprint"], "KeyName" -> v["KeyName"],
+    "State" -> Lookup[v, "State", "Active"], "ClosedAtUTC" -> Lookup[v, "ClosedAtUTC", None]|>];
+iSVOTHardwareCheck[___] := <|"Reason" -> "BadTicket"|>;
+
+(* assurance of a ticket from its KeyId and signed flags (the signature is checked elsewhere) *)
+iSVOTAssuranceOf[t_] := Switch[If[AssociationQ[t], Lookup[t, "KeyId", ""], ""],
+  "root-hw", "HardwareVerified",
+  "owner-hw", If[IntegerQ[Lookup[t, "AuthFlags", None]] && BitAnd[t["AuthFlags"], 4] > 0, "HardwareVerified", "HardwarePresence"],
+  "owner", "SoftwareDialog",
+  "development", "Development",
+  _, None];
+iSVOTRank[a_] := Lookup[$iSVOTAssuranceRank, a, Max[Values[$iSVOTAssuranceRank]]];   (* an unknown value is the strictest *)
+iSVOTRequiredAssurance[action_] := Module[{m = $SourceVaultOwnerTicketMinAssurance, a = ToString[action], own, builtin},
+  own = If[AssociationQ[m], Lookup[m, a, Lookup[m, "Default", "SoftwareDialog"]], "SoftwareDialog"];
+  If[! KeyExistsQ[$iSVOTAssuranceRank, own], own = "HardwareVerified"];
+  builtin = Lookup[$iSVOTBuiltinMinAssurance, a, "SoftwareDialog"];
+  If[iSVOTRank[builtin] > iSVOTRank[own], builtin, own]];
+(* the development issuer exists only in the development security profile (tests) and is not ranked *)
+iSVOTAssuranceOKQ[assurance_, action_] := assurance === "Development" ||
+  (KeyExistsQ[$iSVOTAssuranceRank, assurance] && iSVOTRank[assurance] >= iSVOTRank[iSVOTRequiredAssurance[action]]);
+
+(* is this machine set up for hardware tickets: <|"Ready" -> True | False, "Reason"|> (never touches the key) *)
+iSVOTHardwareReady[] := If[iSVOTOwnerKeyQ[] && Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKSigningReady]] > 0,
+  With[{r = Quiet @ Check[SourceVault`OwnerKeyPrivate`iSVOKSigningReady[], $Failed]},
+    If[AssociationQ[r] && KeyExistsQ[r, "Ready"], r, <|"Ready" -> False, "Reason" -> "OwnerKeyModuleError"|>]],
+  <|"Ready" -> False, "Reason" -> "OwnerKeyModuleAbsent"|>];
+(* has the owner enrolled a key that this machine trusts (decides whether a software ticket is "provisional") *)
+iSVOTHardwareEnrolledQ[] := iSVOTOwnerKeyQ[] && Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKState]] > 0 &&
+  TrueQ[Quiet @ Check[With[{st = SourceVault`OwnerKeyPrivate`iSVOKState[]},
+    st["Status"] === "Trusted" && AnyTrue[Values[st["Replay"]["Keys"]], #["State"] === "Active" &]], False]];
+
 (* consumed-nonce stores: owner tickets vs AT-1 permits are separate files *)
 (* 2026-11-11: the consumed-nonce store of owner tickets is per machine (LocalState). A ticket is signed with the key of the
    machine that issued it, so it never verifies on another machine and the store has no reason to be shared. The earlier
@@ -916,15 +1020,20 @@ iSVOTWithLock[___] := $Failed;
 
 (* verification core. requireBind = False skips the Bind comparison (Consume[ticket] form). *)
 iSVOTVerifyCore[ticket_, bind_, action_, subject_, store_, requireBind_] := Module[
-  {nonce, sig, expected, expAbs, tSubject, okSubject},
+  {nonce, sig, expected, expAbs, tSubject, okSubject, hw, assurance = None},
   If[! AssociationQ[ticket], Return[<|"Valid" -> False, "Reason" -> "BadTicket"|>]];
   nonce = Lookup[ticket, "Nonce", ""]; sig = Lookup[ticket, "Signature", Missing[]];
-  If[! StringQ[nonce] || nonce === "" || ! StringQ[sig] || sig === "" ||
+  If[! StringQ[nonce] || nonce === "" ||
       ! StringQ[Lookup[ticket, "KeyId", Missing[]]] || ! StringQ[Lookup[ticket, "ExpiresAtUTC", Missing[]]],
     Return[<|"Valid" -> False, "Reason" -> "BadTicket"|>]];
-  expected = iSVOTSign[KeyDrop[ticket, "Signature"]];
-  If[expected === $Failed, Return[<|"Valid" -> False, "Reason" -> "KeyUnavailable"|>]];
-  If[! iSVOTConstEq[sig, expected], Return[<|"Valid" -> False, "Reason" -> "BadSignature"|>]];
+  If[iSVOTHardwareQ[ticket],
+    (* 2026-11-27: signed by the owner's security key; verified with the public key of the registry *)
+    hw = iSVOTHardwareCheck[ticket, {"Active"}, True];
+    If[hw["Reason"] =!= "OK", Return[<|"Valid" -> False, "Reason" -> hw["Reason"]|>]],
+    If[! StringQ[sig] || sig === "", Return[<|"Valid" -> False, "Reason" -> "BadTicket"|>]];
+    expected = iSVOTSign[KeyDrop[ticket, "Signature"]];
+    If[expected === $Failed, Return[<|"Valid" -> False, "Reason" -> "KeyUnavailable"|>]];
+    If[! iSVOTConstEq[sig, expected], Return[<|"Valid" -> False, "Reason" -> "BadSignature"|>]]];
   expAbs = iSVOTIsoToAbs[ticket["ExpiresAtUTC"]];
   If[! NumericQ[expAbs] || expAbs <= AbsoluteTime[], Return[<|"Valid" -> False, "Reason" -> "Expired"|>]];
   If[action =!= Automatic && ToString[Lookup[ticket, "Action", ""]] =!= ToString[action],
@@ -938,8 +1047,14 @@ iSVOTVerifyCore[ticket_, bind_, action_, subject_, store_, requireBind_] := Modu
     If[! AssociationQ[bind] || ! AssociationQ[Lookup[ticket, "Bind", Missing[]]] ||
         iSVOTCanonAssoc[bind] =!= iSVOTCanonAssoc[ticket["Bind"]],
       Return[<|"Valid" -> False, "Reason" -> "BindMismatch"|>]]];
+  (* 2026-11-27: the assurance floor of the action (owner tickets only; the AT-1 permit has no assurance) *)
+  If[Lookup[ticket, "Type", ""] === "SourceVaultOwnerTicket",
+    assurance = iSVOTAssuranceOf[ticket];
+    If[! iSVOTAssuranceOKQ[assurance, Lookup[ticket, "Action", ""]],
+      Return[<|"Valid" -> False, "Reason" -> "AssuranceTooLow", "Assurance" -> assurance,
+        "Required" -> iSVOTRequiredAssurance[Lookup[ticket, "Action", ""]]|>]]];
   If[iSVOTNonceConsumedQ[store, nonce], Return[<|"Valid" -> False, "Reason" -> "AlreadyConsumed"|>]];
-  <|"Valid" -> True, "Reason" -> "OK"|>];
+  <|"Valid" -> True, "Reason" -> "OK", "Assurance" -> assurance|>];
 
 iSVOTConsumeCore[ticket_, bind_, action_, subject_, store_, requireBind_] := Module[{r},
   If[! StringQ[store], Return[<|"Consumed" -> False, "Reason" -> "StoreUnavailable"|>]];
@@ -948,9 +1063,46 @@ iSVOTConsumeCore[ticket_, bind_, action_, subject_, store_, requireBind_] := Mod
       If[TrueQ[v["Valid"]],
         If[iSVOTRecordConsumed[store, ticket["Nonce"]] === $Failed,
           <|"Consumed" -> False, "Reason" -> "StoreWriteFailed"|>,
-          <|"Consumed" -> True, "Reason" -> "OK"|>],
-        <|"Consumed" -> False, "Reason" -> v["Reason"]|>]]];
+          Quiet @ iSVOTAfterConsume[ticket, v["Assurance"], store];
+          <|"Consumed" -> True, "Reason" -> "OK", "Assurance" -> v["Assurance"]|>],
+        KeyTake[Join[<|"Consumed" -> False|>, v], {"Consumed", "Reason", "Assurance", "Required"}]]]];
   If[AssociationQ[r], r, <|"Consumed" -> False, "Reason" -> "LockUnavailable"|>]];
+
+(* ---- after a ticket was consumed (2026-11-27) ----
+   hardware ticket: remember the signature counter of the key (a counter that goes backwards is a sign of a cloned key).
+   software ticket while a security key is enrolled: the decision is "provisional" and is listed for later ratification
+   (doc 13, 6.1 decision 3). Both files are per machine, next to the consumed-nonce store. Failures here never undo the consume. *)
+iSVOTAsciiOr[s_] := With[{t = ToString[s]}, If[PrintableASCIIQ[t], t, SourceVaultOwnerTicketDigest[t]]];
+iSVOTSideFile[store_String, name_String] := FileNameJoin[{DirectoryName[store], name}];
+iSVOTAppendJSONLine[file_String, a_Association] := Module[{st},
+  iSVATEnsureDir[DirectoryName[file]];
+  st = OpenAppend[file, BinaryFormat -> True];
+  If[Head[st] =!= OutputStream, Return[$Failed]];
+  BinaryWrite[st, Join[ExportByteArray[a, "RawJSON", "Compact" -> True], StringToByteArray["\n", "UTF-8"]]];
+  Close[st]; file];
+iSVOTReadJSONLines[file_String] := Module[{b, lines, st},
+  If[! FileExistsQ[file], Return[{}]];
+  (* a fresh stream each time: ReadByteArray[path] reuses a stream that is still open on the same file *)
+  st = Quiet @ Check[OpenRead[file, BinaryFormat -> True], $Failed];
+  If[Head[st] =!= InputStream, Return[{}]];
+  b = Quiet @ Check[ReadByteArray[st], $Failed]; Close[st];
+  If[! ByteArrayQ[b], Return[{}]];
+  lines = Select[StringSplit[ByteArrayToString[b, "UTF-8"], "\n"], StringTrim[#] =!= "" &];
+  Select[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] & /@ lines, AssociationQ]];
+iSVOTAfterConsume[ticket_Association, assurance_, store_String] := (
+  If[iSVOTHardwareQ[ticket] && IntegerQ[Lookup[ticket, "Counter", None]] && StringQ[Lookup[ticket, "SignerFingerprint", None]] &&
+      Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKNoteCounter]] > 0,
+    SourceVault`OwnerKeyPrivate`iSVOKNoteCounter[ticket["SignerFingerprint"], ticket["Counter"]]];
+  If[assurance === "SoftwareDialog" && Lookup[ticket, "Type", ""] === "SourceVaultOwnerTicket" && iSVOTHardwareEnrolledQ[],
+    With[{now = AbsoluteTime[]},
+      iSVOTAppendJSONLine[iSVOTSideFile[store, "provisional.jsonl"], <|"Nonce" -> ticket["Nonce"],
+        "Action" -> iSVOTAsciiOr[Lookup[ticket, "Action", ""]],
+        "Subject" -> SourceVaultOwnerTicketDigest[iSVOTCanonAssoc[Lookup[ticket, "Subject", <||>]]],
+        "Bind" -> SourceVaultOwnerTicketDigest[iSVOTCanonAssoc[Lookup[ticket, "Bind", <||>]]],
+        "ConsumedAtUTC" -> iSVOTAbsToIso[now], "RatifyByUTC" -> iSVOTAbsToIso[now + $iSVOTRatifyWithinSeconds],
+        "Machine" -> iSVOTMachine[]|>]]];
+  Null);
+iSVOTAfterConsume[___] := Null;
 
 (* ---- owner ticket public API ---- *)
 If[! MatchQ[$SourceVaultOwnerTicketKeyRef, _String], $SourceVaultOwnerTicketKeyRef = Missing["None"]];
@@ -958,8 +1110,21 @@ If[! MatchQ[$SourceVaultOwnerTicketDevelopmentKeyRef, _String],
   $SourceVaultOwnerTicketDevelopmentKeyRef = Missing["None"]];
 If[! MatchQ[$SourceVaultOwnerTicketStore, _String], $SourceVaultOwnerTicketStore = Automatic];
 If[! NumberQ[$SourceVaultOwnerTicketDefaultTTLSeconds], $SourceVaultOwnerTicketDefaultTTLSeconds = 1800];
-If[! ValueQ[$iSVOTDialogIssuing], $iSVOTDialogIssuing = False];
-$iSVOTAcceptedKeyIds = {"owner", "development"};
+If[! ValueQ[$iSVOTDialogIssuing], $iSVOTDialogIssuing = False];   (* False | True (KeyId owner) | "owner-hw" | "root-hw" *)
+$iSVOTAcceptedKeyIds = {"owner", "development", "owner-hw", "root-hw"};
+(* 2026-11-27 所有者の決定「方針の緩和系だけ必須」(文書 13 の 13.3 節の 2): 信頼を広げる・警報を閉じる・制限を外す操作は、
+   セキュリティキーに触れた ticket (HardwarePresence 以上) だけを受ける (仮の承認を許さない)。締める操作 (Quarantine・
+   RevokeAuthorization) と、表に無い操作は今までどおり。この値は承認の対象なので、下げると Policy の基準 (ApprovalGatedSettings) が
+   PolicyChanged として知らせる。ResolveFinding は Acknowledged (まだ開いたまま) も同じ Action なので、これも触れることになる。 *)
+$iSVOTOwnerDecidedMinAssurance = <|"Default" -> "SoftwareDialog",
+  "AcceptBaseline" -> "HardwarePresence",        (* Instructions・SecurityProfile・ModelManifest の基準を受け入れる (変更を正常とみなす) *)
+  "AuthorizeInstruction" -> "HardwarePresence",  (* 指示の版を用途に使ってよいとする *)
+  "Release" -> "HardwarePresence",               (* 隔離を解く *)
+  "ResolveFinding" -> "HardwarePresence",        (* Finding を閉じる (FalsePositive・AcceptedRisk・Remediated) *)
+  "RegisterVerifier" -> "HardwarePresence",      (* 検証器を登録する (その主張を信じる) *)
+  "RecordOwnerReview" -> "HardwarePresence",     (* 所有者が見直したという検証の主張を記録する *)
+  "ProvChainRestart" -> "HardwarePresence"|>;    (* 来歴台帳の連鎖の切れ目を受け入れて再開する *)
+If[! AssociationQ[$SourceVaultOwnerTicketMinAssurance], $SourceVaultOwnerTicketMinAssurance = $iSVOTOwnerDecidedMinAssurance];
 
 SourceVaultOwnerTicketDigest[s_String] := "sha256:" <> Hash[StringToByteArray[s, "UTF-8"], "SHA256", "HexString"];
 SourceVaultOwnerTicketDigest[x_] := SourceVaultOwnerTicketDigest[ToString[x, InputForm]];
@@ -976,6 +1141,7 @@ SourceVaultOwnerTicketMint[spec_Association] := Module[
   If[! AssociationQ[bind] || bind === <||> || ! KeyExistsQ[bind, "Display"] || ! AllTrue[Values[bind], StringQ],
     Return[iSVOTBadSpec["Bind must be a non-empty Association of digest strings and include \"Display\"."]]];
   Which[
+    MemberQ[$iSVOTHardwareKeyIds, $iSVOTDialogIssuing], keyId = $iSVOTDialogIssuing; principal = "OwnerFE",
     TrueQ[$iSVOTDialogIssuing], keyId = "owner"; principal = "OwnerFE",
     iSVOTProfile[] === "development" && StringQ[$SourceVaultOwnerTicketDevelopmentKeyRef] &&
       $SourceVaultOwnerTicketDevelopmentKeyRef =!= "",
@@ -987,6 +1153,7 @@ SourceVaultOwnerTicketMint[spec_Association] := Module[
   ttl = Lookup[spec, "ExpiresInSeconds", $SourceVaultOwnerTicketDefaultTTLSeconds];
   If[! NumberQ[ttl], ttl = $SourceVaultOwnerTicketDefaultTTLSeconds];
   now = AbsoluteTime[];
+  If[MemberQ[$iSVOTHardwareKeyIds, keyId], Return[iSVOTMintHardware[action, subject, bind, keyId, principal, now, ttl]]];
   t = <|"Type" -> "SourceVaultOwnerTicket", "Version" -> 1, "Action" -> action, "Principal" -> principal,
     "Subject" -> subject, "Bind" -> bind, "Nonce" -> iSVATNonce[], "KeyId" -> keyId,
     "IssuedAtUTC" -> iSVOTAbsToIso[now], "ExpiresAtUTC" -> iSVOTAbsToIso[now + ttl]|>;
@@ -998,8 +1165,33 @@ SourceVaultOwnerTicketMint[spec_Association] := Module[
   Append[t, "Signature" -> sig]];
 SourceVaultOwnerTicketMint[___] := iSVOTBadSpec["spec must be an Association."];
 
+(* 2026-11-27: a ticket signed by the owner's security key. The helper opens the Windows security dialog; the owner
+   touches the key (owner-hw) or touches it and enters the PIN (root-hw). The result is verified here before it is returned,
+   so a ticket that this machine could not redeem is never handed out. No automatic retry (doc 13, 4.2). *)
+iSVOTMintHardware[action_, subject_, bind_, keyId_String, principal_String, now_, ttl_] := Module[{t, s, chk},
+  If[! iSVOTOwnerKeyQ[] || Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKSignTicket]] === 0,
+    Return[Failure["OwnerTicketKeyUnavailable", <|"KeyId" -> keyId, "MessageTemplate" ->
+      "SourceVault_ownerkey.wl が読み込まれていないので、セキュリティキーの ticket を発行できません。"|>]]];
+  t = <|"Type" -> "SourceVaultOwnerTicket", "Version" -> 2, "Action" -> action, "Principal" -> principal,
+    "Subject" -> subject, "Bind" -> bind, "Nonce" -> iSVATNonce[], "KeyId" -> keyId,
+    "IssuedAtUTC" -> iSVOTAbsToIso[now], "ExpiresAtUTC" -> iSVOTAbsToIso[now + ttl],
+    "Scheme" -> "webauthn-es256", "Machine" -> iSVOTMachine[]|>;
+  s = SourceVault`OwnerKeyPrivate`iSVOKSignTicket[iSVOTPayload2[t], If[keyId === "root-hw", "required", "discouraged"]];
+  If[MatchQ[s, _Failure], Return[s]];
+  If[! AssociationQ[s] || ! AssociationQ[Lookup[s, "Signature", None]],
+    Return[Failure["OwnerTicketKeyUnavailable", <|"KeyId" -> keyId, "MessageTemplate" -> "セキュリティキーの署名を受け取れませんでした。"|>]]];
+  t = Join[t, <|"SignerFingerprint" -> s["Fingerprint"], "AuthFlags" -> s["Flags"], "Counter" -> s["Counter"], "Signature" -> s["Signature"]|>];
+  chk = iSVOTHardwareCheck[t, {"Active"}, True];
+  If[chk["Reason"] =!= "OK",
+    Return[Failure["OwnerTicketSignatureInvalid", <|"KeyId" -> keyId, "Reason" -> chk["Reason"], "MessageTemplate" ->
+      "セキュリティキーの署名を検証できませんでした (`1`)。ticket は発行していません。", "MessageParameters" -> {chk["Reason"]}|>]]];
+  t];
+
 iSVOTOwnerTicketQ[t_] := AssociationQ[t] && Lookup[t, "Type", ""] === "SourceVaultOwnerTicket" &&
   MemberQ[$iSVOTAcceptedKeyIds, Lookup[t, "KeyId", ""]];
+
+SourceVaultOwnerTicketAssurance[t_Association] := iSVOTAssuranceOf[t];
+SourceVaultOwnerTicketAssurance[___] := None;
 
 Options[SourceVaultOwnerTicketVerify] = {"Action" -> Automatic, "Subject" -> Automatic};
 SourceVaultOwnerTicketVerify[ticket_, bind_, OptionsPattern[]] :=
@@ -1018,22 +1210,34 @@ SourceVaultOwnerTicketConsume[___] := <|"Consumed" -> False, "Reason" -> "BadArg
 
 (* Inc3 (2026-11-10): read-only re-check of a ticket kept in a ledger record (Registry, 03 v0.4 7.1). *)
 SourceVaultOwnerTicketCheckRecord[ticket_Association, action_String, bind_Association] := Module[
-  {typeQ = iSVOTOwnerTicketQ[ticket], sig = Lookup[ticket, "Signature", Missing[]], expected, store = iSVOTStoreFile[], tb, nonce},
-  expected = If[typeQ, iSVOTSign[KeyDrop[ticket, "Signature"]], $Failed];
+  {typeQ = iSVOTOwnerTicketQ[ticket], sig = Lookup[ticket, "Signature", Missing[]], expected, store = iSVOTStoreFile[], tb, nonce,
+   hwQ = iSVOTHardwareQ[ticket], hw = None},
+  expected = If[typeQ && ! hwQ, iSVOTSign[KeyDrop[ticket, "Signature"]], $Failed];
+  (* 2026-11-27: a hardware ticket is re-checked with the public key. A retired key signed validly while it was in use.
+     A revoked key is accepted only for tickets issued before the revocation (the times are the registry's and the ticket's own). *)
+  If[typeQ && hwQ,
+    hw = iSVOTHardwareCheck[ticket, {"Active", "Retired", "Revoked"}, False];
+    If[hw["Reason"] === "OK" && hw["State"] === "Revoked" &&
+        ! With[{issued = iSVOTIsoToAbs[Lookup[ticket, "IssuedAtUTC", None]], closed = iSVOTIsoToAbs[hw["ClosedAtUTC"]]},
+          NumericQ[issued] && NumericQ[closed] && issued < closed],
+      hw = <|"Reason" -> "SignerRevoked"|>]];
   tb = Lookup[ticket, "Bind", None];
   nonce = Lookup[ticket, "Nonce", None];
   <|"Type" -> typeQ,
     "Action" -> ToString[Lookup[ticket, "Action", ""]] === action,
     "Bind" -> AssociationQ[tb] && AllTrue[Normal[bind], KeyExistsQ[tb, First[#]] && iSVOTCanon[tb[First[#]]] === iSVOTCanon[Last[#]] &],
     "Consumed" -> If[StringQ[store] && StringQ[nonce] && nonce =!= "", iSVOTNonceConsumedQ[store, nonce], Missing["StoreUnavailable"]],
-    "Signature" -> Which[! typeQ, "Bad", expected === $Failed, "KeyUnavailable", StringQ[sig] && iSVOTConstEq[sig, expected], "OK", True, "Bad"],
-    "Issuer" -> ToString[Lookup[ticket, "Principal", ""]], "Nonce" -> If[StringQ[nonce], nonce, Null]|>];
+    "Signature" -> Which[! typeQ, "Bad",
+      hwQ, Switch[hw["Reason"], "OK", "OK", "KeyUnavailable", "KeyUnavailable", _, "Bad"],
+      expected === $Failed, "KeyUnavailable", StringQ[sig] && iSVOTConstEq[sig, expected], "OK", True, "Bad"],
+    "Issuer" -> ToString[Lookup[ticket, "Principal", ""]], "Nonce" -> If[StringQ[nonce], nonce, Null],
+    "Assurance" -> If[typeQ, iSVOTAssuranceOf[ticket], None], "SignatureReason" -> If[AssociationQ[hw], hw["Reason"], None]|>];
 SourceVaultOwnerTicketCheckRecord[___] := <|"Type" -> False, "Action" -> False, "Bind" -> False, "Consumed" -> False,
   "Signature" -> "Bad", "Issuer" -> "", "Nonce" -> Null|>;
 
 (* FE-only issuer: binding point (1) of 03 v0.4 6.1 (OwnerFE). *)
 SourceVaultOwnerTicketDialog[spec_Association] := Module[
-  {display, displayStr, action, subject, ttl, bind, items, res},
+  {display, displayStr, action, subject, ttl, bind, items, res, required, level, hw, swOK, choices, issuing},
   If[! TrueQ[$Notebooks],
     Return[Failure["NoFrontEnd", <|"MessageTemplate" ->
       "SourceVaultOwnerTicketDialog needs a front end; owner tickets cannot be issued from -script or a service kernel."|>]]];
@@ -1048,19 +1252,83 @@ SourceVaultOwnerTicketDialog[spec_Association] := Module[
   If[! NumberQ[ttl], ttl = $SourceVaultOwnerTicketDefaultTTLSeconds];
   bind = Lookup[spec, "Bind", <||>]; If[! AssociationQ[bind], bind = <||>];
   bind = Append[bind, "Display" -> SourceVaultOwnerTicketDigest[displayStr]];
+  (* 2026-11-27 (文書 13 の Y1): セキュリティキーが使えるなら、キーでの承認を第 1 の選択肢にする。
+     "Level" -> "H2" か、下限が HardwareVerified の操作は PIN も求める (root-hw)。
+     下限が SoftwareDialog の操作では、キーが手元に無いときの「仮の承認」(今までの HMAC の ticket) も選べる。
+     キーが未登録の機では、今までと同じ窓になる。 *)
+  required = iSVOTRequiredAssurance[action];
+  level = If[Lookup[spec, "Level", Automatic] === "H2" || required === "HardwareVerified", "H2", "H1"];
+  hw = iSVOTHardwareReady[];
+  (* H2 を求めた窓では仮の承認を出さない (文書 13 の 3.2 節: H2 は YubiKey + PIN が必須) *)
+  swOK = iSVOTRank[required] <= iSVOTRank["SoftwareDialog"] && Lookup[spec, "Level", Automatic] =!= "H2";
+  If[! TrueQ[hw["Ready"]] && ! swOK,
+    Return[Failure["OwnerTicketHardwareRequired", <|"Action" -> action, "Required" -> required, "Reason" -> hw["Reason"],
+      "MessageTemplate" -> "この操作 (`1`) はセキュリティキーでの承認が要りますが、いまこの機では使えません (`2`)。SourceVaultOwnerKeyStatus[] で状態を確かめてください。",
+      "MessageParameters" -> {action, ToString[hw["Reason"]]}|>]]];
   items = {
     Style["所有者の確認 (SourceVault owner ticket)", Bold, 13, RGBColor[0.75, 0.3, 0.1]],
     Row[{"操作: ", Style[action, Bold]}],
     Row[{"対象: ", Style[ToString[subject, InputForm], 10]}],
     Pane[Style[displayStr, 10, LineBreakWithin -> True], {560, UpTo[380]}, Scrollbars -> Automatic],
-    Row[{"有効期限: ", ToString[Round[ttl]], " 秒 / 1 回限り。表示内容の digest に束縛されます。"}]};
-  res = Quiet @ Check[ChoiceDialog[Column[items, Spacings -> 0.8],
-    {"承認して ticket を発行" -> True, "取消" -> False}, WindowTitle -> "SourceVault owner ticket"], $Canceled];
-  If[res =!= True, Return[Failure["OwnerCancelled", <|"Action" -> action|>]]];
+    Row[{"有効期限: ", ToString[Round[ttl]], " 秒 / 1 回限り。表示内容の digest に束縛されます。"}],
+    If[TrueQ[hw["Ready"]],
+      Row[{"承認の方法: ", Style[If[level === "H2", "セキュリティキーに触れ、PIN を入れる", "セキュリティキーに触れる"], Bold],
+        " (Windows の窓が出ます。この窓を自分で開いたときだけ触れてください)"}], Nothing],
+    If[TrueQ[hw["Ready"]] && swOK,
+      Style["キーが手元に無いときは「仮の承認」を選べます。後で SourceVaultOwnerTicketRatify[] で追認します。", 10, GrayLevel[0.35]], Nothing]};
+  choices = Which[
+    TrueQ[hw["Ready"]] && swOK, {"セキュリティキーで承認" -> "HW", "キーが手元に無い (仮の承認)" -> "SW", "取消" -> False},
+    TrueQ[hw["Ready"]], {"セキュリティキーで承認" -> "HW", "取消" -> False},
+    True, {"承認して ticket を発行" -> True, "取消" -> False}];
+  res = Quiet @ Check[ChoiceDialog[Column[items, Spacings -> 0.8], choices, WindowTitle -> "SourceVault owner ticket"], $Canceled];
+  issuing = Which[
+    res === "HW" && TrueQ[hw["Ready"]], If[level === "H2", "root-hw", "owner-hw"],
+    (res === "SW" || res === True) && swOK, True,
+    True, None];
+  If[issuing === None, Return[Failure["OwnerCancelled", <|"Action" -> action|>]]];
   Block[{SourceVault`$SourceVaultPrincipal = <|"Kind" -> "OwnerFE", "Channel" -> "SourceVaultOwnerTicketDialog",
-      "Ticket" -> Missing[]|>, $iSVOTDialogIssuing = True},
-    SourceVaultOwnerTicketMint[Join[spec, <|"Bind" -> bind, "ExpiresInSeconds" -> ttl|>]]]];
+      "Ticket" -> Missing[]|>, $iSVOTDialogIssuing = issuing},
+    SourceVaultOwnerTicketMint[Join[KeyDrop[spec, "Level"], <|"Bind" -> bind, "ExpiresInSeconds" -> ttl|>]]]];
 SourceVaultOwnerTicketDialog[___] := iSVOTBadSpec["spec must be an Association."];
+
+(* ---- 仮の承認の一覧と追認 (2026-11-27、文書 13 の 3.2 節・6.1 節の決定 3) ----
+   キーを登録した後に SoftwareDialog の ticket で行った判断は provisional.jsonl に並ぶ (iSVOTAfterConsume)。
+   追認は、その一覧を窓に出して、セキュリティキーの署名 1 回でまとめて行う (触れる回数を増やさない、4.2 節の 3)。
+   追認した記録は ratified.jsonl に足す。どちらも機ごと (消費済みの nonce の置き場の隣)。 *)
+SourceVaultOwnerTicketProvisional[] := Module[{store = iSVOTStoreFile[], prov, done, now = AbsoluteTime[]},
+  If[! StringQ[store], Return[{}]];
+  prov = iSVOTReadJSONLines[iSVOTSideFile[store, "provisional.jsonl"]];
+  done = Flatten[Lookup[#, "Nonces", {}] & /@ iSVOTReadJSONLines[iSVOTSideFile[store, "ratified.jsonl"]]];
+  Function[p, Append[KeyTake[p, {"Nonce", "Action", "ConsumedAtUTC", "RatifyByUTC"}],
+      "Overdue" -> With[{d = iSVOTIsoToAbs[Lookup[p, "RatifyByUTC", ""]]}, NumericQ[d] && d < now]]] /@
+    DeleteDuplicatesBy[Select[prov, StringQ[Lookup[#, "Nonce", None]] && ! MemberQ[done, #["Nonce"]] &], #["Nonce"] &]];
+SourceVaultOwnerTicketProvisional[___] := {};
+
+SourceVaultOwnerTicketRatify[] := Module[{open = SourceVaultOwnerTicketProvisional[], store = iSVOTStoreFile[], nonces, display, extra, t, c},
+  If[open === {}, Return[<|"Status" -> "NothingToRatify", "Count" -> 0|>]];
+  nonces = Sort[Lookup[open, "Nonce"]];
+  display = "キーが手元に無いときに仮に承認した判断を、セキュリティキーで追認します (" <> ToString[Length[open]] <> " 件)。\n" <>
+    "身に覚えの無いものがあれば、取り消して調べてください。\n\n" <>
+    StringRiffle[("  " <> ToString[#["ConsumedAtUTC"]] <> "  " <> ToString[#["Action"]] <> "  (" <> StringTake[#["Nonce"], UpTo[8]] <> "…)" <>
+      If[TrueQ[#["Overdue"]], "  期限を過ぎています", ""]) & /@ SortBy[open, ToString[#["ConsumedAtUTC"]] &], "\n"];
+  extra = <|"Nonces" -> SourceVaultOwnerTicketDigest[StringRiffle[nonces, ","]]|>;
+  t = SourceVaultOwnerTicketDialog[<|"Action" -> "RatifyProvisional", "Subject" -> <|"Count" -> Length[open]|>, "Display" -> display, "Bind" -> extra|>];
+  If[! AssociationQ[t], Return[t]];
+  c = SourceVaultOwnerTicketConsume[t, Append[extra, "Display" -> SourceVaultOwnerTicketDigest[display]], "Action" -> "RatifyProvisional"];
+  If[! (AssociationQ[c] && TrueQ[c["Consumed"]]),
+    Return[Failure["OwnerTicketRatifyFailed", <|"Result" -> c, "MessageTemplate" -> "追認の ticket を使えませんでした。仮の承認の一覧はそのままです。"|>]]];
+  iSVOTAppendJSONLine[iSVOTSideFile[store, "ratified.jsonl"], <|"Nonces" -> nonces, "RatifiedAtUTC" -> iSVOTAbsToIso[AbsoluteTime[]],
+    "TicketNonce" -> t["Nonce"], "Assurance" -> ToString[c["Assurance"]], "Signer" -> ToString @ Lookup[t, "SignerFingerprint", ""],
+    "Machine" -> iSVOTMachine[]|>];
+  <|"Status" -> "Ratified", "Count" -> Length[open], "Assurance" -> c["Assurance"]|>];
+SourceVaultOwnerTicketRatify[___] := iSVOTBadSpec["SourceVaultOwnerTicketRatify[] takes no arguments."];
+
+(* NBAccess の承認の対象と、方針の変数 (モデルが書いたコードからの呼び出し・代入は承認を求める)。NBAccess.wl が無いカーネルでは何もしない。 *)
+Quiet @ Check[
+  If[Length[DownValues[NBAccess`NBRegisterApprovalHeads]] > 0,
+    NBAccess`NBRegisterApprovalHeads[{"SourceVaultOwnerTicketRatify"}]];
+  If[Length[DownValues[NBAccess`NBRegisterApprovalSetSymbols]] > 0,
+    NBAccess`NBRegisterApprovalSetSymbols[{"$SourceVaultOwnerTicketMinAssurance"}]], Null];
 
 (* ---- AT-1 permit as a thin wrapper over the core (Action Trigger, KeyId autotrigger-permit) ----
    Public API, option and return shape unchanged (SpecHash / ProposalId / Action / ExpiresAtAbs / Nonce / Sig);
@@ -3142,6 +3410,15 @@ iSVATSchedulerTickBody[interval_] :=
       "RunningWorkflows" -> Keys[$iSVATRunningWorkflows]|>;
     Null];
 
+(* 2026-11-28: the shared tick's "DueFn". The same early returns as the body above, checked in
+   the kernel only (no FE): when this returns False the shared tick skips this handler without
+   its FE probe. The probe (one FE round trip per RunInline handler every 3 s) met a synchronous
+   FE request when the owner opened a notebook and froze FE + kernel (strixhalo128 15:06). *)
+iSVATSchedulerTickDueQ[interval_] :=
+  Module[{last = $iSVATLastSchedulerTickAt},
+    ! (NumberQ[last] && NumericQ[interval] && (AbsoluteTime[] - last) < interval) &&
+      ! iSVATAsyncActiveQ[]];
+
 Options[SourceVaultAutoTriggerStartScheduler] = {"IntervalSeconds" -> 60};
 
 SourceVaultAutoTriggerStartScheduler[opts : OptionsPattern[]] :=
@@ -3159,7 +3436,8 @@ SourceVaultAutoTriggerStartScheduler[opts : OptionsPattern[]] :=
         "Caller" -> "SourceVaultAutoTrigger",
         "Priority" -> 2,
         "Suppressible" -> True,
-        "RunInline" -> True],
+        "RunInline" -> True,
+        "DueFn" -> Function[Null, iSVATSchedulerTickDueQ[interval]]],
       $Failed];
     <|"Status" -> "Registered", "Key" -> $iSVATSchedulerTickKey,
       "IntervalSeconds" -> interval|>];

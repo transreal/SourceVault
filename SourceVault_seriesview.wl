@@ -209,7 +209,8 @@ iSVSVOpenMail[rid_String] := Which[
   Length[DownValues[SourceVault`SourceVaultMailShowBody]] > 0, SourceVault`SourceVaultMailShowBody[rid],
   True, Null];
 (* a notebook path of the ledger: found again where it is now ($onWork, or archived in $offWork/<year>) *)
-iSVSVOpenPath[path_String] := If[FileExistsQ[path], SystemOpen[path], SourceVault`SourceVaultWorkPathOpen[path]];
+(* (2026-11-26: always through SourceVaultWorkPathOpen, which also shows a notebook that is open but hidden) *)
+iSVSVOpenPath[path_String] := SourceVault`SourceVaultWorkPathOpen[path];
 iSVSVOpenTodo[id_String] := If[Names["SourceVault`SourceVaultTodoShowSummary"] =!= {},
   Symbol[Identity["SourceVault`SourceVaultTodoShowSummary"]][id]];
 
@@ -714,12 +715,100 @@ iSVSPDefinedQ[name_String] := Names[name] =!= {} && With[{sym = Symbol[Identity[
 SetAttributes[iSVSPHold, HoldAll];
 iSVSPHold[expr_] := If[iSVSPDefinedQ["ClaudeCode`ClaudeHoldFrontEnd"], Symbol[Identity["ClaudeCode`ClaudeHoldFrontEnd"]][expr], expr];
 
+(* ---- a press of a button: said at once, not run twice, and written down ----
+   Owner, 2026-11-25: "I press \:63d0\:6848\:30bf\:30b9\:30af or \:4e88\:5b9a, nothing shows, it is frozen". Nothing was frozen. The list was being computed
+   (20 to 30 s on the owner's store whenever the structure of the mail index had to be built again), the palette said
+   nothing meanwhile, and every further press was queued behind the first one and computed its list once more.
+     - a small window says what is being computed, for as long as it is computed (a plain window: no Dynamic, no timer);
+     - a press that was queued while a run was going on is not run when its button has already run in that row of queued
+       presses (such a press starts within a moment after the run it waited for has ended, which no hand does);
+     - every run is written down: its seconds, where they went ($iSVSRPerf of the core) and the memory of the kernel.
+       The status window shows the last ones; LocalState/series/palette-runs.jsonl keeps them (the labels of the
+       buttons, seconds and counts: no mail content). *)
+If[! ListQ[$iSVSPRuns], $iSVSPRuns = {}];
+If[! NumberQ[$iSVSPRunEndedAt], $iSVSPRunEndedAt = 0.];
+If[! NumberQ[$iSVSPRunSeconds], $iSVSPRunSeconds = 0.];
+If[! ListQ[$iSVSPBurst], $iSVSPBurst = {}];
+$iSVSPBusyNb = None;
+$iSVSPInRun = False;
+$iSVSPBusyWindow = Automatic;   (* test seam: None = no window; Function[text] is called in place of the window *)
+(* A run that starts sooner than $iSVSPQueuedGap after the last one ended was queued behind it, when a run of that row
+   took at least $iSVSPQueuedMin. The front end hands the next queued press over only after it has drawn the window the
+   last run opened, so the gap is seconds, not a moment; a hand does not press the same button again that soon. *)
+$iSVSPQueuedGap = 2.0;
+$iSVSPQueuedMin = 1.5;
+$iSVSPRunLog = True;            (* False: the runs are kept in the kernel only *)
+
+iSVSPBusyClose[] := (If[MatchQ[$iSVSPBusyNb, _NotebookObject], Quiet @ NotebookClose[$iSVSPBusyNb]]; $iSVSPBusyNb = None;);
+(* shown only inside a run of a palette button (the run closes it, also when it is aborted) *)
+iSVSPBusyShow[what_String] := If[TrueQ[$iSVSPInRun],
+  iSVSPBusyClose[];
+  $iSVSPBusyNb = Which[
+    MatchQ[$iSVSPBusyWindow, _Function], $iSVSPBusyWindow[what],
+    $iSVSPBusyWindow === None || ! TrueQ[$Notebooks], None,
+    True, iSVSPBusyWindowOpen[what]]];
+(* the window itself: the NotebookObject, or None when the front end did not make one (judged by what comes back, not by
+   messages: a window that was made must be known, so that it can be closed) *)
+iSVSPBusyWindowOpen[what_String] := With[{nb = Quiet @ CreateDocument[
+        ExpressionCell[Column[{
+            Style[what, Bold, 14, RGBColor[0.42, 0.2, 0.55]],
+            Style[iSVSPL["\:8a08\:7b97\:3057\:3066\:3044\:307e\:3059\:3002\:7d42\:308f\:308b\:3068\:7d50\:679c\:306e\:7a93\:304c\:958b\:304d\:3001\:3053\:306e\:7a93\:306f\:9589\:3058\:307e\:3059\:3002",
+              "Computing. The result opens in a window of its own, and this window closes."], 12],
+            Style[iSVSPL["\:30e1\:30fc\:30eb\:304c\:5c4a\:3044\:305f\:5f8c\:306e\:6700\:521d\:306e 1 \:56de\:306f\:3001\:30e1\:30fc\:30eb\:306e\:7d22\:5f15\:304b\:3089\:69cb\:9020\:3092\:4f5c\:308a\:76f4\:3059\:306e\:3067\:6570\:5341\:79d2\:304b\:304b\:308a\:307e\:3059\:3002\:305d\:306e\:5f8c\:306f\:6570\:79d2\:3067\:3059\:3002\n\:3053\:306e\:7a93\:304c\:51fa\:3066\:3044\:308b\:9593\:306b\:540c\:3058\:30dc\:30bf\:30f3\:3092\:3082\:3046\:4e00\:5ea6\:62bc\:3057\:3066\:3082\:3001\:8a08\:7b97\:306f 1 \:56de\:3060\:3051\:3067\:3059\:3002",
+              "The first run after new mail builds the structure of the mail index again (tens of seconds); later runs take seconds.\nPressing the same button again while this window is shown does not compute a second time."], 10, GrayLevel[0.4]],
+            Style[iSVSPL["\:958b\:59cb ", "started "] <> DateString[{"Hour24", ":", "Minute", ":", "Second"}], 10, GrayLevel[0.4]]},
+          Spacings -> 0.7], "Output"],
+        WindowTitle -> iSVSPL["\:5b9a\:578b\:696d\:52d9: \:8a08\:7b97\:4e2d", "Routine Work: computing"], WindowSize -> {540, 200}, WindowFloating -> True,
+        WindowElements -> {}, Saveable -> False, ShowCellBracket -> False, Background -> RGBColor[1., 0.98, 0.93]]},
+  If[MatchQ[nb, _NotebookObject], nb, None]];
+
+iSVSPRunFile[] := With[{r = Quiet @ Check[SourceVault`$SourceVaultRoots["LocalState"], $Failed]},
+  If[StringQ[r], FileNameJoin[{r, "series", "palette-runs.jsonl"}], $Failed]];
+(* The line of the record file is made with Developer`WriteRawJSONString (a string of real characters, encoded once as
+   UTF-8). ExportByteArray / ExportString give $Aborted inside the cleanup of an aborted run (measured 2026-11-25, also
+   under AbortProtect), and the aborted runs are the ones the record is most wanted for. *)
+iSVSPNote[rec_Association] := Module[{r, p, strm, line},
+  r = Join[<|"At" -> DateString[{"Year", "-", "Month", "-", "Day", " ", "Hour24", ":", "Minute", ":", "Second"}]|>, rec];
+  $iSVSPRuns = With[{l = Append[If[ListQ[$iSVSPRuns], $iSVSPRuns, {}], r]}, If[Length[l] > 40, Take[l, -40], l]];
+  p = iSVSPRunFile[];
+  If[TrueQ[$iSVSPRunLog] && StringQ[p],
+    Quiet @ Check[
+      If[! DirectoryQ[DirectoryName[p]], CreateDirectory[DirectoryName[p], CreateIntermediateDirectories -> True]];
+      If[FileExistsQ[p] && FileByteCount[p] > 500000, RenameFile[p, p <> ".old", OverwriteTarget -> True]];
+      line = Developer`WriteRawJSONString[r, "Compact" -> True];
+      If[StringQ[line],
+        strm = OpenAppend[p, BinaryFormat -> True];
+        If[Head[strm] === OutputStream,
+          WithCleanup[BinaryWrite[strm, StringToByteArray[StringReplace[line, "\n" -> " "] <> "\n", "UTF-8"]], Quiet @ Close[strm]]]],
+      Null]];
+  r];
+
+SetAttributes[iSVSPRun, HoldRest];
+iSVSPRun[label_String, body_] := Module[{t0 = AbsoluteTime[], queued, res, done = False},
+  queued = t0 - $iSVSPRunEndedAt < $iSVSPQueuedGap && $iSVSPRunSeconds >= $iSVSPQueuedMin;
+  If[! queued, $iSVSPBurst = {}; $iSVSPRunSeconds = 0.];
+  If[queued && MemberQ[$iSVSPBurst, label],
+    iSVSPNote[<|"Button" -> label, "Skipped" -> "PressedWhileRunning"|>];
+    $iSVSPRunEndedAt = AbsoluteTime[];      (* what is queued behind this press is still "right after" *)
+    Return[Missing["PressedWhileRunning"]]];
+  AppendTo[$iSVSPBurst, label];
+  SourceVault`SeriesPrivate`$iSVSRPerf = <||>;
+  WithCleanup[
+    Block[{$iSVSPInRun = True}, res = body]; done = True; res,
+    iSVSPBusyClose[];
+    $iSVSPRunSeconds = Max[$iSVSPRunSeconds, AbsoluteTime[] - t0];
+    iSVSPNote[<|"Button" -> label, "Seconds" -> Round[AbsoluteTime[] - t0, 0.01], "Finished" -> done,
+      "Perf" -> With[{p = SourceVault`SeriesPrivate`$iSVSRPerf}, If[AssociationQ[p], p, <||>]],
+      "MemoryMB" -> Round[MemoryInUse[]/2.^20], "MaxMemoryMB" -> Round[MaxMemoryUsed[]/2.^20]|>];
+    $iSVSPRunEndedAt = AbsoluteTime[]]];
+
 (* a view in a window of its own (one window per key; the old one is closed). The view is computed HERE, inside the queued
    button; what the window holds only draws the stored data. The windows cannot be saved: they are views of the mail store. *)
 SetAttributes[iSVSPOpenWindow, HoldRest];
 iSVSPOpenWindow[key_String, title0_, content_] := Module[{old = Lookup[$iSVSPWindows, key, None], nb, title = ToString[title0], c},
   If[MatchQ[old, _NotebookObject], Quiet @ NotebookClose[old]];
   c = content;
+  iSVSPBusyClose[];      (* the result is not opened behind the notice *)
   nb = If[$iSVSPCreateWindow =!= Automatic, $iSVSPCreateWindow[title, c],
     Quiet @ CreateDocument[ExpressionCell[c, "Output"], WindowTitle -> title, WindowSize -> {1280, 780}, Saveable -> False]];
   If[MatchQ[nb, _NotebookObject], $iSVSPWindows[key] = nb,
@@ -734,7 +823,8 @@ iSVSPResultColumn[title_String, r_] := Column[{Style[title, Bold, 12],
         Select[r, StringQ[#] || NumberQ[#] || BooleanQ[#] || MissingQ[#] || MatchQ[#, {(_String | _?NumberQ | _Rule) ...}] &]],
       Alignment -> Left, Spacings -> {1.2, 0.5}],
     Style[iSVSPShort[r], 11]]}, Spacings -> 0.8];
-iSVSPSay[title_String, r_] := If[TrueQ[$Notebooks], Quiet @ MessageDialog[iSVSPResultColumn[title, r]], iSVSPResultColumn[title, r]];
+iSVSPSay[title_String, r_] := (iSVSPBusyClose[];
+  If[TrueQ[$Notebooks], Quiet @ MessageDialog[iSVSPResultColumn[title, r]], iSVSPResultColumn[title, r]]);
 
 (* ---- the views the buttons open ---- *)
 $iSVSPViews = <|
@@ -759,7 +849,8 @@ iSVSPView["mail-open"] := iSVSPWeakView["SourceVaultMailSearchIndexView", "", "W
 iSVSPView["status"] := iSVSPStatusView[];
 iSVSPView["ledger"] := iSVSPLedgerView[];
 iSVSPView["help"] := iSVSPHelpView[];
-iSVSPOpen[key_String] := With[{t = Lookup[$iSVSPViews, key, {key, key}]}, iSVSPOpenWindow[key, iSVSPL @@ t, iSVSPView[key]]];
+iSVSPOpen[key_String] := With[{t = Lookup[$iSVSPViews, key, {key, key}]},
+  iSVSPBusyShow[iSVSPL @@ t]; iSVSPOpenWindow[key, iSVSPL @@ t, iSVSPView[key]]];
 
 (* ---- the tree of one business / confirming a business: the name is asked in a dialog ---- *)
 iSVSPConfirmedNames[] := Module[{d = Quiet @ Check[SourceVault`SeriesPrivate`iSVSRBusinessDefsNow[], <||>]},
@@ -792,6 +883,7 @@ iSVSPAskBusiness[mode : ("Open" | "Confirm")] :=
 (* the pure parts (what the dialog's answer leads to) *)
 iSVSPTreeFrom[a_Association] := With[{n = StringTrim[ToString[Lookup[a, "Name", ""]]], m = StringTrim[ToString[Lookup[a, "Match", ""]]]},
   If[n === "", Missing["NoName"],
+    iSVSPBusyShow[iSVSPL["\:696d\:52d9\:306e\:6728: ", "Business: "] <> n];
     iSVSPOpenWindow["business:" <> n, iSVSPL["\:696d\:52d9\:306e\:6728: ", "Business: "] <> n,
       If[m === "", SourceVault`SourceVaultBusinessView[n], SourceVault`SourceVaultBusinessView[n, "Match" -> m]]]]];
 iSVSPConfirmFrom[a_Association] := Module[{n = StringTrim[ToString[Lookup[a, "Name", ""]]], m = StringTrim[ToString[Lookup[a, "Match", ""]]],
@@ -811,15 +903,18 @@ iSVSPRefreshNotebook[] := Module[{nb = Quiet @ InputNotebook[], r},
   If[Head[nb] =!= NotebookObject || nb === $iSVSPPalette,
     Return[iSVSPSay[iSVSPL["\:95a2\:9023\:3092\:66f4\:65b0\:3067\:304d\:307e\:305b\:3093\:3067\:3057\:305f", "Nothing was refreshed"],
       iSVSPL["\:30bf\:30b9\:30af\:306e\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:3092\:30af\:30ea\:30c3\:30af\:3057\:3066\:9078\:3093\:3067\:304b\:3089\:62bc\:3057\:3066\:304f\:3060\:3055\:3044\:3002", "Click the task notebook first."]]]];
+  iSVSPBusyShow[iSVSPL["\:95a2\:9023\:3092\:66f4\:65b0 (\:4e0a\:4f4d\:306e\:696d\:52d9\:30fb\:95a2\:9023\:30d5\:30a1\:30a4\:30eb)", "Refresh related"]];
   r = SourceVault`SourceVaultSeriesRelatedFilesRefresh[nb];
   iSVSPSay[If[AssociationQ[r] && Lookup[r, "Status", ""] === "OK", iSVSPL["\:3053\:306e\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306e\:95a2\:9023 (\:4e0a\:4f4d\:306e\:696d\:52d9\:30fb\:95a2\:9023\:30d5\:30a1\:30a4\:30eb) \:3092\:66f8\:304d\:76f4\:3057\:307e\:3057\:305f",
       "The related part of this notebook was written again"], iSVSPL["\:95a2\:9023\:3092\:66f4\:65b0\:3067\:304d\:307e\:305b\:3093\:3067\:3057\:305f", "Nothing was refreshed"]], r]];
 
 (* ---- the local models: the semantic comparison and the business labels ---- *)
-iSVSPRunRefresh["Embed"] := With[{r = SourceVault`SourceVaultSeriesEmbedRefresh[]},
-  iSVSVRefresh[]; iSVSPSay[iSVSPL["\:5185\:5bb9\:306e\:6bd4\:8f03 (\:30ed\:30fc\:30ab\:30eb\:306e\:57cb\:3081\:8fbc\:307f)", "Semantic comparison (local embeddings)"], r]];
-iSVSPRunRefresh["Label"] := With[{r = SourceVault`SourceVaultSeriesLabelRefresh["TimeLimit" -> 240]},
-  iSVSVRefresh[]; iSVSPSay[iSVSPL["\:696d\:52d9\:306e\:30e9\:30d9\:30eb (\:30ed\:30fc\:30ab\:30eb\:306e LLM)", "Business labels (local LLM)"], r]];
+iSVSPRunRefresh["Embed"] := (iSVSPBusyShow[iSVSPL["\:6bd4\:8f03\:66f4\:65b0 (\:30ed\:30fc\:30ab\:30eb\:306e\:57cb\:3081\:8fbc\:307f\:3002\:521d\:56de\:306f\:6570\:5206)", "Embed (local; minutes the first time)"]];
+  With[{r = SourceVault`SourceVaultSeriesEmbedRefresh[]},
+    iSVSVRefresh[]; iSVSPSay[iSVSPL["\:5185\:5bb9\:306e\:6bd4\:8f03 (\:30ed\:30fc\:30ab\:30eb\:306e\:57cb\:3081\:8fbc\:307f)", "Semantic comparison (local embeddings)"], r]]);
+iSVSPRunRefresh["Label"] := (iSVSPBusyShow[iSVSPL["\:30e9\:30d9\:30eb\:66f4\:65b0 (\:30ed\:30fc\:30ab\:30eb\:306e LLM\:30021 \:56de 4 \:5206\:307e\:3067)", "Labels (local LLM; up to 4 minutes a run)"]];
+  With[{r = SourceVault`SourceVaultSeriesLabelRefresh["TimeLimit" -> 240]},
+    iSVSVRefresh[]; iSVSPSay[iSVSPL["\:696d\:52d9\:306e\:30e9\:30d9\:30eb (\:30ed\:30fc\:30ab\:30eb\:306e LLM)", "Business labels (local LLM)"], r]]);
 
 (* ---- status: counts, decisions, the local models, the ledger, and whether the loaded code is the code on disk ---- *)
 iSVSPTime[a_] := If[NumberQ[a] && a > 0, DateString[a, {"Year", "/", "Month", "/", "Day", " ", "Hour24", ":", "Minute"}], "-"];
@@ -850,6 +945,17 @@ iSVSPStatusData[] := Module[{items, dec, biz, evs, gen},
     "Label" -> Quiet @ Check[SourceVault`SourceVaultSeriesLabelStatus[], <||>],
     "LedgerRoot" -> Quiet @ Check[SourceVault`SeriesPrivate`iSVSRWorkRoot[], $Failed], "Events" -> Length[evs],
     "LastEventAt" -> If[evs === {}, Missing["None"], Lookup[Last[evs], "AtAbs", Missing["None"]]]|>];
+(* one run of a palette button, as the status window says it: when, which button, its seconds, and whether the structure of
+   the mail index was built again for it *)
+iSVSPRunLine[r_Association] := Row[{Style[ToString[Lookup[r, "At", ""]], 10, Gray], "  ", Style[ToString[Lookup[r, "Button", ""]], Bold, 11], "  ",
+  If[KeyExistsQ[r, "Skipped"], Style[iSVSPL["\:8a08\:7b97\:4e2d\:306b\:62bc\:3055\:308c\:305f\:306e\:3067\:5b9f\:884c\:3057\:3066\:3044\:307e\:305b\:3093", "pressed while running: not run"], 10, Gray],
+    Style[ToString[Lookup[r, "Seconds", "-"]] <> iSVSPL[" \:79d2", " s"] <>
+      With[{p = Replace[Lookup[r, "Perf", <||>], Except[_Association] -> <||>]}, Switch[Lookup[p, "Structure", ""],
+        "Built", iSVSPL["   \:69cb\:9020\:3092\:4f5c\:308a\:76f4\:3057 (\:7d22\:5f15\:306e\:8aad\:307f\:8fbc\:307f ", "   structure built (index "] <> ToString[Lookup[p, "IndexSeconds", "-"]] <>
+          iSVSPL[" \:79d2 + \:69cb\:9020 ", " s + build "] <> ToString[Lookup[p, "BuildSeconds", "-"]] <> iSVSPL[" \:79d2)", " s)"],
+        "Reused", iSVSPL["   \:69cb\:9020\:306f\:518d\:5229\:7528", "   structure reused"], _, ""]] <>
+      If[TrueQ[Lookup[r, "Finished", True]], "", iSVSPL["   \:4e2d\:65ad", "   aborted"]], 11]]}];
+iSVSPRunLine[_] := "";
 iSVSPStatusView[] := Module[{d = iSVSPStatusData[], lab, row, emb, lb},
   lab = Function[st, SourceVault`SeriesPrivate`iSVSRLabel[st] <> " " <> ToString[Lookup[d["Counts"], st, 0]]];
   row = Function[{k, v}, {Style[k, Bold, 11, GrayLevel[0.3]], v}];
@@ -881,6 +987,8 @@ iSVSPStatusView[] := Module[{d = iSVSPStatusData[], lab, row, emb, lb},
             "  " <> ToString[Lookup[lb, "Hint", ""]], ""]], 11]],
       row[iSVSPL["\:53f0\:5e33", "Ledger"], Style[ToString[d["Events"]] <> iSVSPL[" \:4ef6   \:6700\:5f8c\:306e\:8a18\:9332 ", " events   last "] <> iSVSPTime[d["LastEventAt"]] <>
         "   " <> If[StringQ[d["LedgerRoot"]], d["LedgerRoot"], iSVSPL["(\:7f6e\:304d\:5834\:304c\:6c7a\:307e\:3063\:3066\:3044\:307e\:305b\:3093)", "(no root)"]], 11]],
+      row[iSVSPL["\:76f4\:8fd1\:306e\:64cd\:4f5c", "Recent runs"], If[$iSVSPRuns === {}, Style["-", 11],
+        Column[iSVSPRunLine /@ Take[Reverse[$iSVSPRuns], UpTo[8]], Spacings -> 0.2]]],
       row[iSVSPL["\:8aad\:307f\:8fbc\:3093\:3060\:30b3\:30fc\:30c9", "Loaded code"], Column[{
         iSVSPFileLine[SourceVault`SeriesPrivate`$iSVSRPackageDir, "SourceVault_series.wl", SourceVault`SeriesPrivate`$iSVSRLoadedAt],
         iSVSPFileLine[$iSVSVPackageDir, "SourceVault_seriesview.wl", $iSVSVLoadedAt]}, Spacings -> 0.3]]},
@@ -938,11 +1046,12 @@ iSVSPHelpView[] := Column[{
 (* ---- the palette ---- *)
 (* the colour and the tooltip are evaluated here (Button holds its options) *)
 SetAttributes[{iSVSPButton, iSVSPButton2}, HoldRest];
-iSVSPButton[label_, color_, action_, tip_ : ""] := With[{c = color, t = tip},
-  With[{b = Button[Style[label, Bold, 10, White], iSVSPHold[action], Appearance -> "Frameless", Background -> c, ImageSize -> {110, 18},
+(* the action runs as a run of the palette (iSVSPRun: not twice in a row of queued presses, and written down) *)
+iSVSPButton[label_, color_, action_, tip_ : ""] := With[{c = color, t = tip, lab = ToString[label]},
+  With[{b = Button[Style[label, Bold, 10, White], iSVSPHold[iSVSPRun[lab, action]], Appearance -> "Frameless", Background -> c, ImageSize -> {110, 18},
       FrameMargins -> {{4, 4}, {1, 1}}, Method -> "Queued"]}, If[StringQ[t] && t =!= "", Tooltip[b, t], b]]];
-iSVSPButton2[label_, color_, action_, tip_ : ""] := With[{c = color, t = tip},
-  With[{b = Button[Style[label, Bold, 8, White], iSVSPHold[action], Appearance -> "Frameless", Background -> c, ImageSize -> {54, 18},
+iSVSPButton2[label_, color_, action_, tip_ : ""] := With[{c = color, t = tip, lab = ToString[label]},
+  With[{b = Button[Style[label, Bold, 8, White], iSVSPHold[iSVSPRun[lab, action]], Appearance -> "Frameless", Background -> c, ImageSize -> {54, 18},
       FrameMargins -> {{1, 1}, {1, 1}}, Method -> "Queued"]}, If[StringQ[t] && t =!= "", Tooltip[b, t], b]]];
 iSVSPButtonRow[b1_, b2_] := Grid[{{b1, b2}}, Spacings -> 0.1];
 iSVSPSection[ja_, en_] := Style[iSVSPL[ja, en], Bold, 8, GrayLevel[0.3]];
@@ -1000,14 +1109,31 @@ iSVSPPaletteContent[] := Column[{
     iSVSPL["\:30dc\:30bf\:30f3\:304c\:547c\:3076\:95a2\:6570\:3068\:3001\:305d\:306e\:8aac\:660e", "The functions behind the buttons"]],
   Spacer[1]}, Alignment -> Center, Spacings -> 0];
 
+(* where the palette opens: right next to the Claude Code palette, on its left, at the same height (owner, 2026-11-27;
+   it was the left of the System Doctor palette, right margin 331). The place of the Claude Code palette is read from its
+   open window, since the owner may have moved it; the Documentation / System Doctor palettes are not looked at.
+   Without an open Claude Code palette (or no front end), the place it opens at (right 4, top 4, width 105) is assumed. *)
+$iSVSPPaletteGap = 4;
+iSVSPMarginsLeftOf[{{_, r_?NumericQ}, {_, t_?NumericQ}}, {w_?NumericQ, _}] :=
+  {{Automatic, Round[r + w + $iSVSPPaletteGap]}, {Automatic, Round[t]}};
+iSVSPMarginsLeftOf[___] := {{Automatic, 4 + 105 + $iSVSPPaletteGap}, {Automatic, 4}};
+iSVSPClaudePaletteGeometry[] := Module[{nb},
+  If[Head[$FrontEnd] =!= FrontEndObject, Return[Missing["NoFrontEnd"]]];
+  nb = SelectFirst[Quiet @ Check[Notebooks[], {}],
+    Quiet[Check[AbsoluteCurrentValue[#, WindowTitle], None]] === "Claude Code" &, Missing["NotOpen"]];
+  If[Head[nb] =!= NotebookObject, nb,
+    Quiet @ Check[{AbsoluteCurrentValue[nb, WindowMargins], AbsoluteCurrentValue[nb, WindowSize]}, Missing["Unreadable"]]]];
+iSVSPPaletteMargins[] := With[{g = iSVSPClaudePaletteGeometry[]},
+  If[ListQ[g] && Length[g] === 2, iSVSPMarginsLeftOf @@ g, iSVSPMarginsLeftOf[]]];
+
 SourceVault`ShowRoutineWorkPalette[] := (
   If[MatchQ[$iSVSPPalette, _NotebookObject], Quiet @ NotebookClose[$iSVSPPalette]];
   $iSVSPPalette = Quiet @ CreatePalette[iSVSPPaletteContent[],
     WindowTitle -> "Routine Work",
-    WindowSize -> {105, All},   (* the same as the Claude Code / Documentation / System Doctor palettes, next to them *)
+    WindowSize -> {105, All},   (* the same as the Claude Code / Documentation / System Doctor palettes *)
     WindowFloating -> True,
     WindowClickSelect -> False,
-    WindowMargins -> {{Automatic, 331}, {Automatic, 4}},
+    WindowMargins -> iSVSPPaletteMargins[],
     Saveable -> False];
   $iSVSPPalette);
 

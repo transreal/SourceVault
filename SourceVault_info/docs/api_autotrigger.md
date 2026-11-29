@@ -1,15 +1,3 @@
-## TargetType 別実行系（概要）
-
-TargetType | 実行系 | AutoEligible
---- | --- | ---
-`"PureComputation"` | サブカーネル非同期（SubprocessPool） | True
-`"WorkflowRoute"` | メインカーネル非同期（ClaudeOrchestrator） | True（FE不要時）
-`"WorkflowTemplate"` | テンプレート解決後 → 同上 | True（FE不要時）
-`"PromptRoute"` | メインカーネル・手動起動のみ（`SourceVaultAutoTriggerDispatchJobs` から手動呼び出し時のみゲート付き実行、ティックからは自動起動しない） | False
-`"CatalogWorkflow"` | 外部プロセス（`SourceVaultRunWorkflowAsync`）・`SpecificMachine` 配置限定。FE main kernel のスケジューラ、または FE なしコンピュートノードのヘッドレスディスパッチ（下記）のどちらでも拾われる | True
-
-TriggerSpec 主要キー: `TriggerId`(String), `Name`(String), `Enabled`(Bool), `Type`(String), `Owner`(Association), `Schedule`(Association), `Condition`(Association), `Target`(Association), `ExecutionPlacement`(Association), `DiagnosticsPolicy`(Association), `RunPolicy`(Association), `CreatedBy`(String), `ExpiresAt`(String|Missing, AT-1), `EnabledAudit`(Association|Missing, AT-1)
-
 ## バージョン / 定数
 
 ### $SourceVaultAutoTriggerVersion
@@ -83,6 +71,8 @@ spec の `ExpiresAt` が過去のタイムスタンプなら True（`Missing`/`N
 ## オーナーチケット（AT-1 permit の一般化）
 
 03 v0.4 §5.4 / §11.5、04 v0.4 §12.5、レビュー 07 I-02 / I-08。HMAC・nonce 消費記録・KeyRef・偽造/期限切れ/再利用/不一致の拒否は permit と共有し、SpecHash の束縛を `Bind`（digest の Association）に広げたもの。
+セキュリティキー署名チケット（文書 13 の Y1）: KeyId `"owner-hw"`（H1: キーに触れる）/ `"root-hw"`（H2: 触れる + PIN）。`"Version" -> 2`、`"Scheme" -> "webauthn-es256"`（WebAuthn ES256）で、追加キー `"Machine"`, `"SignerFingerprint"`, `"AuthFlags"`, `"Counter"` を持ち、`"Signature"` は Association（AuthData, ClientDataJSON, Sig, CredentialId の Base64 文字列）。署名と検証は [SourceVault_ownerkey](https://github.com/transreal/SourceVault_ownerkey) に弱結合し、未ロード時は `KeyUnavailable`（受理しない）。検証は登録簿の公開鍵で行いカーネルにも service にも秘密は無い。HMAC チケット（KeyId `"owner"`）は確かさ `SoftwareDialog` の「仮の承認」として残る。
+確かさの順位: `"SoftwareDialog"` < `"PlatformPresence"` < `"HardwarePresence"` < `"HardwareVerified"`。`"Development"`（development 発行鍵）は順位付けせず下限検査を通る。
 
 ### $SourceVaultOwnerTicketKeyRef
 型: `Missing["None"] | String`, 初期値: `Missing["None"]`
@@ -90,40 +80,56 @@ spec の `ExpiresAt` が過去のタイムスタンプなら True（`Missing`/`N
 
 ### $SourceVaultOwnerTicketDevelopmentKeyRef
 型: `Missing["None"] | String`, 初期値: `Missing["None"]`
-テスト専用発行鍵（KeyId `"development"`）。`$SourceVaultSecurityProfile === "development"`（SourceVault_core.wl）のときのみ有効。解決順: `NBAccess`NBGetCredential[ref]` が文字列を返せばそれ、無ければ `"literal:<key>"` 形式の ref の `<key>` を鍵素材とする（テスト用）。本番での存在は `SourceVaultSecurityProfileCheck[]` が Violation として報告する（I-08）。代入は NBAccess 承認ゲート対象。
+テスト専用発行鍵（KeyId `"development"`）。`$SourceVaultSecurityProfile === "development"`（SourceVault_core.wl）のときのみ有効。解決順: ``NBAccess`NBGetCredential[ref]`` が文字列を返せばそれ、無ければ `"literal:<key>"` 形式の ref の `<key>` を鍵素材とする（テスト用）。本番での存在は `SourceVaultSecurityProfileCheck[]` が Violation として報告する（I-08）。代入は NBAccess 承認ゲート対象。
 
 ### $SourceVaultOwnerTicketStore
 型: `Automatic | String`, 初期値: `Automatic`
-消費済み Nonce の追記専用ストア（1 行 1 Nonce のテキスト）。`Automatic` は `<LocalState>/owner-tickets/consumed.jsonl`（マシン別）。以前の共有 `<registry>/tickets/consumed.jsonl` も読み取り対象で（そこで消費済みなら消費済みのまま）、LocalState が解決できないときのみ使われる。テストでは一時ファイルを指す。検証と消費は 1 つのロック（`<store>.lock`、アトミックなディレクトリ作成）内で実行される。
+消費済み Nonce の追記専用ストア（1 行 1 Nonce のテキスト）。`Automatic` は `<LocalState>/owner-tickets/consumed.jsonl`（マシン別）。以前の共有 `<registry>/tickets/consumed.jsonl` も読み取り対象で（そこで消費済みなら消費済みのまま）、LocalState が解決できないときのみストアとして使われる。テストでは一時ファイルを指す。検証と消費は 1 つのロック（`<store>.lock`、アトミックなディレクトリ作成）内で実行される。同じディレクトリに仮の承認の `provisional.jsonl` と追認の `ratified.jsonl`（機ごと）を置く。
 
 ### $SourceVaultOwnerTicketDefaultTTLSeconds
 型: Number, 初期値: `1800`（30 分）
 mint spec に `ExpiresInSeconds` が無いときのチケット有効期間。
 
+### $SourceVaultOwnerTicketMinAssurance
+型: Association, 初期値: `<|"Default" -> "SoftwareDialog", "AcceptBaseline" | "AuthorizeInstruction" | "Release" | "ResolveFinding" | "RegisterVerifier" | "RecordOwnerReview" | "ProvChainRestart" -> "HardwarePresence"|>`（`|` はキーごとに同じ値の略記）
+Action ごとに要る確かさの下限の表。下限に届かないオーナーチケットは Verify/Consume が `AssuranceTooLow` で断る。表に無い Action は `"Default"`。知らない値は `HardwareVerified` 扱い。Action `"RatifyProvisional"` は表の内容にかかわらず `HardwarePresence` 以上。`ResolveFinding` は Acknowledged も同じ Action。代入は NBAccess の承認対象。AutoTrigger permit には適用されない。
+
 ### SourceVaultOwnerTicketDigest[expr] → String
 `"sha256:<hex>"` を返す（String はそのまま、それ以外は `ToString[expr, InputForm]` をハッシュ）。Bind エントリの構築と、Verify/Consume 前の再計算に使う。
 
 ### SourceVaultOwnerTicketMint[spec_Association] → Association | Failure
-署名付き一発オーナーチケット `<|"Type" -> "SourceVaultOwnerTicket", "Version", "Action", "Principal", "Subject", "Bind", "Nonce", "KeyId", "IssuedAtUTC", "ExpiresAtUTC", "Signature"|>` を発行する。Bind は digest の非空 Association で `"Display"`（オーナーが見た内容の digest）を必ず含む。発行者は `SourceVaultOwnerTicketDialog`（FE、KeyId owner、Principal OwnerFE）か、development セキュリティプロファイル時のみ development 鍵（KeyId development、Principal Development）。それ以外は `Failure["OwnerTicketIssuerUnavailable"]`。NBAccess の承認ヘッドでもある。
-spec キー: `"Action"`(例 `"ResolveFinding"`), `"Subject"`(Association), `"Bind"`(Association), `"ExpiresInSeconds"`(既定 1800)
+署名付き一発オーナーチケット `<|"Type" -> "SourceVaultOwnerTicket", "Version", "Action", "Principal", "Subject", "Bind", "Nonce", "KeyId", "IssuedAtUTC", "ExpiresAtUTC", "Signature"|>` を発行する。Bind は digest 文字列の非空 Association で `"Display"`（オーナーが見た内容の digest）を必ず含む。発行者は `SourceVaultOwnerTicketDialog`（FE、KeyId owner / owner-hw / root-hw、Principal OwnerFE）か、development セキュリティプロファイル時のみ development 鍵（KeyId development、Principal Development）。それ以外は `Failure["OwnerTicketIssuerUnavailable"]`。NBAccess の承認ヘッドでもある。
+その他の Failure: `"OwnerTicketBadSpec"`, `"OwnerTicketKeyUnavailable"`, `"OwnerTicketSignatureInvalid"`（キー署名を直後に検証できない場合。自動再試行なし）。
+spec キー: `"Action"`(String 必須、例 `"ResolveFinding"`), `"Subject"`(Association), `"Bind"`(Association), `"ExpiresInSeconds"`(既定 1800)
 
 ### SourceVaultOwnerTicketVerify[ticket, bind, opts] → Association
-チケットを検証する（消費しない）。bind は呼び出し側が現状態から再計算した digest の Association で、チケットの Bind と完全一致が必要（差異・欠落・余剰は拒否）。Type `SourceVaultOwnerTicket` かつ KeyId `owner`|`development` のみ受理し、AutoTrigger permit / MCP AccessGrant / Issue 承認署名などは `BadTicket`。
-→ `<|"Valid" -> Bool, "Reason" -> "OK" | "BadTicket" | "KeyUnavailable" | "BadSignature" | "Expired" | "ActionMismatch" | "SubjectMismatch" | "BindMismatch" | "AlreadyConsumed"|>`
+チケットを検証する（消費しない）。bind は呼び出し側が現状態から再計算した digest の Association で、チケットの Bind と完全一致が必要（差異・欠落・余剰は拒否）。Type `SourceVaultOwnerTicket` かつ KeyId `owner`|`development`|`owner-hw`|`root-hw` のみ受理し、AutoTrigger permit / MCP AccessGrant / Issue 承認署名などは `BadTicket`。ハードウェアチケットは署名者が Active で、発行した機でのみ有効。
+→ `<|"Valid" -> Bool, "Reason" -> "OK" | "BadTicket" | "KeyUnavailable" | "BadSignature" | "Expired" | "ActionMismatch" | "SubjectMismatch" | "BindMismatch" | "AssuranceTooLow" | "AlreadyConsumed" | "UnknownSigner" | "SignerRevoked" | "SignerRetired" | "PresenceMissing" | "VerificationMissing" | "WrongMachine" | "BadArguments"|>`。有効時は `"Assurance"` を含み、`AssuranceTooLow` 時は `"Assurance"` と `"Required"` を含む。
 Options: `"Action" -> Automatic` (String 指定で一致必須), `"Subject" -> Automatic` (Association 指定で全エントリ一致必須)
 
 ### SourceVaultOwnerTicketConsume[ticket, bind, opts] → Association
-Verify と同じ検証（同オプション）を行い Nonce を消費済みに記録する。両者を 1 つの排他区間（ストアロック）内で行うため、並行呼び出しでも最大 1 回しか償還されない。`SourceVaultOwnerTicketConsume[ticket]`（1 引数）は署名・期限・リプレイのみ検査（Bind/Action/Subject は比較しない）。
-→ `<|"Consumed" -> Bool, "Reason" -> _|>`（`"LockUnavailable"`/`"StoreUnavailable"` は fail-closed）
+Verify と同じ検証（同オプション）を行い Nonce を消費済みに記録する。両者を 1 つの排他区間（ストアロック）内で行うため、並行呼び出しでも最大 1 回しか償還されない。`SourceVaultOwnerTicketConsume[ticket]`（1 引数）は Bind を比較しない（Bind/Action/Subject を指定せず署名・期限・リプレイと確かさの下限を検査）。消費後、ハードウェアチケットはキーの署名カウンタを記録し、キー登録済みの機で `SoftwareDialog` チケットを使うと仮の承認として記録する（記録の失敗は消費を取り消さない）。
+→ `<|"Consumed" -> Bool, "Reason" -> _, "Assurance" -> _, "Required" -> _|>`（`"Assurance"`/`"Required"` は該当時のみ。`"LockUnavailable"`/`"StoreUnavailable"`/`"StoreWriteFailed"` は fail-closed）
 Options: `"Action" -> Automatic`, `"Subject" -> Automatic`
 
 ### SourceVaultOwnerTicketDialog[spec_Association] → Association | Failure
 オーナーチケットの唯一の本番発行経路。Action・Subject・Display テキストを ChoiceDialog で提示し、確認時に `Bind["Display"] = SourceVaultOwnerTicketDigest[表示テキスト]` で mint する（`$SourceVaultPrincipal` を OwnerFE に Block 束縛。03 v0.4 6.1 の 5 束縛点の第 1）。FE なし（`$Notebooks` False・-script・サービスカーネル）は `Failure["NoFrontEnd"]`、キャンセルは `Failure["OwnerCancelled"]`。NBAccess 承認ヘッド。
-spec キー: `"Action"`, `"Subject"`, `"Display"`(text | {text..}), `"Bind"`(任意・追加 digest), `"ExpiresInSeconds"`
+セキュリティキーがこの機で使える場合（`SourceVaultOwnerKeyStatus[]` で確認）は第 1 選択肢がキー署名（`owner-hw`。`"Level" -> "H2"` か下限が `HardwareVerified` の Action は `root-hw`）。下限が `SoftwareDialog` で `"Level"` が `"H2"` でなければ、第 2 選択肢として HMAC チケットの仮の承認も選べる。下限がキーを要し、キーが使えないときは `Failure["OwnerTicketHardwareRequired"]`。キー未登録でソフトウェア可の場合は従来の窓になる。
+spec キー: `"Action"`, `"Subject"`, `"Display"`(text | {text..}、必須), `"Bind"`(任意・追加 digest), `"ExpiresInSeconds"`, `"Level"`(Automatic | `"H2"`)
 
 ### SourceVaultOwnerTicketCheckRecord[ticket, action, bind] → Association
-台帳レコードが持つオーナーチケットを事後に読み取り専用で再検査する（03 v0.4 7.1 Registry）。消費しない。期限は検査しない（消費＝償還時に有効だった証拠）。
-→ `<|"Type" -> Bool, "Action" -> Bool, "Bind" -> Bool (bind の全キーがチケットの Bind と一致・Display は再計算しない), "Consumed" -> Bool | Missing["StoreUnavailable"], "Signature" -> "OK" | "Bad" | "KeyUnavailable", "Issuer" -> OwnerFE | Development, "Nonce" -> _|>`
+台帳レコードが持つオーナーチケットを事後に読み取り専用で再検査する（03 v0.4 7.1 Registry）。消費しない。期限は検査しない（消費＝償還時に有効だった証拠）。ハードウェアチケットは登録簿の公開鍵で検査し（機の一致は問わない）、retired な署名者は OK、revoked な署名者は失効前に発行されたチケットのみ OK。
+→ `<|"Type" -> Bool, "Action" -> Bool, "Bind" -> Bool (bind の全キーがチケットの Bind と一致・Display は再計算しない), "Consumed" -> Bool | Missing["StoreUnavailable"], "Signature" -> "OK" | "Bad" | "KeyUnavailable", "Issuer" -> チケットの Principal (OwnerFE | Development), "Nonce" -> _, "Assurance" -> _, "SignatureReason" -> _ (ハードウェア以外は None)|>`
+
+### SourceVaultOwnerTicketAssurance[ticket_Association] → String | None
+KeyId と署名の印から確かさ（`"HardwareVerified"` | `"HardwarePresence"` | `"SoftwareDialog"` | `"Development"`）を返す。署名は検証しない（検証は `SourceVaultOwnerTicketVerify`）。未知の KeyId・非 Association は None。
+
+### SourceVaultOwnerTicketProvisional[] → List
+キー登録後に仮の承認（`SoftwareDialog`）で消費され、未追認の判断の一覧（この機の分のみ）。各要素 `<|"Nonce", "Action", "ConsumedAtUTC", "RatifyByUTC"（消費の 7 日後）, "Overdue"|>`。
+
+### SourceVaultOwnerTicketRatify[] → Association | Failure
+仮の承認の一覧を窓に表示し、セキュリティキーの署名 1 回（Action `"RatifyProvisional"`）でまとめて追認する。FE 専用。NBAccess の承認対象。
+→ `<|"Status" -> "NothingToRatify", "Count" -> 0|>` | `<|"Status" -> "Ratified", "Count" -> n, "Assurance" -> _|>` | Failure（ダイアログの Failure または `"OwnerTicketRatifyFailed"`）
 
 ## スケジュール照合
 
@@ -307,7 +313,7 @@ Options: `"MaxRuns" -> 4`, `"Force" -> False` (`SourceVaultHeadlessDispatchEnabl
 
 ## ワークフロー統合
 
-[ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator) へのアダプタ層。オーケストレータシンボルは完全コンテキストパス（`ClaudeOrchestrator`Workflow`...`）で参照する（このファイルはオーケストレータより先にロードされるため）。
+[ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator) へのアダプタ層。オーケストレータシンボルは完全コンテキストパス（``ClaudeOrchestrator`Workflow`...``）で参照する（このファイルはオーケストレータより先にロードされるため）。
 
 ### SourceVaultStartWorkflowForAutoTrigger[wid_String, metadata_Association : <||>] → Association
 既存の wid を非ブロッキングで起動する（`ClaudeRunWorkflow[wid, "Async"->True]`、即時リターン・共有ポーリングティックで進行）。`SourceVaultStartWorkflowForAutoTrigger[spec_Association, metadata]` は `ClaudeCreateWorkflowNet[spec]` でネットをインスタンス化してから起動する。完了をブロックしない。完了確認は `SourceVaultAutoTriggerPoll[]` / `ClaudeAsyncJobInfo` で行う。
