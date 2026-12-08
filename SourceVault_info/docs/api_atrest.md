@@ -26,7 +26,9 @@ PRF で守る版 (SVEF v2、Scheme "svef2")
 解錠の 2 つの道
 - まとまった解錠 `SourceVaultAtRestUnlock[]`: 最長 7200 秒、使わない 1800 秒で終わる。
 - 読むときの問い合わせ: 解錠していない組の v2 の暗号文を FE の通常の評価で読むと、「この組を、この評価の間だけ解錠して読むか」を尋ねる。進めると PIN + タッチでその組の鍵だけをほどく。有効なのは今の評価 (In の番号) の中だけで、使わない 60 秒・最長 600 秒で閉じる。割り込みの評価 (Dynamic、既定の Button、ScheduledTask、LLM の tick) や FE の無いカーネルでは尋ねず、AtRestLocked / AtRestLeaseExpired になる。取消の後は、同じ評価の中では同じ組を尋ねない (AtRestDeclined)。
+- 尋ねられるかは `SourceVaultAtRestCanAskQ[]` で調べる。Method -> "Queued" の Button のように In の番号が進まない評価は `SourceVaultAtRestWithReadScope` で区切る。
 - どちらも画面ロックとスリープを 120 秒に 1 回まで確かめ、見つけたら終わる。開閉は LocalState/atrest/unlock.jsonl に記録する。
+- 尋ねられずに断った読み出しは、メモリにだけ数えておく (`SourceVaultAtRestRefusalMark` / `SourceVaultAtRestRefusalsSince`)。呼び出し側が、Failure を「データが無い」と取り違えないために使う。
 
 紙の回復 (SVR1)
 - 回復の秘密 R は 32 バイトの暗号用乱数。Crockford Base32 の 4 行 + 検査文字 + CHK + QR で印刷する。QR の文字列は `SVR1:<52 文字>:<CHK>`。
@@ -43,6 +45,7 @@ PRF で守る版 (SVEF v2、Scheme "svef2")
 - v1 のキー: EncKeyRef, KeyFingerprint。v2 のキー: KeyVersion, GroupKeyFingerprint, WrappedDEKB64。
 - 鍵の名前は header の値を信じず、鍵の組と版から導いた名前と一致することを確かめる。
 - 中身は元のバイト列そのまま (往復でバイト一致)。暗号化したファイルの名前は「元の名前 + .sve」。
+- ファイルを持たない暗号文 (Inline の組、nbcell・nbindex) も同じ SVEF の列で、`SourceVaultAtRestEncodeBytes` / `SourceVaultAtRestDecodeBytes` で扱う。
 
 読み手の規則
 - .sve があれば優先する。検証に失敗したら Failure を返す。黙って平文に戻らない。
@@ -91,13 +94,16 @@ privacy の扱い: 戻り値に私的なデータが載る SourceVaultAtRestRead
 - derived (PL 0.9): AnnotationContent, AnonymizationPlan, CloudTransportResult, DerivedArtifact, DeclassificationPublication
 
 ### $SourceVaultKeyGroups
-型: Association, 初期値: 下記の 5 組
-鍵の組 → `<|Tier, Category|>`。
+型: Association, 初期値: 下記の 5 組 (nbcell・nbindex を加える定義が読み込まれていればそれも含む)
+鍵の組 → `<|Tier, Category|>`。鍵の組ごとに enc と mac の鍵を 1 組持つ。
 - "grades": Tier 1, 成績・採点
 - "pseudonym": Tier 1, 匿名化を戻す対応表
 - "submissions": Tier 1, 提出物・採点の投影
 - "roster": Tier 1, 名簿・履修者・レポート
 - "derived": Tier 2, 匿名化済み・派生
+追加の項目 (組の定義に付く):
+- "PRFOnly" -> True (nbcell・nbindex): 生まれたときからセキュリティキーで守る版 (SVEF v2) だけを持つ。`SourceVaultRotateClassKeyPRF` で "Groups" に名前を挙げて作る。
+- "Inline" -> True (nbcell・nbindex): 暗号文をファイルでなくセルなどに置く。`SourceVaultAtRestEncodeBytes` で扱う。
 
 ### $SourceVaultStoreAccessLevels
 型: Automatic | List, 初期値: Automatic
@@ -203,19 +209,38 @@ v1 の鍵の組の鍵を交代させる。新しい版を作って紙の回復�
 
 ## 段 1 の鍵の PRF 化と解錠
 ### SourceVaultRotateClassKeyPRF[opts]
-段 1 の鍵の組を、所有者のセキュリティキーで守る新しい版 (SVEF v2) に交代させる。使用中の鍵ごとにタッチ + PIN を 1 回ずつ求める (鍵を挿し替える案内が出る)。今の版は退役させ、書き直すまで古い版の暗号文はそのまま読める。失敗・取消のときは台帳を変えず、作った MAC 鍵を消す。FE 専用。事前に紙の回復の訓練の合格が要る。交代の後に SourceVaultRecoveryDrill[] に合格すると、新しい書き込みが新しい版になる (それまで Ready でない)。
-→ `<|"Status" -> "Rotated", "Versions" (組 → 版), "Recipients" (鍵の名前), "KeyringGeneration", "Next"|>` | Failure
-Options: "Groups" -> Automatic (Automatic は段 1 の全部の組。組名か一覧), "AllowSingleKey" -> False (所有者の鍵が 1 本だけでも進める。False なら 2 本以上が要る)
+段 1 の鍵の組を、所有者のセキュリティキーで守る新しい版 (SVEF v2) に交代させる。版ごとに RSA-3072 の組の鍵を作り、公開鍵は台帳に置く。秘密鍵は所有者の鍵ごとの PRF と紙の回復キーで包む。使用中の鍵ごとにタッチ + PIN を 1 回ずつ求める (鍵を挿し替える案内が出る)。今の版は退役させ、書き直すまで古い版の暗号文はそのまま読める。失敗・取消のときは台帳を変えず、作った MAC 鍵を消す。FE 専用。事前に紙の回復の訓練の合格が要る。交代の後に SourceVaultRecoveryDrill[] に合格すると、新しい書き込みが新しい版になる (それまで Ready でない)。
+表で "PRFOnly" -> True の組 (nbcell・nbindex) は、台帳に無ければ "Groups" に名前を挙げたときにここで作る (版 1 から SVEF v2。戻り値の Created に入る)。
+→ `<|"Status" -> "Rotated", "Versions" (組 → 版), "Recipients" (鍵の名前), "KeyringGeneration", "Created", "Next"|>` | Failure
+Options: "Groups" -> Automatic (Automatic は台帳にある段 1 の全部の組。組名か一覧), "AllowSingleKey" -> False (所有者の鍵が 1 本だけでも進める。False なら 2 本以上が要る)
 
 ### SourceVaultAtRestUnlock[opts]
-PRF で守る鍵の組の暗号文を読めるように解錠する。タッチ + PIN を 1 回求め、組の秘密鍵 (今の版と退役した v2 の版) を FE のカーネルのメモリにだけ置く。前の解錠は置き換える。FE 専用 (試験の Memory の鍵ストアを除く)。返すのは状態だけ。
+PRF で守る鍵の組の暗号文を読めるように解錠する。タッチ + PIN を 1 回求め、組の秘密鍵 (今の版と退役した v2 の版) を FE のカーネルのメモリにだけ置く。前の解錠は置き換える。スリープ・画面ロックを見つけたら終わる。service には渡さない。FE 専用 (試験の Memory の鍵ストアを除く)。返すのは状態だけ。
 → `<|"Status" -> "Unlocked", "Groups", "Versions" (数), "Method", "KeyName", "ExpiresInSeconds", "IdleSeconds", "NotOpened", "MacKeysImported"|>` | Failure
 Options: "Groups" -> Automatic (Automatic は v2 の版を持つ全部の組), "MaxSeconds" -> 7200 (上限 7200), "IdleSeconds" -> 1800 (上限 1800), "Method" -> "Key" ("Key" = セキュリティキー | "Paper" = 紙の回復キー), "Code" -> Automatic ("Paper" のときの回復キー。Automatic なら窓で入力)
 例: `SourceVaultAtRestUnlock["Groups" -> {"grades"}, "MaxSeconds" -> 1800]`
 
 ### SourceVaultAtRestLock[] → Association
-まとまった解錠と読むときの解錠をすぐに終え、メモリの秘密鍵を消す。戻り値は `<|"Status" -> "Locked", "WasOpen"|>`。
+まとまった解錠と読むときの解錠をすぐに終え、メモリの秘密鍵を消す。ノートブックの解錠 (SourceVaultNBEncUnlock) も一緒に閉じ、復号したセルの中身をメモリから消す (保存されていない機密セルの中身も、尋ねずに消える)。検索のために復号した索引 (SourceVaultNotebookSearch がメモリに持つもの) も捨てる。nbenc・nbindex が未読み込みなら、その部分は何もしない。
+→ `<|"Status" -> "Locked", "WasOpen", "Notebooks" (閉じたノートブックの数), "PendingDropped" (消えた、保存されていない機密セルの数), "IndexClosed" (復号した索引を捨てたか)|>`
 
+### SourceVaultAtRestRefusalMark[] → Integer
+このカーネルで「尋ねられずに断った読み出し」の通し番号を返す。処理の前に取り、後で SourceVaultAtRestRefusalsSince に渡す。尋ねられない評価は、Dynamic・既定の Button・ScheduledTask・ClaudeEval が実行する提案コード・FE の無いカーネル。引数を渡すと BadArguments。
+
+### SourceVaultAtRestRefusalsSince[mark] → Association | Failure
+mark (SourceVaultAtRestRefusalMark[] の整数) より後に尋ねられずに断った読み出しをまとめて返す。呼び出し側が、結果の空・Missing・Failed を「データが無い」と取り違えないために使う。メモリにだけ持ち、パス・中身・鍵は含まない (直近 400 件)。
+→ `<|"Count" (通し番号の差), "KeyGroups", "Categories", "Classes" (分類 → 件数), "Reasons" (理由のタグ → 件数)|>`。mark が整数でなければ BadArguments。
+例: `m = SourceVaultAtRestRefusalMark[]; (* 処理 *); SourceVaultAtRestRefusalsSince[m]`
+
+### SourceVaultAtRestCanAskQ[] → True | False
+今の評価が「読むときの問い合わせ」(窓 → PIN + タッチ) を出せる評価なら True。FE のセルの評価と Method -> "Queued" の Button は True、Dynamic・既定の Button・ScheduledTask・FE の無いカーネルは False。
+
+### SourceVaultAtRestWithReadScope[expr, opts]
+expr を、読むときの解錠の「ひと区切り」として評価する。区切りの外で開いた読むときの解錠は中では使えず (必ず尋ね直す)、中で開いた解錠は出るときに閉じる。Method -> "Queued" の Button のように In の番号が進まない評価から、ひとまとまりの処理を走らせるときに使う (ClaudeEval が、承認された式を実行するとき)。範囲を狭めるだけで、尋ねられない評価を尋ねられるようにはしない。SourceVaultAtRestUnlock[] の解錠は中でもそのまま使える。
+→ `<|"Value" -> 値, "Unlocked" -> {組..} (中で所有者が解錠した組), "Declined" -> {組..} (取り消した、またはほどけなかった組)|>`
+Options: "Input" -> なし (文字列。問い合わせの窓に「評価中の入力」として出す呼び出し側の説明。240 字まで)
+
+## 段 1 の鍵の書き直しと破棄
 ### SourceVaultAtRestReencryptStore[opts]
 暗号化したファイルのうち今の版でないものを今の版で書き直す (鍵の交代の後)。v1 の古い版は鍵ストアの古い鍵で読め、v2 は公開鍵で書くので解錠は要らない。ただし古い版が v2 のファイルを書き直すには、事前に SourceVaultAtRestUnlock[] の解錠が要る (読むときの解錠は使えない。無ければ AtRestLocked)。本番は FE (Memory の鍵ストアか "AllowScript" -> True は可)。作業中は MAINTENANCE.json で他のカーネルの書き込みを止める。本番は今の版が Ready である必要がある。やり直せる。
 → `<|"Status" -> "DryRun" | "Done", "RunId", "Items", "Reencrypted", "CurrentVersions", "NeedsUnlock", "Totals", "ByGroupFromVersion", "Remaining", "Next"|>` | Failure
@@ -245,7 +270,7 @@ Options: "PL" -> Automatic (数値を渡すと分類表の PL との大きい方
 path (平文の名前) のデータを返す。`path <> ".sve"` があれば検証して復号する。無ければ平文を読む。
 - 検証に失敗したら Failure。
 - 平文と .sve の両方があり平文の方が新しければ SplitBrain の Failure。
-- v2 で解錠していなければ、FE の通常の評価ではその場で尋ねる。尋ねられない場合や断った場合は AtRestLocked / AtRestLeaseExpired / AtRestDeclined などの Failure。
+- v2 で解錠していなければ、FE の通常の評価ではその場で尋ねる。尋ねられない場合や断った場合は AtRestLocked / AtRestLeaseExpired / AtRestDeclined などの Failure (尋ねられずに断った分は RefusalMark で数える)。
 
 ### SourceVaultAtRestFileExistsQ[path] → True | False
 平文か .sve のどちらかがあれば True。
@@ -267,6 +292,22 @@ FileNames と同じだが、.sve を外した論理名で返す。平文と暗�
 
 ### SourceVaultAtRestSweepViewFiles[] → Association
 期限を過ぎた表示用の平文のファイルを消す。戻り値は `<|"Deleted", "Locked", "Remaining"|>`。
+
+## ファイルを持たない暗号文 (Inline の組)
+### SourceVaultAtRestEncodeBytes[bytes, group, logicalPath, opts]
+bytes を鍵の組 group の今の版で暗号化し、SVEF のバイト列を返す (ファイルは書かない)。group は表で "Inline" -> True の組 (nbcell・nbindex)。logicalPath は `"<group>/<名前>"` の形で、MAC で縛る (別の場所の暗号文と入れ替えられない)。段 1 の組は SVEF v2 のときだけ書く。書くのに使うのは公開鍵だけで、キーに触れない。返す前にその場で復号して一致を確かめる。準備ができていなければ Failure (呼び出し側は平文のまま置かない)。
+→ `<|"Status", "Bytes" (暗号文), "Digest", "KeyGroup", "KeyVersion", "KeyFingerprint", "Scheme", "Tier", "PlaintextLength"|>` | Failure
+Options: "PL" -> Automatic (1.0 とみなす), "PLProvenance" -> "Declared", "ClassId" -> "Inline", "MediaType" (見出しに入れる媒体名)
+
+### SourceVaultAtRestVerifyBytes[bytes, logicalPath] → Association | Failure
+EncodeBytes の暗号文の MAC と論理パスを確かめ、平文の見出し (鍵の組・版・方式・段・PL・分類・長さ・作った時刻) を返す。復号しないので解錠は要らない。
+
+### SourceVaultAtRestDecodeBytes[{bytes..}, {logicalPath..}, opts]
+EncodeBytes の暗号文をまとめて復号する。v2 は、SourceVaultAtRestUnlock[] の解錠があればそれを使い、無ければ確認の窓を 1 回出して、PIN + タッチ 1 回で、要る組の要る版だけをほどく。ほどいた組の秘密鍵はこの呼び出しの中だけで使い、メモリに残さない。尋ねるのは FE の通常の評価 (セルの評価、Method -> "Queued" の Button) だけで、Dynamic・既定の Button・タスクからは尋ねない。
+用途 person-lookup と person-lookup-roster は学生で引く入口のためのもの。窓を出すときだけ、名簿 roster・成績 grades の組も同じ窓に挙げて同じタッチでほどき、その 2 組の鍵だけを読むときの問い合わせと同じ期間 (この評価の中・使わない 60 秒・最長 10 分) 持つ (索引の組 nbindex の鍵は捨てる)。2 時間の解錠やこの評価の読むときの解錠に入っている組、この評価で取り消した組は挙げない。
+→ `<|"Status", "Results" (ByteArray か Failure の一覧), "Decoded", "Failed", "Method", "KeyName", "Reasons", "AlsoOpened" (ついでに開いた組の一覧。ふつうは {})|>`
+Options: "Purpose" (nbcell-read | nbcell-edit | nbindex-search | nbindex-merge | person-lookup | person-lookup-roster), "Description" (窓に添える呼び出し側の説明), "AskAgain" -> False (True なら、同じ評価の中で取消した後でも尋ね直す。所有者の操作 1 回ごとに呼ぶところで使う)
+SourceVaultAtRestDecodeBytes[bytes, logicalPath, opts] は 1 件を復号する (戻り値の形は同じ)。
 
 ## 移行・点検
 ### SourceVaultMigrateToEncrypted[opts]
@@ -339,10 +380,11 @@ Options: "Force" -> False
 - 書き手: `If[SourceVaultAtRestShouldEncryptQ[path, cls], SourceVaultAtRestWriteBytes[path, bytes, cls], <平文で書く>]`
 - 読み手: `SourceVaultAtRestReadBytes[path]`。Failure を握りつぶさない。
 - まとまって段 1 を読む作業は、先に `SourceVaultAtRestUnlock[]` で解錠し、終わったら `SourceVaultAtRestLock[]`。
+- 尋ねられない評価 (タスクなど) で読む処理は、前後で `SourceVaultAtRestRefusalMark[]` / `SourceVaultAtRestRefusalsSince[m]` を呼び、断られた読み出しを「データが無い」と取り違えない。
 - 一覧: `SourceVaultAtRestFileNames`。存在確認: `SourceVaultAtRestFileExistsQ`。削除: `SourceVaultAtRestDeleteFile`。
 
 新しい機や鍵ストアの喪失の後: 台帳を D: のバックアップか他の機から戻し、`SourceVaultRecoverKeys[]` で紙から鍵を戻す。v2 の組の MAC 鍵は `SourceVaultAtRestUnlock[]` でも取り込める。
 
 確かさ (Assurance): v1 の段 1 の鍵は SystemCredential にあり、同じ Windows 利用者のプロセス (service・MCP のカーネル・エージェントのシェルを含む) が復号できる。防げるのは Dropbox 社・同期先の機・写し (バックアップや版の履歴を除く) からの読み取りまで。v2 に移すと読むのに所有者の鍵 (か紙) が要る。ただし退役した v1 の鍵が鍵ストアに残る間は、その版の暗号文 (書き直す前のもの・写し・版の履歴) は同じ利用者のプロセスが復号できる。
 
-関連パッケージ: NBAccess (https://github.com/transreal/NBAccess)、NBAccess_crypto (https://github.com/transreal/NBAccess_crypto)、SourceVault_crypto (https://github.com/transreal/SourceVault_crypto)、SourceVault_core (https://github.com/transreal/SourceVault_core)、SourceVault_ownerkey (https://github.com/transreal/SourceVault_ownerkey)、SourceVault_privacy (https://github.com/transreal/SourceVault_privacy)。
+関連パッケージ: NBAccess (https://github.com/transreal/NBAccess)、NBAccess_crypto (https://github.com/transreal/NBAccess_crypto)、SourceVault_crypto (https://github.com/transreal/SourceVault_crypto)、SourceVault_core (https://github.com/transreal/SourceVault_core)、SourceVault_ownerkey (https://github.com/transreal/SourceVault_ownerkey)、SourceVault_privacy (https://github.com/transreal/SourceVault_privacy)、SourceVault_nbenc (https://github.com/transreal/SourceVault_nbenc)、SourceVault_nbindex (https://github.com/transreal/SourceVault_nbindex)。

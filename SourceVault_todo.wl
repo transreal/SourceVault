@@ -603,6 +603,9 @@ iSVTDNotePlaintext[file_String] :=
     If[StringQ[t] && StringTrim[t] =!= "", Return[t]];
     nb = Quiet@Check[Get[file], $Failed];
     If[Head[nb] =!= Notebook, Return[""]];
+    (* 2026-12-06: leave out the TaggingRules (an encrypted cell keeps its ciphertext
+       there, document 16), so only what the cells show is matched *)
+    nb = DeleteCases[nb, (Rule | RuleDelayed)[TaggingRules, _], Infinity];
     StringRiffle[Cases[nb, s_String :> s, {0, Infinity}], " "]];
 
 iSVTDNotesEnsure[] :=
@@ -1444,12 +1447,85 @@ iSVTDWrapUntrusted[text_String] :=
       <|"Preamble" -> "", "Text" -> text, "Quarantined" -> False|>],
     <|"Preamble" -> "", "Text" -> text, "Quarantined" -> False|>];
 
+(* Notebook context for the todo summary (2026-12-06, document 16, Inc7: one line
+   for an encrypted cell).
+   The former version took Import[path, "Plaintext"] of the whole notebook, so every
+   cell went into the prompt whatever its privacy level (also to the cloud model for
+   rows below 0.5), and an encrypted cell (a placeholder) came out as its lock display.
+   Now the notebook is read as an expression without a front end
+   (NBAccess`NBFileLoadSlim) and cell by cell:
+     - a placeholder (encrypted or pending) gives NBAccess's one line of schema; its
+       privacy level is the schema level (NBAccess`$NBEncryptedCellSchemaPrivacyLevel,
+       0.3 by default). Its display boxes and ciphertext never become text;
+     - any other cell is used only if its privacy level is at most maxCellPL. The level
+       is the larger of NBAccess`NBCellExprPrivacyLevel (confidential -> 1.0,
+       dependent -> 0.75) and a numeric "privacyLevel" mark.
+   maxCellPL: 1.0 when the prompt goes to the local private model, 0.49 otherwise (the
+   caller decides; the two-argument form is the strict 0.49). Without NBAccess the
+   context is empty (fail-closed). *)
+iSVTDHeadName[x_] := With[{h = Head[x]}, If[Head[h] === Symbol, SymbolName[h], ""]];
+iSVTDAssoc[x_Association] := x;
+iSVTDAssoc[x : {(_Rule | _RuleDelayed) ...}] := Association[x];
+iSVTDAssoc[_] := <||>;
+iSVTDFlattenCells[cells_List] := Flatten[iSVTDFlattenCellRec /@ cells];
+iSVTDFlattenCells[_] := {};
+iSVTDFlattenCellRec[c_] :=
+  If[iSVTDHeadName[c] =!= "Cell" || Length[c] === 0, {},
+    With[{a = First[c]},
+      If[iSVTDHeadName[a] === "CellGroupData" && Length[a] >= 1 && ListQ[First[a]],
+        Flatten[iSVTDFlattenCellRec /@ First[a]], {c}]]];
+iSVTDClaudeTags[c_] :=
+  Module[{tr = Cases[List @@ c,
+      (Rule | RuleDelayed)[s_Symbol /; SymbolName[s] === "TaggingRules", v_] :> v, {1}, 1]},
+    If[tr === {}, <||>, iSVTDAssoc[Lookup[iSVTDAssoc[First[tr]], "claudecode", <||>]]]];
+iSVTDCellPL[c_] :=
+  Module[{base = Quiet@Check[NBAccess`NBCellExprPrivacyLevel[c], 1.0], n},
+    If[! NumericQ[base], base = 1.0];
+    n = Lookup[iSVTDClaudeTags[c], "privacyLevel", None];
+    If[NumericQ[n], Max[N[base], N[n]], N[base]]];
+(* text of an ordinary cell: a plain string as it is, otherwise the strings in the
+   boxes; encoded data (very long tokens, stripped graphics) is left out *)
+iSVTDCellText[c_] :=
+  Module[{content},
+    If[Length[c] === 0, Return[""]];
+    content = First[c];
+    If[StringQ[content], Return[content]];
+    StringRiffle[Cases[content,
+      s_String /; 0 < StringLength[s] <= 2000 && ! StringStartsQ[s, "<<SVAsset:"],
+      {0, Infinity}], " "]];
+iSVTDEncLineCellQ[c_] :=
+  TrueQ[Quiet@Check[NBAccess`NBCellExprEncryptedQ[c], False]] ||
+  TrueQ[Quiet@Check[NBAccess`NBCellExprPendingQ[c], False]];
+
 iSVTDNotebookContext[rec_Association, maxChars_Integer] :=
-  Module[{p = Lookup[rec, "NotebookPath", Missing[]], t},
-    If[! StringQ[p] || ! FileExistsQ[p], Return[""]];
-    t = Quiet@Check[Import[p, "Plaintext"], $Failed];
-    If[! StringQ[t], Return[""]];
-    StringTake[t, UpTo[maxChars]]];
+  iSVTDNotebookContext[rec, maxChars, 0.49];
+iSVTDNotebookContext[rec_Association, maxChars_Integer, maxCellPL_?NumericQ] :=
+  Module[{p = Lookup[rec, "NotebookPath", Missing[]], loaded, nbx, cells,
+      schemaPL, out = {}, total = 0},
+    If[! StringQ[p] || ! FileExistsQ[p] || maxChars <= 0, Return[""]];
+    If[Length[DownValues[NBAccess`NBFileLoadSlim]] === 0 ||
+        Length[DownValues[NBAccess`NBEncryptedCellLine]] === 0, Return[""]];
+    loaded = Quiet@Check[NBAccess`NBFileLoadSlim[p], $Failed];
+    If[! AssociationQ[loaded] || Lookup[loaded, "Status", ""] =!= "OK", Return[""]];
+    nbx = Lookup[loaded, "NotebookExpr", None];
+    If[iSVTDHeadName[nbx] =!= "Notebook" || Length[nbx] === 0, Return[""]];
+    cells = iSVTDFlattenCells[First[nbx]];
+    schemaPL = With[{v = Quiet@Check[NBAccess`$NBEncryptedCellSchemaPrivacyLevel, 1.0]},
+      If[NumericQ[v], N[v], 1.0]];
+    Scan[
+      Function[c,
+        If[total < maxChars,
+          Module[{t = None},
+            If[iSVTDEncLineCellQ[c],
+              If[schemaPL <= maxCellPL,
+                t = Quiet@Check[NBAccess`NBEncryptedCellLine[c], None]],
+              If[iSVTDCellPL[c] <= N[maxCellPL], t = iSVTDCellText[c]]];
+            If[StringQ[t] && StringTrim[t] =!= "",
+              AppendTo[out, StringTrim[t]];
+              total += StringLength[t] + 1]]]],
+      cells];
+    StringTake[StringRiffle[out, "\n"], UpTo[maxChars]]];
+iSVTDNotebookContext[___] := "";
 
 iSVTDBuildSummaryPrompt[rec_Association, wrap_Association, ctx_String] :=
   Module[{lang = If[$Language === "Japanese", "Japanese", "English"]},
@@ -1529,9 +1605,14 @@ SourceVaultTodoBackfillSummaries[query_String, OptionsPattern[]] :=
                  If[StringTrim[d] =!= "", "\n" <> d, ""]]];
              If[TrueQ[Lookup[wrap, "Quarantined", False]],
                AppendTo[out, <|"TodoId" -> id, "Status" -> "Quarantined"|>],
+               (* 2026-12-06: only cells the destination may see. A confidential
+                  row without an explicit model goes to the local private model
+                  (1.0); anything else (a row below 0.5, or an explicit model,
+                  which may be a cloud model) gets cells up to 0.49 *)
                ctx = If[Lookup[rec, "Origin", ""] === "notebook" &&
                    IntegerQ[maxChars] && maxChars > 0,
-                 iSVTDNotebookContext[rec, maxChars], ""];
+                 iSVTDNotebookContext[rec, maxChars,
+                   If[pl >= 0.5 && ! explicitModel, 1.0, 0.49]], ""];
                prompt = iSVTDBuildSummaryPrompt[rec, wrap, ctx];
                res = TimeConstrained[
                  Quiet@Check[

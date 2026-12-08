@@ -300,7 +300,7 @@ SourceVaultCourseStudent::usage =
 
 (* ---- 成績簿 (assessment / gradebook) ---- *)
 SourceVaultCourseAssessmentRegister::usage =
-  "SourceVaultCourseAssessmentRegister[lecture, itemId, spec] は採点項目 (定期試験・レポート・小テスト等) を登録する。spec keys: \"Title\", \"Kind\" (\"Exam\"|\"Report\"|\"Quiz\"|\"Other\"), \"MaxScore\", \"Weight\", \"Source\", \"Note\"。既存項目はスコアを保ったまま更新される。";
+  "SourceVaultCourseAssessmentRegister[lecture, itemId, spec] は採点項目 (定期試験・レポート・小テスト等) を登録する。spec keys: \"Title\", \"Kind\" (\"Exam\"|\"Report\"|\"Quiz\"|\"Other\"), \"MaxScore\", \"Weight\", \"Source\", \"Note\", \"Scope\" (\"Individual\" (既定) | \"Team\" = 班の課題。班ごとの点を班の全員に付ける), \"Collections\" (<|グループ -> Cerezo の collectiontop URL|>。同じ課題をグループごとに別の提出先で集めるとき。既存の連想に足される。値 None でそのグループを外す)。既存項目はスコアを保ったまま更新される (点が入った後の Scope の変更は断る)。";
 SourceVaultCourseAssessments::usage =
   "SourceVaultCourseAssessments[lecture] は登録済み採点項目 (配点・重み・入力済み件数) を返す。";
 SourceVaultCourseAssessmentsView::usage =
@@ -330,6 +330,36 @@ SourceVaultCourseGradebookExport::usage =
   "SourceVaultCourseGradebookExport[lecture, path.xlsx, opts] は SourceVaultCourseGradebookView と同じ opts・同じ列・同じ丸めの表を Excel (拡張子で形式判定) に書き出す。1 行目が列名。セルの背景色は書き出されない。戻り値 <|Status, Exported, Rows, Columns, FailRows|>。PL 1.0。";
 SourceVaultCourseGradeReport::usage =
   "SourceVaultCourseGradeReport[lecture, opts] は成績報告 (日本語見出しの Dataset。各項目の素点 + test/summary/quiz の加点後寄与点 + 未入力 + 総合点)。opts: \"Export\"->path.xlsx でローカル書出し。opts は SourceVaultCourseGradebook と共通。";
+
+(* ---- グループ (クラス分け) と班 (2026-11-30) ----
+   科目の学生を「グループ」(manaba のクラス分け。例 A / B) と「班」(グループの中の作業班。例 B4) に分け、
+   採点項目ごとに個人の課題 ("Scope" -> "Individual") か班の課題 ("Scope" -> "Team") かを持つ。
+   班の課題は班ごとに 1 つの点を持ち、成績簿の計算時に班の全員へ同じ点を展開する (メンバーごとの配分はしない)。
+   レコードは <store>/groups/<科目>.wxf (PL 1.0、名簿と同じ段 1 の組で暗号化)。 *)
+SourceVaultCourseSectionsRegister::usage =
+  "SourceVaultCourseSectionsRegister[lecture, <|\"A\" -> ids, \"B\" -> ids, ..|>, opts] は科目のグループ (クラス分け) を登録し直す (既存のグループは置き換え)。ids: {学籍番号..} / {{学籍番号,氏名}..} / <|学籍番号->氏名|>。2 つのグループに入る学生がいれば登録しない (StudentInSeveralSections)。opts: \"Source\"->Automatic (グループ名 -> 出どころの連想も可), \"DryRun\"->False。PL 1.0。";
+SourceVaultCourseImportCerezoGroups::usage =
+  "SourceVaultCourseImportCerezoGroups[lecture, courseURL, opts] は Cerezo (manaba) のグループ管理から各グループの名簿を読み (Cerezo`CerezoCourseGroups)、学生 (学籍番号が番号の形・役割が教員/TA でない) を科目のグループとして登録する。opts: \"Groups\"->All|{\"A\",\"B\"..} (取り込むグループ名), \"RegisterEnrollment\"->Automatic (履修者が未登録の科目なら、グループの学生を履修者として追加登録する。True = 常に追加 (\"Mode\"->\"Add\")、False = しない), \"DryRun\"->False。Cerezo.wl 必須 (弱結合)。PL 1.0。";
+SourceVaultCourseTeamsRegister::usage =
+  "SourceVaultCourseTeamsRegister[lecture, source, opts] は班の定義を登録する。source: 所有者が与える PL 1.0 の表 (csv/tsv/xls(x) のパス、sv://object/eagle-<id>)、{{学籍番号, 班}..} / {{学籍番号, 班, グループ}..}、<|班 -> {学籍番号..}|>。表の列は見出し語で引く (学籍番号/学生番号、班/チーム/Team、グループ/クラス/Section、代表/リーダー)。見出しが無い表は 1 列目 = 学籍番号・2 列目 = 班。班の名前は「グループ + 番号」に揃える (\"4\" や \"4班\" はその学生のグループ B なら \"B4\"、\"B-4\"/\"グループB4\" も \"B4\")。2 つの班に入る学生がいれば登録しない (StudentInSeveralTeams)。ファイルそのものは保管せず、解釈した班とファイルの SHA-256 だけを残す。opts: \"IDColumn\"/\"TeamColumn\"/\"SectionColumn\"/\"RepresentativeColumn\"->Automatic|列番号, \"HeaderRows\"->Automatic, \"Encoding\"->Automatic, \"Mode\"->\"Replace\"|\"Merge\" (Merge は与えた班だけ置き換え), \"DryRun\"->False。戻り値は件数と点検 (NotEnrolled / Unassigned / MixedSectionTeams / NoTeamLabel)。PL 1.0。";
+SourceVaultCourseGroups::usage =
+  "SourceVaultCourseGroups[lecture] は科目のグループと班のレコード (Sections / Teams / TeamsSource / History) を返す。未登録なら Missing[\"NotRegistered\"]。PL 1.0。";
+SourceVaultCourseGroupsView::usage =
+  "SourceVaultCourseGroupsView[lecture] は履修者ごとのグループ・班・代表の Dataset 表示 (グループや班にいるが履修者でない学生は「名簿外」の行)。PL 1.0。";
+SourceVaultCourseTeams::usage =
+  "SourceVaultCourseTeams[lecture] は班の一覧 <|班 -> <|Section, Members -> {<|StudentID, StudentName|>..}, Representatives|>|> を返す。PL 1.0。";
+SourceVaultCourseTeamOf::usage =
+  "SourceVaultCourseTeamOf[lecture, 学籍番号] はその学生の <|StudentID, Section, Team, Representative|> を返す。どちらにも居なければ Missing。PL 1.0。";
+SourceVaultCourseSetTeamScores::usage =
+  "SourceVaultCourseSetTeamScores[lecture, itemId, scores, opts] は班の課題 (\"Scope\" -> \"Team\" の採点項目) に班ごとの素点を入れる。scores: <|班 -> 点|> または {{班, 点}..} (班の名前は \"B4\"・\"b-4\" 等を揃えて照合)。成績簿の計算時に班の全員が同じ点になる。opts: \"Mode\"->\"Merge\"|\"Replace\", \"Counts\"->Automatic (点の入った班は提出 1 件) | <|班 -> 件数|>。PL 1.0。";
+SourceVaultCourseAssignmentStatus::usage =
+  "SourceVaultCourseAssignmentStatus[lecture, opts] は採点項目に登録した Cerezo のレポート (\"Collections\" -> <|グループ -> collectiontop URL|>) の最新の取込 run から、履修者ごとの提出状況を返す。個人の課題: 提出 / 提出(遅) / 未提出 / 未配当 (その学生のグループにはまだ配当していない)。班の課題: 班提出 / 班提出(代表) / 班未提出 / 班なし、同じ班で 2 人以上が提出していれば「重複」。戻り値 <|Rows, Items -> 項目ごとの集計 (班の未提出・重複の一覧を含む)|>。opts: \"Items\"->All|{itemId..}。Cerezo.wl 必須 (弱結合)。run は段 1 で暗号化されているので、FE で評価すると読む前にキーの確認が出る。PL 1.0。";
+SourceVaultCourseAssignmentStatusView::usage =
+  "SourceVaultCourseAssignmentStatusView[lecture, opts] は SourceVaultCourseAssignmentStatus の Dataset 表示 (学籍番号・氏名・グループ・班・項目ごとの提出状況)。PL 1.0。";
+SourceVaultCourseTeamSubmissions::usage =
+  "SourceVaultCourseTeamSubmissions[lecture, itemId] は班の課題の提出を班ごとにまとめる: <|班 -> <|Section, Members (人数), Submitters -> {<|StudentID, SubmissionKey, SubmittedAt, DetailRef|>..}, Status -> \"Submitted\"|\"Missing\"|\"Multiple\"|>|>。採点の対象を班ごとに 1 件にするときに使う。PL 1.0。";
+SourceVaultCourseImportCerezoGrades::usage =
+  "SourceVaultCourseImportCerezoGrades[lecture, itemId, grades, opts] は採点結果を成績簿の項目へ入れる。grades: CerezoGradeSubmissions の結果 / GradeAnnotationRef (Cerezo`CerezoGradeData で読む) / {<|StudentID, Score|>..} / <|学籍番号 -> 点|>。個人の課題は学生ごと、班の課題は提出者の班へ (班の全員が同じ点)。同じ班に違う点が 2 つ以上あれば \"TeamConflict\"->\"Fail\" (既定: その班は入れずに報告) | \"Max\" | \"Mean\"。opts: \"Mode\"->\"Merge\" (グループ A・B を別々に採点して順に入れられる) | \"Replace\"。PL 1.0。";
 
 (* ---- Web サマリー課題の匿名化 vision 採点 ----
    取込済み Web レポート run (Cerezo 同一形式) を、
@@ -424,7 +454,22 @@ iEXARClass[path_String] := If[iEXARAvailable[],
 iEXARNeedQ[path_String] := FileExistsQ[path <> ".sve"] ||
   With[{c = iEXARClass[path]}, StringQ[c] && TrueQ[Quiet @ SourceVault`SourceVaultAtRestShouldEncryptQ[path, c]]];
 
+(* 2026-11-30: 読めなかった (鍵を開けられない・壊れている) 既存の記録を、空から作り直して上書きしない。
+   読み込み (iEXReadWXF) が失敗した論理パスをこのカーネルの中で覚え、同じパスへの書き込みを断る。
+   読めたら忘れる。鍵を開けない裏のカーネル (wolframscript・service・tick) で成績簿などを
+   2 回目に書くと 1 回目の内容が消える事故 (vrm-2026 で起きた) を防ぐ *)
+If[!AssociationQ[$iEXUnreadablePaths], $iEXUnreadablePaths = <||>];
+iEXNoteUnreadable[path_String, m_] := ($iEXUnreadablePaths[iEXPathKey[path]] = m; m);
+iEXNoteReadable[path_String] := KeyDropFrom[$iEXUnreadablePaths, iEXPathKey[path]];
+iEXPathKey[path_String] := ToLowerCase[StringReplace[path, "/" -> "\\"]];
+iEXWriteRefusedQ[path_String] := KeyExistsQ[$iEXUnreadablePaths, iEXPathKey[path]] &&
+  (FileExistsQ[path <> ".sve"] || FileExistsQ[path]);
+
 iEXWriteWXF[path_String, expr_] := Module[{st, cls, w},
+  If[iEXWriteRefusedQ[path],
+    $iEXLastWriteRefusal = <|"Path" -> path, "Reason" -> "ExistingUnreadable",
+      "Read" -> $iEXUnreadablePaths[iEXPathKey[path]]|>;
+    Return[$Failed]];
   If[iEXARNeedQ[path],
     cls = iEXARClass[path];
     If[! StringQ[cls], Return[$Failed]];
@@ -436,7 +481,12 @@ iEXWriteWXF[path_String, expr_] := Module[{st, cls, w},
   WithCleanup[BinaryWrite[st, BinarySerialize[expr, PerformanceGoal -> "Size"]], Close[st]];
   path];
 
-iEXReadWXF[path_String] := Module[{st, bytes},
+iEXReadWXF[path_String] := Module[{r = iEXReadWXF0[path]},
+  Which[
+    MatchQ[r, Missing["Unreadable" | "Corrupt" | "Empty", ___]], iEXNoteUnreadable[path, r],
+    True, iEXNoteReadable[path]; r]];
+
+iEXReadWXF0[path_String] := Module[{st, bytes},
   If[FileExistsQ[path <> ".sve"],
     bytes = If[iEXARAvailable[], SourceVault`SourceVaultAtRestReadBytes[path], $Failed];
     If[! ByteArrayQ[bytes], Return[Missing["Unreadable", path]]];
@@ -480,7 +530,9 @@ iEXFail[reason_String, extra___Rule] := Failure["ExerciseStore", <|"MessageTempl
    privacy 層が無い環境 (部分ロード・headless テスト) では値をそのまま返す。 *)
 $iEXPrivacyLevel = 1.0;   (* 答案・履修者・成績はすべて PL 1.0 *)
 
-iEXPrivateResult[expr_, pl_ : Automatic] := Module[
+(* 2026-11-30: 失敗の規則 (下) は定義順では一般の規則に負けていた (WL が両者の特殊さを比べられない)。
+   順序に頼らず、一般の規則は Failure 以外だけに当てる *)
+iEXPrivateResult[expr_, pl_ : Automatic] /; !FailureQ[expr] := Module[
   {r = expr, lv = If[NumericQ[pl], N[pl], $iEXPrivacyLevel]},
   Which[
     Length[DownValues[SourceVault`SourceVaultPrivateResult]] > 0,
@@ -489,7 +541,7 @@ iEXPrivateResult[expr_, pl_ : Automatic] := Module[
       Quiet @ Check[SourceVault`SourceVaultNotePrivacy[lv], Null]; r,
     True, r]];
 
-iEXPrivateView[expr_, pl_ : Automatic] := Module[
+iEXPrivateView[expr_, pl_ : Automatic] /; !FailureQ[expr] := Module[
   {r = expr, lv = If[NumericQ[pl], N[pl], $iEXPrivacyLevel]},
   Which[
     Length[DownValues[SourceVault`SourceVaultPrivateView]] > 0,
@@ -6603,7 +6655,11 @@ SourceVaultCourseEnrollmentRegister[lecture_String, sources_, OptionsPattern[]] 
 
 SourceVaultCourseEnrollmentRecord[lecture_String] := With[{p = iCWREnrollmentPath[lecture]},
   If[!StringQ[p], Missing["RootUnresolved"],
-    Replace[iEXReadWXF[p], Except[_Association] -> Missing["NotRegistered", lecture]]]];
+    Replace[iEXReadWXF[p], {
+      Missing["NotFound", ___] :> Missing["NotRegistered", lecture],
+      (* 2026-11-30: 読めないのを「未登録」と言わない (登録し直しで上書きしない。書き込みは iEXWriteWXF が断る) *)
+      m_Missing :> Missing["Unreadable", lecture],
+      Except[_Association] -> Missing["NotRegistered", lecture]}]]];
 
 Options[SourceVaultCourseEnrollment] = {"Status" -> "Enrolled"};
 SourceVaultCourseEnrollment[lecture_String, OptionsPattern[]] := Module[
@@ -6701,13 +6757,18 @@ iCWREnrollmentPairs[lecture_String] := Module[{r = iCWREnrollmentRoster[lecture]
 iCWRGradebookPath[lecture_String] := With[{r = iCWRStoreRoot[]},
   If[StringQ[r], FileNameJoin[{r, "gradebook", lecture <> ".wxf"}], $Failed]];
 
+(* 2026-11-30: 「無い」ときだけ空の成績簿。読めない (段 1 の鍵を開けられない等) ときは失敗を返す
+   (空から作り直して書くと既存の項目と点が消える) *)
 iCWRGradebook[lecture_String] := Module[{p = iCWRGradebookPath[lecture], rec},
   If[!StringQ[p], Return[$Failed]];
   rec = iEXReadWXF[p];
-  If[!AssociationQ[rec],
-    <|"Kind" -> "CourseGradebook", "Lecture" -> lecture, "PrivacyLevel" -> 1.0,
-      "Items" -> <||>, "Updated" -> iEXNowIso[]|>,
-    rec]];
+  Which[
+    AssociationQ[rec], rec,
+    MatchQ[rec, Missing["NotFound", ___]],
+      <|"Kind" -> "CourseGradebook", "Lecture" -> lecture, "PrivacyLevel" -> 1.0,
+        "Items" -> <||>, "Updated" -> iEXNowIso[]|>,
+    True, iEXFail["GradebookUnreadable", "Lecture" -> lecture, "Detail" -> rec,
+      "Hint" -> "成績簿 (段 1 で暗号化) を読めません。FE で評価すると鍵の確認が出ます。読めないまま書くと既存の項目が消えるので書きません。"]]];
 
 iCWRSaveGradebook[lecture_String, gb_Association] := Module[{p = iCWRGradebookPath[lecture]},
   If[!StringQ[p], Return[$Failed]];
@@ -6716,8 +6777,8 @@ iCWRSaveGradebook[lecture_String, gb_Association] := Module[{p = iCWRGradebookPa
 $iCWRItemKinds = {"Exam", "Report", "Quiz", "Other"};
 
 SourceVaultCourseAssessmentRegister[lecture_String, itemId_String, spec_Association : <||>] := Module[
-  {gb = iCWRGradebook[lecture], items, old, kind, maxScore, weight, item},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+  {gb = iCWRGradebook[lecture], items, old, kind, maxScore, weight, item, scope, colls},
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   If[StringTrim[itemId] === "", Return[iEXFail["BadItemId"]]];
   items = Lookup[gb, "Items", <||>];
   old = Lookup[items, itemId, <||>];
@@ -6729,6 +6790,21 @@ SourceVaultCourseAssessmentRegister[lecture_String, itemId_String, spec_Associat
   If[!NumericQ[maxScore] || maxScore <= 0,
     Return[iEXFail["BadMaxScore", "MaxScore" -> maxScore]]];
   If[!NumericQ[weight] || weight < 0, Return[iEXFail["BadWeight", "Weight" -> weight]]];
+  (* 2026-11-30: 個人の課題 / 班の課題。点が入った後に切り替えると、入っている点の意味
+     (学籍番号ごと / 班ごと) が変わるので断る *)
+  scope = ToString[Lookup[spec, "Scope", Lookup[old, "Scope", "Individual"]]];
+  If[!MemberQ[{"Individual", "Team"}, scope],
+    Return[iEXFail["BadScope", "Scope" -> scope, "Allowed" -> {"Individual", "Team"}]]];
+  If[scope =!= Lookup[old, "Scope", "Individual"] &&
+      (Length[Lookup[old, "Scores", <||>]] > 0 || Length[Lookup[old, "TeamScores", <||>]] > 0),
+    Return[iEXFail["ScopeChangeWithScores", "ItemId" -> itemId, "From" -> Lookup[old, "Scope", "Individual"],
+      "To" -> scope, "Hint" -> "点が入っている項目の Scope は変えられません。別の項目として登録してください。"]]];
+  colls = Lookup[old, "Collections", <||>];
+  If[KeyExistsQ[spec, "Collections"],
+    If[!AssociationQ[spec["Collections"]] ||
+        !AllTrue[Values[spec["Collections"]], StringQ[#] || # === None &],
+      Return[iEXFail["BadCollections", "Hint" -> "<|グループ -> collectiontop URL (または sv:// run URI)|> の形で与えてください。"]]];
+    colls = DeleteCases[Join[colls, KeyMap[iCWRSectionName, spec["Collections"]]], None]];
   item = <|"ItemId" -> itemId,
     "Title" -> ToString[Lookup[spec, "Title", Lookup[old, "Title", itemId]]],
     "Kind" -> kind, "MaxScore" -> maxScore, "Weight" -> weight,
@@ -6737,19 +6813,28 @@ SourceVaultCourseAssessmentRegister[lecture_String, itemId_String, spec_Associat
     "Scores" -> Lookup[old, "Scores", <||>],
     "Counts" -> Lookup[old, "Counts", <||>],
     "Created" -> Lookup[old, "Created", iEXNowIso[]], "Updated" -> iEXNowIso[]|>;
+  (* 既定値のときはキーを足さない (既存の科目の成績簿レコードの形を変えない) *)
+  If[scope === "Team",
+    item = Join[item, <|"Scope" -> "Team", "TeamScores" -> Lookup[old, "TeamScores", <||>],
+      "TeamCounts" -> Lookup[old, "TeamCounts", <||>]|>]];
+  If[Length[colls] > 0, item["Collections"] = colls];
   items[itemId] = item;
   If[iCWRSaveGradebook[lecture, Join[gb, <|"Items" -> items|>]] === $Failed,
     Return[iEXFail["GradebookWriteFailed"]]];
   <|"Status" -> "OK", "Lecture" -> lecture, "ItemId" -> itemId, "Kind" -> kind,
-    "MaxScore" -> maxScore, "Weight" -> weight,
-    "Scored" -> Length[item["Scores"]], "Existed" -> AssociationQ[old] && old =!= <||>|>];
+    "MaxScore" -> maxScore, "Weight" -> weight, "Scope" -> scope,
+    "Collections" -> Length[colls],
+    "Scored" -> If[scope === "Team", Length[item["TeamScores"]], Length[item["Scores"]]],
+    "Existed" -> AssociationQ[old] && old =!= <||>|>];
 
 SourceVaultCourseAssessments[lecture_String] := Module[{gb = iCWRGradebook[lecture], items},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   items = Lookup[gb, "Items", <||>];
   Map[Function[it, <|"ItemId" -> it["ItemId"], "Title" -> it["Title"], "Kind" -> it["Kind"],
     "MaxScore" -> it["MaxScore"], "Weight" -> it["Weight"],
-    "Scored" -> Length[Lookup[it, "Scores", <||>]],
+    "Scope" -> Lookup[it, "Scope", "Individual"],
+    "Scored" -> If[iCWRTeamItemQ[it], Length[Lookup[it, "TeamScores", <||>]], Length[Lookup[it, "Scores", <||>]]],
+    "Collections" -> Lookup[it, "Collections", <||>],
     "Source" -> Lookup[it, "Source", Missing["Manual"]],
     "Updated" -> Lookup[it, "Updated", ""]|>], Values[items]]];
 
@@ -6757,11 +6842,14 @@ SourceVaultCourseAssessmentsView[lecture_String] := Module[
   {rows = SourceVaultCourseAssessments[lecture]},
   If[!ListQ[rows], Return[rows]];
   Dataset[Map[<|"項目" -> #["ItemId"], "名称" -> #["Title"], "種別" -> #["Kind"],
-    "満点" -> #["MaxScore"], "重み" -> #["Weight"], "入力済" -> #["Scored"]|> &, rows]]];
+    "単位" -> If[#["Scope"] === "Team", "班", "個人"],
+    "満点" -> #["MaxScore"], "重み" -> #["Weight"],
+    "入力済" -> If[#["Scope"] === "Team", ToString[#["Scored"]] <> " 班", #["Scored"]],
+    "提出先" -> If[Length[#["Collections"]] > 0, StringRiffle[Keys[#["Collections"]], ","], "-"]|> &, rows]]];
 
 SourceVaultCourseAssessmentRemove[lecture_String, itemId_String] := Module[
   {gb = iCWRGradebook[lecture], items},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   items = Lookup[gb, "Items", <||>];
   If[!KeyExistsQ[items, itemId], Return[iEXFail["ItemNotFound", "ItemId" -> itemId]]];
   items = KeyDrop[items, itemId];
@@ -6791,7 +6879,7 @@ Options[SourceVaultCourseSetScores] = {"Mode" -> "Merge", "AllowUnknown" -> Fals
 SourceVaultCourseSetScores[lecture_String, itemId_String, scores_, OptionsPattern[]] := Module[
   {gb = iCWRGradebook[lecture], items, item, pairs, roster, cur, unknown = {}, bad = {}, mode,
    cpairs, curCounts},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   mode = ToString[OptionValue["Mode"]];
   If[!MemberQ[{"Merge", "Replace"}, mode], Return[iEXFail["BadMode", "Mode" -> mode]]];
   items = Lookup[gb, "Items", <||>];
@@ -6799,6 +6887,9 @@ SourceVaultCourseSetScores[lecture_String, itemId_String, scores_, OptionsPatter
     Return[iEXFail["ItemNotFound", "ItemId" -> itemId,
       "Hint" -> "SourceVaultCourseAssessmentRegister[lecture, itemId, spec] で先に項目を登録してください。"]]];
   item = items[itemId];
+  If[iCWRTeamItemQ[item],
+    Return[iEXFail["TeamScopedItem", "ItemId" -> itemId,
+      "Hint" -> "班の課題です。SourceVaultCourseSetTeamScores[lecture, itemId, <|班 -> 点|>] で班ごとに入れてください。"]]];
   pairs = iCWRScorePairs[scores];
   If[!ListQ[pairs], Return[iEXFail["BadScores"]]];
   cpairs = If[OptionValue["Counts"] === None, None, iCWRScorePairs[OptionValue["Counts"]]];
@@ -6866,13 +6957,585 @@ SourceVaultCourseImportExamScores[lecture_String, examId_String, OptionsPattern[
     "Unassigned" -> unassigned, "Unknown" -> Lookup[set, "Unknown", {}],
     "Unresolved" -> Total[Map[Lookup[#, "Unresolved", 0] &, rows]]|>];
 
+(* ============================================================
+   グループ (クラス分け) と班 (2026-11-30)
+   ・グループ = manaba のクラス分け (例 A / B)。SourceVaultCourseImportCerezoGroups で
+     groupadm の名簿から登録する。班 = グループの中の作業班 (例 B4)。所有者が与える
+     PL 1.0 のファイルから SourceVaultCourseTeamsRegister で登録する (ファイル自体は
+     保管せず、解釈した班とファイルの SHA-256 だけを残す)。
+   ・レコード <store>/groups/<科目>.wxf (分類 CourseGroups = 名簿と同じ roster の組、段 1)。
+     分類表を持たない古い atrest がロードされている環境では書かない (平文で書かない)。
+     読めない (暗号文を開けない) レコードを空から作り直さない (上書き事故の防止)。
+   ・採点項目の "Scope" -> "Team" は班ごとの点 (TeamScores) を持ち、成績簿の計算時に
+     班の全員へ同じ点を展開する。メンバーごとの配分はしない。班の名簿を直せば、点を
+     入れ直さなくても次の計算から反映される。
+   ・学生の突き合わせは iCWRJoinKey (先頭の英字を剥がした番号) で行う
+     (Eagle の csv は素の 7 桁、manaba も 7 桁、クラウドの uid は t+7 桁)。
+   ============================================================ *)
+
+iCWRGroupsPath[lecture_String] := With[{r = iCWRStoreRoot[]},
+  If[StringQ[r], FileNameJoin[{r, "groups", lecture <> ".wxf"}], $Failed]];
+
+(* 保管先 (PrivateVault 等) の中なのに CourseGroups に分類されない = 分類表の古い atrest → 書かない。
+   保管先の外 (試験の一時フォルダ等) は他の名簿ファイルと同じ扱い *)
+iCWRGroupsWritableQ[path_String] := !iEXARAvailable[] ||
+  With[{c = Quiet @ SourceVault`SourceVaultAtRestClassOfPath[path]},
+    c === "CourseGroups" || MatchQ[c, Missing["NotInStore", ___]]];
+
+iCWREmptyGroups[lecture_String] := <|"Kind" -> "CourseGroups", "Lecture" -> lecture,
+  "PrivacyLevel" -> 1.0, "Version" -> 0, "Sections" -> <||>, "Teams" -> <||>,
+  "History" -> {}|>;
+
+iCWRGroupsRecord[lecture_String] := Module[{p = iCWRGroupsPath[lecture], rec},
+  If[!StringQ[p], Return[Missing["RootUnresolved"]]];
+  rec = iEXReadWXF[p];
+  Which[
+    AssociationQ[rec], rec,
+    MatchQ[rec, Missing["NotFound", ___]], iCWREmptyGroups[lecture],
+    True, rec]];
+
+iCWRSaveGroups[lecture_String, rec_Association, change_Association] := Module[
+  {p = iCWRGroupsPath[lecture], ver, now = iEXNowIso[], out},
+  If[!StringQ[p], Return[iEXFail["RootUnresolved"]]];
+  If[!iCWRGroupsWritableQ[p],
+    Return[iEXFail["GroupsUnclassified", "Path" -> p,
+      "Hint" -> "保存時の暗号化の分類表に coursereports/groups (CourseGroups) がありません。SourceVault_atrest.wl を読み直してください (平文では書きません)。"]]];
+  ver = Lookup[rec, "Version", 0] + 1;
+  out = Join[rec, <|"Version" -> ver, "Updated" -> now,
+    "History" -> Append[Lookup[rec, "History", {}], Join[<|"Version" -> ver, "At" -> now|>, change]]|>];
+  If[iEXWriteWXF[p, out] === $Failed, iEXFail["GroupsWriteFailed", "Path" -> p], out]];
+
+iCWRNFKC[x_] := Quiet @ Check[CharacterNormalize[ToString[x], "NFKC"], ToString[x]];
+
+(* グループ名: 「グループB」「B組」「b」-> "B" *)
+iCWRSectionName[x_String] := Module[{s = StringTrim @ iCWRNFKC[x]},
+  s = StringReplace[s, {"グループ" -> "", "クラス" -> "", "組" -> "", WhitespaceCharacter -> ""}];
+  If[StringMatchQ[s, RegularExpression["[A-Za-z]{1,3}"]], ToUpperCase[s], s]];
+iCWRSectionName[x_?NumericQ] := iCWRSectionName[iEXRosterId[x]];
+iCWRSectionName[_] := "";
+
+(* 班の名前: 「4」「4班」「第4班」(グループ B) / 「B-4」「グループB4」「b04」-> "B4" *)
+iCWRTeamClean[x_] := StringReplace[StringTrim @ iCWRNFKC[iEXRosterId[x]],
+  {WhitespaceCharacter -> "", "グループ" -> "", "チーム" -> "", "班" -> "", "第" -> "",
+   RegularExpression["(?i)team|group|no\\."] -> "", "-" -> "", "_" -> "", "#" -> ""}];
+
+(* csv の空の欄は Missing["NotAvailable"]、xlsx は "" で読まれる *)
+iCWRBlankQ[v_] := MissingQ[v] || v === Null || (StringQ[v] && StringTrim[v] === "");
+
+iCWRTeamId[label_?iCWRBlankQ, _] := Missing["EmptyTeam"];
+iCWRTeamId[label_, section_] := Module[{s = iCWRTeamClean[label], m},
+  Which[
+    s === "" || s === "Null", Missing["EmptyTeam"],
+    StringMatchQ[s, DigitCharacter ..],
+      If[StringQ[section], section, ""] <> IntegerString[FromDigits[s]],
+    (m = StringCases[s, RegularExpression["^([A-Za-z]{1,3})([0-9]+)$"] -> {"$1", "$2"}]) =!= {},
+      ToUpperCase[m[[1, 1]]] <> IntegerString[FromDigits[m[[1, 2]]]],
+    True, s]];
+
+(* 所有者が書いた班の名前 (score の鍵) を登録済みの班へ寄せる。数字だけは曖昧なので
+   グループが 1 つのときだけ寄せる *)
+iCWRResolveTeamKey[k_, teams_List] := Module[{c = iCWRTeamId[k, Missing[]], hits},
+  Which[
+    MemberQ[teams, k], k,
+    StringQ[c] && MemberQ[teams, c], c,
+    StringQ[c] && StringMatchQ[c, DigitCharacter ..],
+      hits = Select[teams, StringMatchQ[#, RegularExpression["[A-Z]{1,3}" <> c]] &];
+      If[Length[hits] === 1, First[hits], Missing["AmbiguousTeam", k]],
+    True, Missing["UnknownTeam", k]]];
+
+iCWRTeamItemQ[item_Association] := Lookup[item, "Scope", "Individual"] === "Team";
+iCWRTeamItemQ[_] := False;
+
+iCWRTeamIndex[rec_Association] := Association @ Flatten @ KeyValueMap[
+  Function[{t, e}, (iCWRJoinKey[#] -> t) & /@ Lookup[e, "Members", {}]], Lookup[rec, "Teams", <||>]];
+iCWRSectionIndex[rec_Association] := Association @ Flatten @ KeyValueMap[
+  Function[{s, e}, (iCWRJoinKey[#] -> s) & /@ Lookup[e, "Members", {}]], Lookup[rec, "Sections", <||>]];
+iCWRRepresentativeSet[rec_Association] := Association @ Map[iCWRJoinKey[#] -> True &,
+  Flatten[Lookup[Values[Lookup[rec, "Teams", <||>]], "Representatives", {}]]];
+
+(* 素点の引き当て: 個人 = 学籍番号、班 = その学生の班の点 *)
+iCWRItemScore[item_Association, k_String, team_] := If[iCWRTeamItemQ[item],
+  If[StringQ[team], Lookup[Lookup[item, "TeamScores", <||>], team, Missing["NotScored"]], Missing["NoTeam"]],
+  Lookup[Lookup[item, "Scores", <||>], k, Missing["NotScored"]]];
+
+iCWRTeamItemCount[item_Association, team_, score_] := Module[
+  {c = If[StringQ[team], Lookup[Lookup[item, "TeamCounts", <||>], team, Missing[]], Missing[]]},
+  Which[NumericQ[c], c, NumericQ[score], 1, True, 0]];
+
+(* ids の形: {id..} / {{id,name}..} / <|id->name|> / {<|StudentID..|>..} *)
+iCWRSectionIDs[v_] := Which[
+  AssociationQ[v], iEXRosterId /@ Keys[v],
+  ListQ[v] && AllTrue[v, AssociationQ], iEXRosterId /@ Lookup[v, "StudentID", ""],
+  ListQ[v] && AllTrue[v, ListQ[#] && Length[#] >= 1 &], iEXRosterId /@ v[[All, 1]],
+  ListQ[v], iEXRosterId /@ v,
+  True, {}];
+
+iCWREnrolledJoinKeys[lecture_String] := Module[{r = iCWREnrollmentRoster[lecture, All]},
+  If[AssociationQ[r], Association[(iCWRJoinKey[#] -> True) & /@ Keys[r]], Missing["NoEnrollment"]]];
+
+Options[SourceVaultCourseSectionsRegister] = {"Source" -> Automatic, "DryRun" -> False};
+SourceVaultCourseSectionsRegister[lecture_String, sections_Association, OptionsPattern[]] := Module[
+  {rec, secs, all, dupKeys, enrolled, notEnrolled, src, now = iEXNowIso[], newSecs, saved, srcOpt},
+  rec = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  secs = Association @ KeyValueMap[Function[{name, v},
+      iCWRSectionName[name] -> DeleteDuplicates[Select[iCWRNormalizeID /@ iCWRSectionIDs[v], iCWRIdLikeQ]]],
+    sections];
+  If[KeyExistsQ[secs, ""], Return[iEXFail["BadSectionName", "Hint" -> "グループ名が空です。"]]];
+  all = Flatten[KeyValueMap[Function[{s, ks}, {iCWRJoinKey[#], s} & /@ ks], secs], 1];
+  dupKeys = Keys[Select[GroupBy[all, First -> Last], Length[DeleteDuplicates[#]] > 1 &]];
+  If[dupKeys =!= {},
+    Return[iEXFail["StudentInSeveralSections", "Count" -> Length[dupKeys], "StudentIDs" -> dupKeys]]];
+  enrolled = iCWREnrolledJoinKeys[lecture];
+  notEnrolled = If[AssociationQ[enrolled],
+    Select[Flatten[Values[secs]], !KeyExistsQ[enrolled, iCWRJoinKey[#]] &], {}];
+  srcOpt = OptionValue["Source"];
+  newSecs = Association @ KeyValueMap[Function[{s, ks},
+      src = Which[
+        AssociationQ[srcOpt] && AssociationQ[Lookup[srcOpt, s, Null]], srcOpt[s],
+        AssociationQ[srcOpt] && !AnyTrue[Values[srcOpt], AssociationQ], srcOpt,
+        True, <|"Type" -> "Manual"|>];
+      s -> <|"Section" -> s, "Members" -> Sort[ks], "Source" -> src, "Registered" -> now|>], secs];
+  If[TrueQ[OptionValue["DryRun"]],
+    Return[<|"Status" -> "DryRun", "Lecture" -> lecture, "Sections" -> Map[Length[#["Members"]] &, newSecs],
+      "NotEnrolled" -> notEnrolled|>]];
+  saved = iCWRSaveGroups[lecture, Join[rec, <|"Sections" -> newSecs|>],
+    <|"Change" -> "Sections", "Counts" -> Map[Length[#["Members"]] &, newSecs]|>];
+  If[FailureQ[saved], Return[saved]];
+  <|"Status" -> "OK", "Lecture" -> lecture, "Version" -> saved["Version"],
+    "Sections" -> Map[Length[#["Members"]] &, newSecs], "NotEnrolled" -> notEnrolled,
+    "TeamsOutsideSections" -> Select[Keys[Lookup[saved, "Teams", <||>]],
+      Function[t, Module[{ms = Lookup[saved["Teams"][t], "Members", {}], si = iCWRSectionIndex[saved]},
+        AnyTrue[ms, !KeyExistsQ[si, iCWRJoinKey[#]] &]]]]|>];
+
+(* グループの名簿の役割欄: 履修生 / 履修なし (グループには入っているが履修していない) / 教員等。
+   履修生以外は科目のグループ・履修者に入れない (2026-11-30 実ページで「履修なし」を確認) *)
+$iCWRStaffRolePattern = "履修なし" | "未履修" | "聴講" | "教員" | "担当" | "TA" | "ＴＡ" | "アシスタント" | "管理" |
+  "Teacher" | "teacher" | "Staff" | "staff";
+
+Options[SourceVaultCourseImportCerezoGroups] = {"Groups" -> All, "RegisterEnrollment" -> Automatic,
+  "DryRun" -> False};
+SourceVaultCourseImportCerezoGroups[lecture_String, courseURL_String, OptionsPattern[]] := Module[
+  {res, groups, sel, sections = <||>, srcs = <||>, excluded = 0, pairs = {}, enr = Missing["NotRequested"],
+   doEnr, reg, dry = TrueQ[OptionValue["DryRun"]]},
+  If[Length[DownValues[Cerezo`CerezoCourseGroups]] === 0,
+    Return[iEXFail["CerezoNotLoaded", "Hint" -> "Cerezo.wl を読み込んでください (manaba のグループ管理を読むため)。"]]];
+  res = Cerezo`CerezoCourseGroups[courseURL];
+  If[!AssociationQ[res] || Lookup[res, "Status", ""] =!= "Ok",
+    Return[iEXFail["CerezoGroupsFailed",
+      "Detail" -> If[AssociationQ[res], KeyTake[res, {"Status", "Reason", "URL"}], res],
+      "GroupStatus" -> If[AssociationQ[res], Map[KeyTake[#, {"GroupID", "Name", "Status", "Reason"}] &,
+        Lookup[res, "Groups", {}]], {}]]]];
+  groups = Lookup[res, "Groups", {}];
+  sel = OptionValue["Groups"];
+  If[ListQ[sel], groups = Select[groups, MemberQ[iCWRSectionName /@ sel, iCWRSectionName[#["Name"]]] &]];
+  If[groups === {}, Return[iEXFail["NoGroups", "CourseURL" -> courseURL]]];
+  Scan[Function[g, Module[{name = iCWRSectionName[g["Name"]], ms},
+      ms = Select[Lookup[g, "Members", {}],
+        iCWRIdLikeQ[Lookup[#, "StudentID", ""]] && !StringContainsQ[Lookup[#, "Role", ""], $iCWRStaffRolePattern] &];
+      excluded += Length[Lookup[g, "Members", {}]] - Length[ms];
+      sections[name] = Lookup[ms, "StudentID", {}];
+      srcs[name] = <|"Type" -> "CerezoGroup", "CourseURL" -> Lookup[res, "CourseURL", courseURL],
+        "GroupID" -> Lookup[g, "GroupID", ""], "GroupName" -> Lookup[g, "Name", ""],
+        "FetchedAtUTC" -> Lookup[res, "FetchedAtUTC", ""]|>;
+      pairs = Join[pairs, Map[{#["StudentID"], #["StudentName"]} &, ms]]]], groups];
+  doEnr = Switch[OptionValue["RegisterEnrollment"],
+    True, True, False, False,
+    _, !AssociationQ[Quiet @ SourceVaultCourseEnrollmentRecord[lecture]]];
+  If[doEnr,
+    enr = SourceVaultCourseEnrollmentRegister[lecture, DeleteDuplicatesBy[pairs, iCWRJoinKey[First[#]] &],
+      "Mode" -> "Add", "DryRun" -> dry];
+    If[FailureQ[enr], Return[enr]];
+    enr = <|"Status" -> Lookup[enr, "Status", ""], "Version" -> Lookup[enr, "Version", Missing[]],
+      "Added" -> Length[Lookup[enr, "Added", {}]], "Count" -> Lookup[enr, "Count", Missing[]]|>];
+  reg = SourceVaultCourseSectionsRegister[lecture, sections, "Source" -> srcs, "DryRun" -> dry];
+  If[FailureQ[reg], Return[reg]];
+  Join[reg, <|"ExcludedMembers" -> excluded, "Enrollment" -> enr,
+    "Groups" -> Map[<|"Name" -> #["Name"], "GroupID" -> #["GroupID"], "Members" -> Length[#["Members"]]|> &, groups]|>]];
+
+(* ---- 班の表 ---- *)
+$iCWRTeamIDHeads = {"学籍番号", "学生番号", "学籍", "StudentID", "Student ID", "学生ID"};
+$iCWRTeamTeamHeads = {"班", "チーム", "Team"};
+$iCWRTeamSectionHeads = {"グループ", "クラス", "Section", "組"};
+$iCWRTeamRepHeads = {"代表", "リーダー", "Representative", "Leader"};
+
+iCWRHeadMatchQ[h_, pats_List] := StringQ[h] && AnyTrue[pats, StringContainsQ[iCWRNFKC[h], #, IgnoreCase -> True] &];
+iCWRHeadIndex[hdr_List, pats_List, exclude_List] := SelectFirst[Range[Length[hdr]],
+  !MemberQ[exclude, #] && iCWRHeadMatchQ[hdr[[#]], pats] &, Missing[]];
+
+iCWRTruthyQ[v_?iCWRBlankQ] := False;
+iCWRTruthyQ[v_] := Module[{s = StringTrim @ iCWRNFKC[iEXRosterId[v]]},
+  !(s === "" || MemberQ[{"0", "False", "false", "FALSE", "×", "x", "X", "-", "なし", "無", "no", "No", "NO", "Null", "None"}, s])];
+
+(* 表 (行のリスト) -> {<|ID, Label, Section, Rep|>..} と使った列 *)
+iCWRTeamRowsFromTable[tbl_List, opts_Association] := Module[
+  {rows = Select[tbl, ListQ], hdrOpt = opts["HeaderRows"], hi, hdr, data, idc, tc, sc, rc, out},
+  hi = Which[
+    IntegerQ[hdrOpt] && hdrOpt >= 0, hdrOpt,
+    True, SelectFirst[Range[Min[5, Length[rows]]],
+      Function[i, AnyTrue[rows[[i]], iCWRHeadMatchQ[#, $iCWRTeamIDHeads] &] &&
+        !AnyTrue[rows[[i]], iCWRIdLikeQ[iEXRosterId[#]] && StringContainsQ[iEXRosterId[#], DigitCharacter ~~ DigitCharacter ~~ DigitCharacter] &]], 0]];
+  hdr = If[hi > 0, ToString /@ rows[[hi]], {}];
+  data = Drop[rows, hi];
+  idc = Replace[opts["IDColumn"], Automatic :> If[hdr === {}, 1, iCWRHeadIndex[hdr, $iCWRTeamIDHeads, {}]]];
+  tc = Replace[opts["TeamColumn"], Automatic :> If[hdr === {}, 2,
+    Replace[iCWRHeadIndex[hdr, $iCWRTeamTeamHeads, {idc}],
+      _Missing :> iCWRHeadIndex[hdr, $iCWRTeamSectionHeads, {idc}]]]];
+  (* 見出しの無い表の 3 列目は、全行がグループ名の形 (英字 1-3 字) のときだけグループとみなす *)
+  sc = Replace[opts["SectionColumn"], Automatic :> If[hdr === {},
+    With[{d3 = Select[data, Length[#] >= 3 &]},
+      If[d3 =!= {} && Length[d3] === Length[data] &&
+          AllTrue[d3, StringMatchQ[iCWRSectionName[#[[3]]], RegularExpression["[A-Z]{1,3}"]] &], 3, Missing[]]],
+    iCWRHeadIndex[hdr, $iCWRTeamSectionHeads, {idc, tc}]]];
+  rc = Replace[opts["RepresentativeColumn"], Automatic :> If[hdr === {}, Missing[],
+    iCWRHeadIndex[hdr, $iCWRTeamRepHeads, {idc, tc, sc}]]];
+  If[!IntegerQ[idc] || !IntegerQ[tc],
+    Return[iEXFail["TeamColumnsNotFound", "Header" -> hdr,
+      "Hint" -> "学籍番号と班の列が見つかりません。\"IDColumn\" / \"TeamColumn\" で列番号を指定してください。"]]];
+  out = Map[Function[r, <|"ID" -> iEXRosterId[r[[idc]]], "Label" -> r[[tc]],
+      "Section" -> If[IntegerQ[sc] && Length[r] >= sc, r[[sc]], Missing[]],
+      "Rep" -> If[IntegerQ[rc] && Length[r] >= rc, iCWRTruthyQ[r[[rc]]], False]|>],
+    Select[data, Length[#] >= Max[idc, tc] && iCWRIdLikeQ[iEXRosterId[#[[idc]]]] &]];
+  <|"Rows" -> out, "Columns" -> <|"HeaderRow" -> hi, "ID" -> idc, "Team" -> tc,
+    "Section" -> sc, "Representative" -> rc|>|>];
+
+iCWRTeamSource[src_, opts_Association] := Which[
+  AssociationQ[src] && AllTrue[Values[src], ListQ],
+    <|"Rows" -> Flatten[KeyValueMap[Function[{t, ids},
+        <|"ID" -> #, "Label" -> t, "Section" -> Missing[], "Rep" -> False|> & /@ iCWRSectionIDs[ids]], src], 1],
+      "Label" -> "inline:<|" <> ToString[Length[src]] <> "|>", "SHA256" -> Missing["Inline"],
+      "Columns" -> <||>|>,
+  ListQ[src] && src =!= {} && AllTrue[src, ListQ],
+    Join[iCWRTeamRowsFromTable[src, opts], <|"Label" -> "inline:{" <> ToString[Length[src]] <> "}",
+      "SHA256" -> Missing["Inline"]|>],
+  StringQ[src],
+    Module[{path = If[iCWREagleURIQ[src], iCWREaglePath[iCWREagleId[src]], src], bytes, tbl, parsed},
+      If[!StringQ[path] || !FileExistsQ[path], Return[iEXFail["TeamFileNotFound", "Source" -> src]]];
+      bytes = Quiet @ Check[ReadByteArray[path], $Failed];
+      tbl = iCWRReadTable[path, opts["Encoding"]];
+      If[!ListQ[tbl], Return[iEXFail["TeamFileUnreadable", "Source" -> src]]];
+      parsed = iCWRTeamRowsFromTable[tbl, opts];
+      If[FailureQ[parsed], parsed,
+        Join[parsed, <|"Label" -> If[iCWREagleURIQ[src], src, FileNameTake[path]],
+          "SHA256" -> If[ByteArrayQ[bytes], Hash[bytes, "SHA256", "HexString"], Missing["Unreadable"]]|>]]],
+  True, iEXFail["BadTeamSource", "Hint" -> "csv/xlsx のパス、sv://object/eagle-<id>、{{学籍番号, 班}..}、<|班 -> {学籍番号..}|> のどれかで与えてください。"]];
+
+Options[SourceVaultCourseTeamsRegister] = {"IDColumn" -> Automatic, "TeamColumn" -> Automatic,
+  "SectionColumn" -> Automatic, "RepresentativeColumn" -> Automatic, "HeaderRows" -> Automatic,
+  "Encoding" -> Automatic, "Mode" -> "Replace", "DryRun" -> False};
+SourceVaultCourseTeamsRegister[lecture_String, source_, OptionsPattern[]] := Module[
+  {rec, mode = ToString[OptionValue["Mode"]], parsed, secIdx, rows, noLabel, byKey, dupKeys, teams,
+   merged, mixed, enrolled, notEnrolled, unassigned, saved, summary, assigned, sectionUnknown,
+   now = iEXNowIso[]},
+  If[!MemberQ[{"Replace", "Merge"}, mode], Return[iEXFail["BadMode", "Mode" -> mode]]];
+  rec = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  parsed = iCWRTeamSource[source, Association[
+    Map[# -> OptionValue[#] &, {"IDColumn", "TeamColumn", "SectionColumn", "RepresentativeColumn",
+      "HeaderRows", "Encoding"}]]];
+  If[FailureQ[parsed], Return[parsed]];
+  If[parsed["Rows"] === {}, Return[iEXFail["NoTeamRows", "Columns" -> parsed["Columns"]]]];
+  secIdx = iCWRSectionIndex[rec];
+  rows = Map[Function[r, Module[{k = iCWRNormalizeID[r["ID"]], sec},
+      sec = With[{c = iCWRSectionName[r["Section"]]},
+        If[c =!= "", c, Lookup[secIdx, iCWRJoinKey[k], Missing["NoSection"]]]];
+      Join[r, <|"Key" -> k, "SectionUsed" -> sec, "Team" -> iCWRTeamId[r["Label"], sec]|>]]],
+    parsed["Rows"]];
+  noLabel = Lookup[Select[rows, !StringQ[#Team] &], "Key", {}];
+  rows = Select[rows, StringQ[#Team] &];
+  (* グループの名簿がある科目で、番号だけの班 (「2」「2班」) なのにその学生のグループが決まらない
+     (グループの名簿にも表のグループ列にも居ない) 行は班にしない (A2 と B2 のどちらか分からない) *)
+  sectionUnknown = If[Length[secIdx] > 0,
+    Lookup[Select[rows, StringMatchQ[#Team, DigitCharacter ..] && !StringQ[#SectionUsed] &], "Key", {}], {}];
+  rows = Select[rows, !MemberQ[sectionUnknown, #Key] &];
+  byKey = GroupBy[rows, iCWRJoinKey[#Key] &, DeleteDuplicates[Lookup[#, "Team"]] &];
+  dupKeys = Keys[Select[byKey, Length[#] > 1 &]];
+  If[dupKeys =!= {},
+    Return[iEXFail["StudentInSeveralTeams", "Count" -> Length[dupKeys], "StudentIDs" -> dupKeys,
+      "Teams" -> Map[byKey, dupKeys]]]];
+  teams = Association @ KeyValueMap[Function[{t, rs}, Module[{secs = DeleteDuplicates[Select[Lookup[rs, "SectionUsed"], StringQ]]},
+      t -> <|"Team" -> t, "Section" -> If[Length[secs] === 1, First[secs], Missing["Mixed", secs]],
+        "Labels" -> DeleteDuplicates[ToString /@ Lookup[rs, "Label"]],
+        "Members" -> Sort[DeleteDuplicates[Lookup[rs, "Key"]]],
+        "Representatives" -> Sort[DeleteDuplicates[Lookup[Select[rs, TrueQ[#Rep] &], "Key", {}]]]|>]],
+    GroupBy[rows, #Team &]];
+  merged = If[mode === "Merge", Join[Lookup[rec, "Teams", <||>], teams], teams];
+  (* Merge 後も 1 人 1 班 *)
+  dupKeys = Keys[Select[GroupBy[Flatten[KeyValueMap[Function[{t, e}, {iCWRJoinKey[#], t} & /@ e["Members"]], merged], 1],
+    First -> Last], Length[DeleteDuplicates[#]] > 1 &]];
+  If[dupKeys =!= {},
+    Return[iEXFail["StudentInSeveralTeams", "Count" -> Length[dupKeys], "StudentIDs" -> dupKeys,
+      "Hint" -> "Merge で既存の別の班と重なりました。\"Mode\" -> \"Replace\" で班全体を登録し直してください。"]]];
+  (* 点検: グループの名簿に照らして、班の中でグループが混ざっていないか・班の無い学生 *)
+  mixed = Keys[Select[merged, Function[e, Length[DeleteDuplicates[
+      Lookup[secIdx, iCWRJoinKey[#], Missing["NoSection"]] & /@ e["Members"]]] > 1]]];
+  enrolled = iCWREnrolledJoinKeys[lecture];
+  notEnrolled = If[AssociationQ[enrolled],
+    Select[DeleteDuplicates[iCWRNormalizeID /@ Lookup[parsed["Rows"], "ID", {}]],
+      !KeyExistsQ[enrolled, iCWRJoinKey[#]] &], {}];
+  assigned = Association[(iCWRJoinKey[#] -> True) & /@ Flatten[Lookup[Values[merged], "Members", {}]]];
+  unassigned = Select[Map[Function[e, Select[Lookup[e, "Members", {}], !KeyExistsQ[assigned, iCWRJoinKey[#]] &]],
+    Lookup[rec, "Sections", <||>]], # =!= {} &];
+  summary = <|"Lecture" -> lecture, "Mode" -> mode, "Teams" -> Length[merged],
+    "Members" -> Length[assigned], "TeamSizes" -> Map[Length[#["Members"]] &, merged],
+    "TeamsPerSection" -> Counts[Replace[Lookup[Values[merged], "Section"], _Missing -> "(none)", {1}]],
+    "Representatives" -> Total[Map[Length[Lookup[#, "Representatives", {}]] &, Values[merged]]],
+    "NotEnrolled" -> notEnrolled, "Unassigned" -> unassigned,
+    "MixedSectionTeams" -> mixed, "NoTeamLabel" -> noLabel, "SectionUnknown" -> sectionUnknown,
+    "Columns" -> Lookup[parsed, "Columns", <||>]|>;
+  If[TrueQ[OptionValue["DryRun"]], Return[Join[<|"Status" -> "DryRun"|>, summary]]];
+  saved = iCWRSaveGroups[lecture, Join[rec, <|"Teams" -> merged,
+      "TeamsSource" -> <|"Label" -> parsed["Label"], "SHA256" -> parsed["SHA256"],
+        "Rows" -> Length[parsed["Rows"]], "Columns" -> Lookup[parsed, "Columns", <||>],
+        "Mode" -> mode, "RegisteredAt" -> now|>|>],
+    <|"Change" -> "Teams", "Teams" -> Length[merged], "Source" -> parsed["Label"], "SHA256" -> parsed["SHA256"]|>];
+  If[FailureQ[saved], Return[saved]];
+  Join[<|"Status" -> If[notEnrolled === {} && mixed === {} && noLabel === {} && sectionUnknown === {}, "OK", "Partial"],
+    "Version" -> saved["Version"]|>, summary]];
+
+SourceVaultCourseGroups[lecture_String] := Module[{rec = iCWRGroupsRecord[lecture]},
+  Which[
+    !AssociationQ[rec], rec,
+    Lookup[rec, "Version", 0] === 0, Missing["NotRegistered", lecture],
+    True, rec]];
+
+iCWRNameIndex[lecture_String] := Module[{r = iCWREnrollmentRoster[lecture, All]},
+  If[AssociationQ[r], Association[KeyValueMap[iCWRJoinKey[#1] -> #2 &, r]], <||>]];
+
+SourceVaultCourseTeams[lecture_String] := Module[{rec = iCWRGroupsRecord[lecture], names},
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  names = iCWRNameIndex[lecture];
+  Map[Function[e, <|"Section" -> Lookup[e, "Section", Missing[]],
+      "Members" -> Map[<|"StudentID" -> Lookup[Lookup[names, iCWRJoinKey[#], <||>], "StudentID", #],
+          "StudentName" -> Lookup[Lookup[names, iCWRJoinKey[#], <||>], "StudentName", ""]|> &, e["Members"]],
+      "Representatives" -> Lookup[e, "Representatives", {}]|>],
+    Lookup[rec, "Teams", <||>]]];
+
+SourceVaultCourseTeamOf[lecture_String, id_] := Module[{rec = iCWRGroupsRecord[lecture], jk, t, s},
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  jk = iCWRJoinKey[iEXRosterId[id]];
+  t = Lookup[iCWRTeamIndex[rec], jk, Missing["NoTeam"]];
+  s = Lookup[iCWRSectionIndex[rec], jk, Missing["NoSection"]];
+  If[MissingQ[t] && MissingQ[s], Missing["NotInGroups", id],
+    <|"StudentID" -> iEXRosterId[id], "Section" -> s, "Team" -> t,
+      "Representative" -> TrueQ[Lookup[iCWRRepresentativeSet[rec], jk, False]]|>]];
+
+SourceVaultCourseGroupsView[lecture_String] := Module[
+  {rec = iCWRGroupsRecord[lecture], enr, ti, si, rep, seen, rows, extra},
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  enr = Replace[Quiet @ SourceVaultCourseEnrollment[lecture, "Status" -> All], Except[_List] -> {}];
+  ti = iCWRTeamIndex[rec]; si = iCWRSectionIndex[rec]; rep = iCWRRepresentativeSet[rec];
+  seen = Association[(iCWRJoinKey[Lookup[#, "StudentID", ""]] -> True) & /@ enr];
+  rows = Map[Function[st, With[{jk = iCWRJoinKey[Lookup[st, "StudentID", ""]]},
+      <|"学籍番号" -> Lookup[st, "StudentID", ""], "氏名" -> Lookup[st, "StudentName", ""],
+        "履修" -> If[Lookup[st, "Status", "Enrolled"] === "Enrolled", "○", "取消"],
+        "グループ" -> Lookup[si, jk, "-"], "班" -> Lookup[ti, jk, "-"],
+        "代表" -> If[TrueQ[Lookup[rep, jk, False]], "○", ""]|>]], enr];
+  extra = Map[<|"学籍番号" -> #, "氏名" -> "", "履修" -> "名簿外", "グループ" -> Lookup[si, #, "-"],
+      "班" -> Lookup[ti, #, "-"], "代表" -> If[TrueQ[Lookup[rep, #, False]], "○", ""]|> &,
+    Select[DeleteDuplicates[Join[Keys[ti], Keys[si]]], !KeyExistsQ[seen, #] &]];
+  Dataset[SortBy[Join[rows, extra], {#["グループ"] &, #["班"] &, #["学籍番号"] &}],
+    MaxItems -> {All, All}]];
+
+(* ---- 班の点 ---- *)
+Options[SourceVaultCourseSetTeamScores] = {"Mode" -> "Merge", "Counts" -> Automatic};
+SourceVaultCourseSetTeamScores[lecture_String, itemId_String, scores_, OptionsPattern[]] := Module[
+  {gb = iCWRGradebook[lecture], items, item, rec, teams, pairs, mode = ToString[OptionValue["Mode"]],
+   cur, curC, unknown = {}, bad = {}, cnt = OptionValue["Counts"], members},
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
+  If[!MemberQ[{"Merge", "Replace"}, mode], Return[iEXFail["BadMode", "Mode" -> mode]]];
+  items = Lookup[gb, "Items", <||>];
+  If[!KeyExistsQ[items, itemId], Return[iEXFail["ItemNotFound", "ItemId" -> itemId]]];
+  item = items[itemId];
+  If[!iCWRTeamItemQ[item],
+    Return[iEXFail["NotTeamScopedItem", "ItemId" -> itemId,
+      "Hint" -> "個人の課題です。班の課題にするには SourceVaultCourseAssessmentRegister[lecture, itemId, <|\"Scope\" -> \"Team\"|>] (点が入る前に)。"]]];
+  rec = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  teams = Keys[Lookup[rec, "Teams", <||>]];
+  If[teams === {}, Return[iEXFail["NoTeams", "Hint" -> "先に SourceVaultCourseTeamsRegister で班を登録してください。"]]];
+  pairs = iCWRScorePairs[scores];
+  If[!ListQ[pairs], Return[iEXFail["BadScores"]]];
+  cur = If[mode === "Replace", <||>, Lookup[item, "TeamScores", <||>]];
+  curC = If[mode === "Replace", <||>, Lookup[item, "TeamCounts", <||>]];
+  Scan[Function[p, Module[{t = iCWRResolveTeamKey[p[[1]], teams], v = p[[2]]},
+      Which[
+        MissingQ[t], AppendTo[unknown, p[[1]]],
+        !NumericQ[v], AppendTo[bad, t],
+        True, cur[t] = v;
+          curC[t] = Which[AssociationQ[cnt] && NumericQ[Lookup[cnt, t, Lookup[cnt, p[[1]], Null]]],
+            Lookup[cnt, t, Lookup[cnt, p[[1]]]], True, 1]]]], pairs];
+  item = Join[item, <|"TeamScores" -> cur, "TeamCounts" -> curC, "Updated" -> iEXNowIso[]|>];
+  items[itemId] = item;
+  If[iCWRSaveGradebook[lecture, Join[gb, <|"Items" -> items|>]] === $Failed,
+    Return[iEXFail["GradebookWriteFailed"]]];
+  members = Total[Map[Length[Lookup[Lookup[rec["Teams"], #, <||>], "Members", {}]] &, Keys[cur]]];
+  <|"Status" -> If[unknown === {} && bad === {}, "OK", "Partial"], "Lecture" -> lecture,
+    "ItemId" -> itemId, "ScoredTeams" -> Length[cur], "Students" -> members,
+    "UnscoredTeams" -> Complement[teams, Keys[cur]],
+    "UnknownTeams" -> unknown, "NonNumeric" -> bad, "Mode" -> mode|>];
+
+(* ---- 提出状況 (Cerezo の取込 run から) ---- *)
+iCWRCerezoRunIndex[sel_String] := Module[{run, rows},
+  If[Length[DownValues[Cerezo`CerezoCollectionLatestRun]] === 0, Return[Missing["CerezoNotLoaded"]]];
+  run = Cerezo`CerezoCollectionLatestRun[sel];
+  If[!AssociationQ[run], Return[If[MissingQ[run], run, Missing["RunUnreadable", sel]]]];
+  rows = Select[Lookup[run, "Rows", {}], AssociationQ];
+  <|"RunURI" -> Lookup[run, "URI", Missing[]], "ObservedAtUTC" -> Lookup[run, "ObservedAtUTC", ""],
+    "Index" -> Association @ Map[Function[r, With[{top = Lookup[r, "Top", <||>]},
+      iCWRJoinKey[Lookup[top, "StudentID", ""]] -> <|
+        "StudentID" -> Lookup[top, "StudentID", ""],
+        "Status" -> Lookup[top, "SubmissionStatus", "Unsubmitted"],
+        "SubmittedAt" -> Lookup[top, "SubmittedAt", ""],
+        "Late" -> TrueQ[Lookup[top, "Late", False]],
+        "OutOfScope" -> TrueQ[Lookup[top, "OutOfScope", False]],
+        "SubmissionKey" -> Lookup[r, "SubmissionKey", ""],
+        "DetailRef" -> Lookup[r, "DetailRef", Missing[]]|>]], rows]|>];
+
+iCWRTeamSubmissionsFor[item_Association, rec_Association, runs_Association] := Module[{si = iCWRSectionIndex[rec]},
+  Map[Function[e, Module[{sec = Lookup[e, "Section", Missing[]], run, subs},
+      run = If[StringQ[sec], Lookup[runs, sec, Missing["NoCollection"]], Missing["NoSection"]];
+      subs = If[AssociationQ[run],
+        Select[Map[Lookup[run["Index"], iCWRJoinKey[#], Missing[]] &, e["Members"]],
+          AssociationQ[#] && #Status === "Submitted" &], {}];
+      <|"Section" -> sec, "Members" -> Length[e["Members"]],
+        "Collection" -> If[AssociationQ[run], run["RunURI"], run],
+        "Submitters" -> Map[KeyTake[#, {"StudentID", "SubmissionKey", "SubmittedAt", "DetailRef", "Late"}] &, subs],
+        "Status" -> Which[!AssociationQ[run], "NotAssigned", subs === {}, "Missing",
+          Length[subs] > 1, "Multiple", True, "Submitted"]|>]],
+    Lookup[rec, "Teams", <||>]]];
+
+iCWRItemRuns[item_Association] := Association @ KeyValueMap[#1 -> iCWRCerezoRunIndex[#2] &,
+  Lookup[item, "Collections", <||>]];
+
+Options[SourceVaultCourseAssignmentStatus] = {"Items" -> All};
+SourceVaultCourseAssignmentStatus[lecture_String, OptionsPattern[]] := Module[
+  {gb = iCWRGradebook[lecture], rec, items, sel = OptionValue["Items"], runs, teamSubs, ti, si, rep,
+   students, rows, summary},
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
+  If[Length[DownValues[Cerezo`CerezoCollectionLatestRun]] === 0,
+    Return[iEXFail["CerezoNotLoaded", "Hint" -> "Cerezo.wl を読み込んでください。"]]];
+  rec = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  items = Select[Values[Lookup[gb, "Items", <||>]], Length[Lookup[#, "Collections", <||>]] > 0 &];
+  If[ListQ[sel], items = Select[items, MemberQ[sel, #["ItemId"]] &]];
+  If[items === {}, Return[iEXFail["NoCollections",
+    "Hint" -> "採点項目に \"Collections\" -> <|グループ -> collectiontop URL|> を登録してください。"]]];
+  runs = Association @ Map[#["ItemId"] -> iCWRItemRuns[#] &, items];
+  teamSubs = Association @ Map[#["ItemId"] -> If[iCWRTeamItemQ[#], iCWRTeamSubmissionsFor[#, rec, runs[#["ItemId"]]], <||>] &, items];
+  ti = iCWRTeamIndex[rec]; si = iCWRSectionIndex[rec]; rep = iCWRRepresentativeSet[rec];
+  students = Replace[SourceVaultCourseEnrollment[lecture, "Status" -> "Enrolled"], Except[_List] -> {}];
+  rows = Map[Function[st, Module[{jk = iCWRJoinKey[Lookup[st, "StudentID", ""]], sec, team},
+      sec = Lookup[si, jk, Missing["NoSection"]]; team = Lookup[ti, jk, Missing["NoTeam"]];
+      <|"StudentID" -> Lookup[st, "StudentID", ""], "StudentName" -> Lookup[st, "StudentName", ""],
+        "Section" -> sec, "Team" -> team,
+        "Items" -> Association @ Map[Function[it, it["ItemId"] -> Module[{run, r, ts},
+            If[iCWRTeamItemQ[it],
+              ts = If[StringQ[team], Lookup[teamSubs[it["ItemId"]], team, Missing[]], Missing[]];
+              Which[
+                !StringQ[team], "班なし",
+                !AssociationQ[ts] || ts["Status"] === "NotAssigned", "未配当",
+                ts["Status"] === "Missing", "班未提出",
+                True, "班提出" <>
+                  If[MemberQ[iCWRJoinKey /@ Lookup[ts["Submitters"], "StudentID", {}], jk], "(代表)", ""] <>
+                  If[ts["Status"] === "Multiple", "・重複" <> ToString[Length[ts["Submitters"]]], ""]],
+              run = If[StringQ[sec], Lookup[runs[it["ItemId"]], sec, Missing["NoCollection"]], Missing["NoSection"]];
+              Which[
+                !AssociationQ[run], Which[
+                  MatchQ[run, Missing["NotImported", ___]], "未取込",
+                  MatchQ[run, Missing["RunUnreadable" | "CerezoNotLoaded", ___]], "読めない",
+                  True, "未配当"],
+                !KeyExistsQ[run["Index"], jk], "名簿外",
+                (r = run["Index"][jk])["Status"] === "Submitted", "提出" <> If[TrueQ[r["Late"]], "(遅)", ""],
+                TrueQ[r["OutOfScope"]], "配当外",
+                True, "未提出"]]]], items]|>]], students];
+  summary = Association @ Map[Function[it, it["ItemId"] -> Join[
+      <|"Title" -> it["Title"], "Scope" -> Lookup[it, "Scope", "Individual"],
+        "Collections" -> Map[If[AssociationQ[#], <|"RunURI" -> #["RunURI"], "ObservedAtUTC" -> #["ObservedAtUTC"],
+            "Submitted" -> Count[Values[#["Index"]], x_ /; x["Status"] === "Submitted"]|>, #] &, runs[it["ItemId"]]]|>,
+      If[iCWRTeamItemQ[it], With[{ts = teamSubs[it["ItemId"]]},
+        <|"TeamsSubmitted" -> Count[Values[ts], x_ /; MemberQ[{"Submitted", "Multiple"}, x["Status"]]],
+          "TeamsMissing" -> Keys[Select[ts, #Status === "Missing" &]],
+          "TeamsMultiple" -> Keys[Select[ts, #Status === "Multiple" &]],
+          "TeamsNotAssigned" -> Keys[Select[ts, #Status === "NotAssigned" &]]|>], <||>]]], items];
+  <|"Lecture" -> lecture, "Rows" -> rows, "Items" -> summary|>];
+
+SourceVaultCourseAssignmentStatusView[lecture_String, opts : OptionsPattern[SourceVaultCourseAssignmentStatus]] := Module[
+  {st = SourceVaultCourseAssignmentStatus[lecture, opts], titles},
+  If[!AssociationQ[st] || !KeyExistsQ[st, "Rows"], Return[st]];
+  titles = Map[#["Title"] &, st["Items"]];
+  Dataset[SortBy[Map[Join[<|"学籍番号" -> #StudentID, "氏名" -> #StudentName,
+        "グループ" -> Replace[#Section, _Missing -> "-"], "班" -> Replace[#Team, _Missing -> "-"]|>,
+      KeyMap[Lookup[titles, #, #] &, #Items]] &, st["Rows"]], {#["グループ"] &, #["班"] &, #["学籍番号"] &}],
+    MaxItems -> {All, All}]];
+
+SourceVaultCourseTeamSubmissions[lecture_String, itemId_String] := Module[
+  {gb = iCWRGradebook[lecture], item, rec},
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
+  item = Lookup[Lookup[gb, "Items", <||>], itemId, Missing[]];
+  If[!AssociationQ[item], Return[iEXFail["ItemNotFound", "ItemId" -> itemId]]];
+  If[!iCWRTeamItemQ[item], Return[iEXFail["NotTeamScopedItem", "ItemId" -> itemId]]];
+  If[Length[DownValues[Cerezo`CerezoCollectionLatestRun]] === 0, Return[iEXFail["CerezoNotLoaded"]]];
+  rec = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  iCWRTeamSubmissionsFor[item, rec, iCWRItemRuns[item]]];
+
+(* ---- 採点結果の取り込み ---- *)
+iCWRGradeRows[src_] := Which[
+  ListQ[src] && AllTrue[src, AssociationQ], src,
+  AssociationQ[src] && KeyExistsQ[src, "GradeAnnotationRef"], iCWRGradeRows[src["GradeAnnotationRef"]],
+  AssociationQ[src], KeyValueMap[<|"StudentID" -> iEXRosterId[#1], "Score" -> #2|> &, src],
+  StringQ[src],
+    If[Length[DownValues[Cerezo`CerezoGradeData]] === 0, $Failed,
+      With[{r = Cerezo`CerezoGradeData[src]}, If[ListQ[r], r, $Failed]]],
+  True, $Failed];
+
+Options[SourceVaultCourseImportCerezoGrades] = {"Mode" -> "Merge", "TeamConflict" -> "Fail"};
+SourceVaultCourseImportCerezoGrades[lecture_String, itemId_String, grades_, OptionsPattern[]] := Module[
+  {gb = iCWRGradebook[lecture], item, rows, scored, conflictMode = ToString[OptionValue["TeamConflict"]],
+   rec, ti, byTeam, noTeam, conflicts = <||>, teamScores = <||>, set},
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
+  item = Lookup[Lookup[gb, "Items", <||>], itemId, Missing[]];
+  If[!AssociationQ[item], Return[iEXFail["ItemNotFound", "ItemId" -> itemId]]];
+  If[!MemberQ[{"Fail", "Max", "Mean"}, conflictMode], Return[iEXFail["BadTeamConflict", "Allowed" -> {"Fail", "Max", "Mean"}]]];
+  rows = iCWRGradeRows[grades];
+  If[!ListQ[rows], Return[iEXFail["GradesUnreadable",
+    "Hint" -> "CerezoGradeSubmissions の結果、GradeAnnotationRef、{<|StudentID, Score|>..}、<|学籍番号 -> 点|> のどれかで与えてください。"]]];
+  scored = Select[rows, NumericQ[Lookup[#, "Score", Null]] && iCWRIdLikeQ[iEXRosterId[Lookup[#, "StudentID", ""]]] &];
+  If[!iCWRTeamItemQ[item],
+    set = SourceVaultCourseSetScores[lecture, itemId,
+      Association[(iEXRosterId[#StudentID] -> #Score) & /@ scored],
+      "Mode" -> OptionValue["Mode"], "Counts" -> Association[(iEXRosterId[#StudentID] -> 1) & /@ scored]];
+    If[FailureQ[set], Return[set]];
+    Return[Join[set, <|"Scope" -> "Individual", "Imported" -> Length[scored],
+      "Unscored" -> Length[rows] - Length[scored]|>]]];
+  rec = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
+  ti = iCWRTeamIndex[rec];
+  noTeam = Select[scored, !KeyExistsQ[ti, iCWRJoinKey[iEXRosterId[#StudentID]]] &];
+  byTeam = GroupBy[Select[scored, KeyExistsQ[ti, iCWRJoinKey[iEXRosterId[#StudentID]]] &],
+    ti[iCWRJoinKey[iEXRosterId[#StudentID]]] &, Lookup[#, "Score"] &];
+  KeyValueMap[Function[{t, vs}, Module[{u = DeleteDuplicates[N /@ vs]},
+      Which[
+        Length[u] === 1, teamScores[t] = First[vs],
+        conflictMode === "Max", teamScores[t] = Max[vs]; conflicts[t] = vs,
+        conflictMode === "Mean", teamScores[t] = Mean[vs]; conflicts[t] = vs,
+        True, conflicts[t] = vs]]], byTeam];
+  set = SourceVaultCourseSetTeamScores[lecture, itemId, teamScores, "Mode" -> OptionValue["Mode"]];
+  If[FailureQ[set], Return[set]];
+  Join[set, <|"Scope" -> "Team", "Imported" -> Length[teamScores],
+    "NoTeam" -> Lookup[noTeam, "StudentID", {}], "Conflicts" -> conflicts,
+    "ConflictsLeftOut" -> If[conflictMode === "Fail", Keys[conflicts], {}],
+    "Status" -> If[noTeam === {} && (conflicts === <||> || conflictMode =!= "Fail") &&
+      Lookup[set, "Status", ""] === "OK", "OK", "Partial"]|>]];
+
 SourceVaultCourseWeights[lecture_String] := Module[{gb = iCWRGradebook[lecture]},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   Association @ Map[#["ItemId"] -> Lookup[#, "Weight", 1] &, Values[Lookup[gb, "Items", <||>]]]];
 
 SourceVaultCourseSetWeights[lecture_String, weights_Association] := Module[
   {gb = iCWRGradebook[lecture], items, bad, w},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   items = Lookup[gb, "Items", <||>];
   w = KeyMap[ToString, weights];
   bad = Complement[Keys[w], Keys[items]];
@@ -7010,8 +7673,8 @@ Options[SourceVaultCourseGradebook] = {
 SourceVaultCourseGradebook[lecture_String, OptionsPattern[]] := Module[
   {gb = iCWRGradebook[lecture], items, students, missMode = ToString[OptionValue["Missing"]],
    rnd = OptionValue["Round"], base, curves, cap, weights, kindMax, itemWeight, conv,
-   tBase, tScale, tCap, compKeys},
-  If[!AssociationQ[gb], Return[iEXFail["RootUnresolved"]]];
+   tBase, tScale, tCap, compKeys, grp, teamIdx, secIdx},
+  If[!AssociationQ[gb], Return[If[FailureQ[gb], gb, iEXFail["RootUnresolved"]]]];
   If[!MemberQ[{"Zero", "Exclude"}, missMode],
     Return[iEXFail["BadMissingMode", "Missing" -> missMode, "Hint" -> "\"Zero\" か \"Exclude\""]]];
   base = iCWRKindList[OptionValue["BaseScore"], "BaseScore", 0];
@@ -7029,6 +7692,14 @@ SourceVaultCourseGradebook[lecture_String, OptionsPattern[]] := Module[
   items = Values[Lookup[gb, "Items", <||>]];
   students = SourceVaultCourseEnrollment[lecture, "Status" -> OptionValue["Status"]];
   If[!ListQ[students], Return[students]];
+  (* 2026-11-30 班の課題: 班の点を班の全員へ。グループ/班のレコードが読めないのに班の課題が
+     あるときは、全員 0 点にせず止める *)
+  grp = iCWRGroupsRecord[lecture];
+  If[!AssociationQ[grp] && AnyTrue[items, iCWRTeamItemQ],
+    Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> grp,
+      "Hint" -> "班の課題の点を班の全員へ付けるには班の名簿 (段 1 で暗号化) を読む必要があります。"]]];
+  teamIdx = If[AssociationQ[grp], iCWRTeamIndex[grp], <||>];
+  secIdx = If[AssociationQ[grp], iCWRSectionIndex[grp], <||>];
   (* Kind 別重みは同 Kind の項目へ満点比で配分 *)
   kindMax = Merge[Map[iCWRKindOf[#] -> Lookup[#, "MaxScore", 100] &, items], Total];
   itemWeight = Function[it, If[weights === Automatic, Lookup[it, "Weight", 1],
@@ -7053,10 +7724,12 @@ SourceVaultCourseGradebook[lecture_String, OptionsPattern[]] := Module[
   Catch[
   Map[Function[st, Module[{k = iCWRNormalizeID[Lookup[st, "StudentID", ""]],
       scores = <||>, counts = <||>, adj = <||>, pct = <||>, contrib = <||>, comps,
-      missing = {}, wsum = 0., acc = 0., total},
-    Scan[Function[it, Module[{v = Lookup[Lookup[it, "Scores", <||>], k, Missing["NotScored"]],
+      missing = {}, wsum = 0., acc = 0., total, team, sec},
+    team = Lookup[teamIdx, iCWRJoinKey[k], Missing["NoTeam"]];
+    sec = Lookup[secIdx, iCWRJoinKey[k], Missing["NoSection"]];
+    Scan[Function[it, Module[{v = iCWRItemScore[it, k, team],
         kk = iCWRKindOf[it], c, w = itemWeight[it], a, p},
-      c = iCWRItemCount[it, k, v];
+      c = If[iCWRTeamItemQ[it], iCWRTeamItemCount[it, team, v], iCWRItemCount[it, k, v]];
       scores[it["ItemId"]] = v;
       counts[it["ItemId"]] = c;
       a = iCWRAdjustedScore[v, c, base[kk]];
@@ -7080,7 +7753,8 @@ SourceVaultCourseGradebook[lecture_String, OptionsPattern[]] := Module[
         iCWRRoundTo[raw, rnd]],
       Missing["NoScores"]];
     <|"StudentID" -> Lookup[st, "StudentID", ""], "StudentName" -> Lookup[st, "StudentName", ""],
-      "Status" -> Lookup[st, "Status", "Enrolled"], "Scores" -> scores,
+      "Status" -> Lookup[st, "Status", "Enrolled"], "Section" -> sec, "Team" -> team,
+      "Scores" -> scores,
       "Counts" -> counts, "Adjusted" -> adj, "Converted" -> pct,
       "Contributions" -> contrib, "Components" -> comps,
       "MissingItems" -> missing, "WeightUsed" -> wsum, "Total" -> total|>]], students],
@@ -7106,13 +7780,17 @@ Options[SourceVaultCourseGradebookView] = Join[Options[SourceVaultCourseGradeboo
 
 (* View / Export 共通の表: <|"Rows" -> {<|列->値..|>..}, "Keys" -> 列名, "FailRows" -> 行番号|> *)
 iCWRGradebookViewTable[lecture_String, opts___] := Module[
-  {rows, thr, bg, tr, table, failIdx},
+  {rows, thr, bg, tr, table, failIdx, showGroups},
   rows = SourceVaultCourseGradebook[lecture,
     Sequence @@ FilterRules[{opts}, Options[SourceVaultCourseGradebook]]];
   If[!ListQ[rows], Return[rows]];
   {thr, bg, tr} = OptionValue[SourceVaultCourseGradebookView, {opts},
     {"FailBelow", "FailBackground", "TotalRound"}];
+  (* グループ・班のある科目だけ Section / Team 列を出す (他の科目の列は変えない) *)
+  showGroups = AnyTrue[rows, StringQ[Lookup[#, "Section", Null]] || StringQ[Lookup[#, "Team", Null]] &];
   table = Map[Join[KeyTake[#, {"StudentID", "StudentName", "Status"}],
+    If[showGroups, <|"Section" -> Replace[Lookup[#, "Section", "-"], _Missing -> "-"],
+      "Team" -> Replace[Lookup[#, "Team", "-"], _Missing -> "-"]|>, <||>],
     Map[If[MissingQ[#], "-", #] &, #["Scores"]],
     Lookup[#, "Components", <||>],
     <|"Total" -> If[IntegerQ[tr], iCWRRoundHalfUp[#["Total"], tr], #["Total"]]|>] &, rows];
@@ -7346,9 +8024,13 @@ iCWSGradesPath[lecture_String] := With[{r = iCWRStoreRoot[]},
 iCWSGradesRec[lecture_String] := Module[{p = iCWSGradesPath[lecture], rec},
   If[!StringQ[p], Return[$Failed]];
   rec = iEXReadWXF[p];
-  If[AssociationQ[rec], rec,
-    <|"Kind" -> "CourseSummaryGrades", "Lecture" -> lecture,
-      "PrivacyLevel" -> 1.0, "Grades" -> <||>|>]];
+  Which[
+    AssociationQ[rec], rec,
+    MatchQ[rec, Missing["NotFound", ___]],
+      <|"Kind" -> "CourseSummaryGrades", "Lecture" -> lecture,
+        "PrivacyLevel" -> 1.0, "Grades" -> <||>|>,
+    (* 読めないときは空から作り直さない (2026-11-30) *)
+    True, iEXFail["SummaryGradesUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
 
 iCWSSaveGrades[lecture_String, rec_Association] := With[{p = iCWSGradesPath[lecture]},
   If[!StringQ[p], $Failed, iEXWriteWXF[p, Join[rec, <|"Updated" -> iEXNowIso[]|>]]]];
@@ -7403,7 +8085,7 @@ SourceVaultCourseSummarySetLateScores[lecture_String, studentID_,
     Return[iEXFail["BadFactor", "Factor" -> factor,
       "Hint" -> "減点率は 0〜1 (例 0.7 = 3 割減点)"]]];
   rec = iCWSGradesRec[lecture];
-  If[!AssociationQ[rec], Return[iEXFail["RootUnresolved"]]];
+  If[!AssociationQ[rec], Return[If[FailureQ[rec], rec, iEXFail["RootUnresolved"]]]];
   late = Lookup[rec, "Late", <||>];
   mine = Lookup[late, nid, <||>];
   KeyValueMap[Function[{k, v}, Module[{desc = iCWSLateDescKey[k]},
@@ -7504,6 +8186,7 @@ SourceVaultCourseSummaryGrade[lecture_String, desc_String, OptionsPattern[]] := 
   If[Lookup[graded, "Status", ""] =!= "OK",
     Return[Join[<|"Lecture" -> lecture, "ReportDesc" -> desc, "RunURI" -> uri|>, graded]]];
   rec = iCWSGradesRec[lecture];
+  If[!AssociationQ[rec], Return[If[FailureQ[rec], rec, iEXFail["RootUnresolved"]]]];
   grades = Lookup[rec, "Grades", <||>];
   grades[desc] = <|
     "AnnotationRef" -> graded["GradeAnnotationRef"], "RunURI" -> uri,
@@ -8015,7 +8698,20 @@ $iEXPrivacyPrivate = {
   {"SourceVaultCourseImportCerezoQuizScores", "Result"},
   {"SourceVaultCourseSummarySetLateScores", "Result"},
   {"SourceVaultCourseSummaryLateScores", "Result"},
-  {"SourceVaultCourseStudentScoreView", "View"}};
+  {"SourceVaultCourseStudentScoreView", "View"},
+  (* グループ・班 (名簿) と班の課題 (2026-11-30) *)
+  {"SourceVaultCourseSectionsRegister", "Result"},
+  {"SourceVaultCourseImportCerezoGroups", "Result"},
+  {"SourceVaultCourseTeamsRegister", "Result"},
+  {"SourceVaultCourseGroups", "Result"},
+  {"SourceVaultCourseGroupsView", "View"},
+  {"SourceVaultCourseTeams", "Result"},
+  {"SourceVaultCourseTeamOf", "Result"},
+  {"SourceVaultCourseSetTeamScores", "Result"},
+  {"SourceVaultCourseAssignmentStatus", "Result"},
+  {"SourceVaultCourseAssignmentStatusView", "View"},
+  {"SourceVaultCourseTeamSubmissions", "Result"},
+  {"SourceVaultCourseImportCerezoGrades", "Result"}};
 
 iEXRegisterPrivacyContracts[] :=
   Quiet@Check[

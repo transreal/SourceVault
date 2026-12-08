@@ -64,6 +64,8 @@ Quiet[ClearAll[
   "SourceVault`SourceVaultResolveModelForPromptRouter",
   "SourceVault`SourceVaultPromptReprocessPlan",
   "SourceVault`SourceVaultProposePromptRoute",
+  "SourceVault`SourceVaultSchedulePromptQ",
+  "SourceVault`SourceVaultPromptRequestQ",
   "SourceVault`SourceVaultClassifyProviderTrustDomain",
   "SourceVault`SaveLastPrompt",
   "SourceVault`AddPromptMemo",
@@ -244,6 +246,12 @@ SourceVaultResolveModelForPromptRouter::usage =
 
 SourceVaultPromptReprocessPlan::usage =
   "SourceVaultPromptReprocessPlan[opts] scans the PromptRoute registry for stale routes (schema / registry version mismatch, or RouteIds named in the StaleRouteIds option) and returns a read-only reprocessing plan (spec 14.2 / 14.3). Each stale route is classified by policy: a ReadOnly FunctionRoute is AutoRecomputable, an Intent route is OnDemandRefresh, and a WorkflowRoute is NeedsApproval. It builds the plan only -- it never reprocesses anything.";
+
+SourceVaultPromptRequestQ::usage =
+  "SourceVaultPromptRequestQ[prompt_String, intent_String] gives True when the prompt is that fixed request and nothing else, False when it merely contains the words of the request inside another one, and Missing[\"UnknownIntent\"] for an unknown intent. intent: \"Schedule\" | \"NewNotebook\" | \"NewMail\" | \"RefreshSummary\". Deterministic, no data access. Used by SourceVaultProposePromptRoute, SourceVaultResolvePromptRoute and the natural dispatch of ClaudeEval.";
+
+SourceVaultSchedulePromptQ::usage =
+  "SourceVaultSchedulePromptQ[prompt_String] is SourceVaultPromptRequestQ[prompt, \"Schedule\"]: True when the prompt asks for the schedule itself (a schedule noun with only dates, narrowing words, view verbs and topic nouns around it).";
 
 SourceVaultProposePromptRoute::usage =
   "SourceVaultProposePromptRoute[prompt_String, opts] is the ClaudeEval-facing PromptRouter API (spec v11 5.3). It resolves a schedule prompt to an UNEVALUATED proposal expression -- HoldComplete[SourceVaultUpcomingSchedule[..., \"FilterSpec\" -> <|...|>]] -- and returns a PromptRouteProposal Association carrying it under \"ProposedExpression\". It never evaluates the expression; the ClaudeEval bridge passes only that field to the Runtime for head-based validation. A non-schedule prompt yields Status NotDispatched.";
@@ -636,6 +644,10 @@ SourceVaultResolvePromptRoute[prompt_String,
       SourceVaultResolvePromptRoute, {opts}];
     routes = iSVPRLoadPromptRoutes[];
     If[!ListQ[routes], routes = {}];
+    (* 2026-12-02: a prompt that only mentions the words of a built-in
+       schedule / agenda / new-notebook route must not reach it (keyword
+       and lexical match) *)
+    routes = iSVPREligibleRoutes[prompt, routes];
     params = iSVPRExtractParameters[prompt];
     If[!AssociationQ[params], params = <||>];
 
@@ -3370,6 +3382,280 @@ iSVPRProposeFunctionRoute[prompt_String] :=
   ];
 iSVPRProposeFunctionRoute[_] := Missing["BadPrompt"];
 
+(* ----- is the prompt a request for the schedule itself? (2026-12-02) -----
+   Until now every prompt that merely CONTAINED "\:4e88\:5b9a" / "\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb" /
+   schedule was answered with the agenda. "\:30cf\:30a4\:30d6\:30ea\:30c3\:30c9\:3092\:4e88\:5b9a\:3055\:308c\:3066\:3044\:308b\:7814\:7a76\:4f1a\:306b\:306f\:2026
+   univ\:306e\:30e1\:30fc\:30eb\:304b\:3089\:305d\:306e\:30e1\:30fc\:30eb\:3092\:691c\:7d22\:3057\:3066\:307b\:3057\:3044" (a mail search) opened the agenda,
+   and the user had no way to get the request through. A missed schedule
+   prompt still reaches the LLM, which can call the agenda; a wrongly
+   captured prompt is a dead end. So the test is the shape of the request:
+
+     head + schedule noun + tail
+
+   tail: view verbs, polite endings, dates, narrowing words only ("\:3092\:898b\:305b\:3066",
+         "\:306e\:3046\:3061Todo\:304c\:6b8b\:3063\:3066\:3044\:308b\:3082\:306e\:3092"). Anything else ("\:3092\:767b\:9332\:3057\:3066",
+         "\:8abf\:6574\:306e\:30e1\:30fc\:30eb") is another request -> False.
+   head: the same words, plus up to two topic nouns that modify the noun
+         ("\:6559\:52d9\:59d4\:54e1\:4f1a\:306e\:4e88\:5b9a"). A topic followed by another particle
+         ("\:30cf\:30a4\:30d6\:30ea\:30c3\:30c9\:3092\:4e88\:5b9a", "univ\:306e\:30e1\:30fc\:30eb\:304b\:3089\:2026\:4e88\:5b9a") -> False.
+
+   Shared by SourceVaultProposePromptRoute, SourceVaultResolvePromptRoute
+   and the natural dispatch of claudecode (weak call). The words are NFKC
+   normalized, lower case. No nested quantifier over free text: the word
+   list is removed first, then each remaining piece is matched once. *)
+$iSVPRScheduleRequestMaxLength = 80;
+
+(* English words are matched on word boundaries: "SourceVaultUpcomingSchedule",
+   "scheduler" and "reschedule" are not schedule nouns. *)
+iSVPRWordsRE[words_List] :=
+  "(?:" <> StringRiffle[
+    Map[StringReplace[#, c : ("$" | "." | "(" | ")") :> "\\" <> c] &,
+      Reverse[SortBy[words, StringLength]]], "|"] <> ")";
+
+$iSVPRScheduleNounRE = RegularExpression[
+  "\:4e88\:5b9a\:8868|\:4e88\:5b9a|\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb\:8868|\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb|\:30a2\:30b8\:30a7\:30f3\:30c0|\:30ce\:30fc\:30c8\:30d6\:30c3\:30af|\:30bf\:30b9\:30af|" <>
+  "(?<![a-z0-9_$`])(?:schedules?|agenda|upcoming|notebooks?)(?![a-z0-9_`])"];
+
+(* event nouns: a topic in the head ("\:5408\:540c\:7814\:7a76\:4f1a\:306e\:4e88\:5b9a", "\:4f1a\:8b70\:4e88\:5b9a"), an
+   allowed word in the tail ("\:4e88\:5b9a\:3055\:308c\:3066\:3044\:308b\:4f1a\:8b70\:3092\:6559\:3048\:3066") *)
+$iSVPRScheduleEventWords = {"\:4f1a\:8b70", "\:8b1b\:7fa9", "\:6388\:696d", "\:30bc\:30df", "\:51fa\:5f35", "\:30a4\:30d9\:30f3\:30c8",
+  "\:30df\:30fc\:30c6\:30a3\:30f3\:30b0", "\:6253\:3061\:5408\:308f\:305b", "\:6253\:5408\:305b", "\:9762\:8ac7", "\:5b66\:4f1a", "\:7814\:7a76\:4f1a", "\:767a\:8868", "\:884c\:4e8b",
+  "\:7528\:4e8b", "\:7528\:4ef6", "\:7d04\:675f", "\:6765\:5ba2", "\:8a66\:9a13"};
+
+$iSVPRScheduleVocabRE = RegularExpression[
+  iSVPRWordsRE[{
+    (* schedule nouns and neighbours *)
+    "\:4e88\:5b9a\:8868", "\:4e88\:5b9a", "\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb\:8868", "\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb", "\:30a2\:30b8\:30a7\:30f3\:30c0", "\:30ab\:30ec\:30f3\:30c0\:30fc",
+    "\:65e5\:7a0b\:8868", "\:65e5\:7a0b", "\:30ce\:30fc\:30c8\:30d6\:30c3\:30af", "\:30ce\:30fc\:30c8", "\:30bf\:30b9\:30af", "\:30ea\:30de\:30a4\:30f3\:30c0\:30fc",
+    "\:30ea\:30b9\:30c8", "\:4e00\:89a7\:8868", "\:4e00\:89a7",
+    (* narrowing *)
+    "todo", "\:7de0\:3081\:5207\:308a", "\:7de0\:5207\:308a", "\:7de0\:5207", "\:3006\:5207\:308a", "\:3006\:5207", "\:3057\:3081\:304d\:308a", "\:671f\:9650", "\:671f\:65e5",
+    "\:30ec\:30d3\:30e5\:30fc", "\:898b\:76f4\:3057", "\:672a\:5b8c\:4e86", "\:5b8c\:4e86\:6e08\:307f", "\:5b8c\:4e86\:6e08", "\:5b8c\:4e86\:3057\:305f", "\:5b8c\:4e86",
+    "\:6b8b\:3063\:3066\:3044\:308b", "\:6b8b\:3063\:3066\:308b", "\:6b8b\:3063\:305f", "\:6b8b\:308a", "\:6b8b\:308b", "\:672a\:51e6\:7406", "\:672a\:7740\:624b",
+    "\:72b6\:614b", "\:4ee5\:4e0a", "\:4ee5\:4e0b", "\:4ee5\:5185", "\:672a\:6e80", "\:4ee5\:964d", "\:4ee5\:524d",
+    "$onwork", "\:4ed5\:4e8b", "\:696d\:52d9", "\:4f5c\:696d", "\:30d7\:30e9\:30a4\:30d9\:30fc\:30c8", "\:500b\:4eba", "\:81ea\:5206", "\:308f\:305f\:3057", "\:79c1",
+    "\:50d5", "\:307c\:304f", "\:5168\:90e8", "\:5168\:3066", "\:3059\:3079\:3066", "\:5168\:4f53", "\:5168\:54e1", "\:307f\:3093\:306a", "\:4e3b\:306a", "\:4e3b\:8981\:306a",
+    "\:91cd\:8981\:306a", "\:6700\:65b0", "\:76f4\:8fd1", "\:5f53\:9762", "\:8fd1\:3005", "\:3057\:3070\:3089\:304f", "\:4eca\:5f8c", "\:3053\:308c\:304b\:3089", "\:3053\:306e\:5148",
+    "\:73fe\:5728", "\:6b21\:56de", "\:6b21\:306e", "\:3053\:306e", "\:305d\:306e",
+    (* access level wording (claudecode parses the value) *)
+    "\:30d7\:30e9\:30a4\:30d0\:30b7\:30fc\:30ec\:30d9\:30eb", "\:30a2\:30af\:30bb\:30b9\:30ec\:30d9\:30eb", "\:6a5f\:5bc6\:30ec\:30d9\:30eb", "\:6a5f\:5bc6\:306a\:3057", "\:6a5f\:5bc6\:629c\:304d",
+    "\:6a5f\:5bc6\:3092\:9664\:304f", "\:6a5f\:5bc6\:3092\:9664\:3044\:305f", "\:6a5f\:5bc6\:3092\:9664\:3044\:3066", "\:975e\:6a5f\:5bc6", "\:516c\:958b\:306e\:307f",
+    (* view verbs, polite endings, question words *)
+    "\:8868\:793a", "\:898b\:305b\:3066", "\:898b\:305f\:3044", "\:898b\:308b", "\:898b\:3066", "\:6559\:3048\:3066", "\:51fa\:3057\:3066", "\:51fa\:529b", "\:793a\:3057\:3066",
+    "\:78ba\:8a8d", "\:77e5\:308a\:305f\:3044", "\:77e5\:3089\:305b\:3066", "\:958b\:3044\:3066", "\:958b\:304f", "\:307e\:3068\:3081\:3066", "\:307e\:3068\:3081", "\:53d6\:5f97",
+    "\:30ea\:30b9\:30c8\:30a2\:30c3\:30d7", "\:6319\:3052\:3066", "\:5217\:6319", "\:4e26\:3079\:3066", "\:304f\:3060\:3055\:3044", "\:4e0b\:3055\:3044", "\:304f\:308c", "\:304f\:308c\:308b",
+    "\:3082\:3089\:3048\:308b", "\:3082\:3089\:3048\:307e\:3059", "\:3082\:3089\:3048\:307e\:305b\:3093", "\:307b\:3057\:3044", "\:6b32\:3057\:3044", "\:304a\:9858\:3044\:3044\:305f\:3057\:307e\:3059",
+    "\:304a\:9858\:3044\:81f4\:3057\:307e\:3059", "\:304a\:9858\:3044\:3057\:307e\:3059", "\:304a\:9858\:3044", "\:983c\:307f\:307e\:3059", "\:983c\:3080", "\:3088\:308d\:3057\:304f",
+    "\:3044\:305f\:3060\:3051", "\:307e\:3059\:304b", "\:307e\:3059", "\:3067\:3059\:304b", "\:3067\:3059", "\:3067\:3059\:304c", "\:3067\:3057\:3087\:3046\:304b", "\:3060\:3063\:3051",
+    "\:307e\:305b\:3093\:304b", "\:306e\:3067\:3059\:304c", "\:3069\:3046\:306a\:3063\:3066\:3044\:308b", "\:3069\:3046\:306a\:3063\:3066\:308b", "\:3069\:3046\:306a\:3063\:3066", "\:3069\:3046",
+    "\:306a\:3063\:3066\:3044\:308b", "\:306a\:3063\:3066\:308b", "\:306a\:3063\:3066", "\:306a\:306b", "\:4f55", "\:306a\:3093", "\:3069\:3093\:306a", "\:3069\:306e", "\:3044\:3064",
+    "\:3042\:308a\:307e\:3059", "\:3042\:308b\:304b", "\:3042\:308b", "\:3082\:3046\:4e00\:5ea6", "\:518d\:5ea6", "\:3056\:3063\:3068", "\:7c21\:5358\:306b", "\:7c21\:6f54\:306b",
+    "\:3061\:3087\:3063\:3068", "\:3068\:308a\:3042\:3048\:305a", "\:3059\:3050",
+    "\:3055\:308c\:3066\:3044\:308b", "\:3057\:3066\:3044\:307e\:3059", "\:3057\:3066\:3044\:308b", "\:3057\:3066\:308b", "\:3055\:308c\:305f", "\:3057\:305f", "\:3059\:308b", "\:3057\:307e\:3059",
+    "\:3057\:305f\:3044", "\:3057\:3066",
+    (* glue *)
+    "\:306b\:3064\:3044\:3066", "\:306b\:95a2\:3059\:308b", "\:306b\:95a2\:3057\:3066", "\:3068\:3044\:3046", "\:3068\:3044\:3063\:305f", "\:3068\:3057\:3066", "\:306a\:3069", "\:3060\:3051",
+    "\:306e\:307f", "\:3046\:3061", "\:3082\:306e", "\:3053\:3068", "\:304b\:3089", "\:307e\:3067", "\:3088\:308a", "\:3063\:3066", "\:3068\:304b", "\:3064\:3044\:3066"}] <>
+  (* dates *)
+  "|(?:\:4eca\:65e5|\:672c\:65e5|\:660e\:65e5|\:3042\:3057\:305f|\:660e\:5f8c\:65e5|\:3042\:3055\:3063\:3066|\:6628\:65e5|\:4e00\:6628\:65e5|\:4eca\:9031\:672b|\:6765\:9031\:672b|\:9031\:672b|\:4eca\:9031|\:6765\:9031|\:518d\:6765\:9031|\:5148\:9031" <>
+  "|\:4eca\:6708\:672b|\:6765\:6708\:672b|\:6708\:672b|\:4eca\:6708|\:6765\:6708|\:518d\:6765\:6708|\:5148\:6708|\:5e74\:672b\:5e74\:59cb|\:5e74\:672b|\:5e74\:5ea6\:672b|\:5e74\:5185|\:4eca\:5e74\:5ea6|\:6765\:5e74\:5ea6|\:4eca\:5e74|\:6765\:5e74|\:6628\:5e74" <>
+  "|\:5348\:524d\:4e2d|\:5348\:524d|\:5348\:5f8c|\:5e73\:65e5|\:4f11\:65e5|\:795d\:65e5|\:9023\:4f11|\:571f\:65e5|[\:6708\:706b\:6c34\:6728\:91d1\:571f\:65e5]\:66dc\:65e5?|\:7fcc\:65e5|\:7fcc\:9031|\:7fcc\:6708)" <>
+  "(?:\:4e2d|\:5185|\:5206|\:3044\:3063\:3071\:3044|\:4ee5\:964d)*" <>
+  (* numbers with or without a unit: 3\:65e5\:9593 / 6\:6708 / 12/3 / \:4e00\:9031\:9593 / 3\:4ef6\:4ee5\:4e0a / 0.5 *)
+  "|(?:[0-9]+(?:[./:-][0-9]+)*|[\:4e00\:4e8c\:4e09\:56db\:4e94\:516d\:4e03\:516b\:4e5d\:5341]+)\\s*" <>
+  "(?:\:65e5\:9593|\:65e5\:5206|\:65e5\:5f8c|\:65e5|\:9031\:9593|\:9031|[\:304b\:30f6\:30b1\:30ab\:30f5]\:6708\:9593?|\:6708\:4e2d|\:6708\:5206|\:6708|\:5e74\:5ea6|\:5e74|\:6642\:9593|\:6642|\:5206\:9593|\:5206|\:4ef6)?" <>
+  "(?:\:304f\:3089\:3044|\:3050\:3089\:3044|\:307b\:3069|\:5f8c|\:9593|\:5206)*" <>
+  (* English *)
+  "|(?<![a-z0-9_$`])(?:show|give|tell|list|open|display|view|see|get|check|print|what|when|is|are|do|i|have" <>
+  "|me|my|our|all|the|a|an|for|of|on|in|from|to|and|with|please|can|you|any|today'?s?|tomorrow'?s?|this|next|week'?s?|month'?s?" <>
+  "|weeks|months|days?|upcoming|schedules?|agenda|calendar|notebooks?|todos?|tasks?|open|deadlines?|reviews?" <>
+  "|privacylevel|privacy|accesslevel|access|level|pl(?=[0-9]))(?![a-z_`])"];
+
+$iSVPRSchedulePunctRE = RegularExpression["[\\s\:3001\:3002,.!?;:\:30fb\:300c\:300d\:300e\:300f()\\[\\]\:3010\:3011\"'\:201c\:201d\:2018\:2019~\:2026-]+"];
+$iSVPRScheduleParticleRE = RegularExpression["[\:306e\:3092\:306f\:304c\:306b\:3067\:3068\:3078\:3082\:3084\:304b\:306d\:3088\:306a]+"];
+
+(* tail: nothing may remain *)
+iSVPRScheduleTailOKQ[tail_String] :=
+  Fold[StringReplace[#1, #2 -> ""] &,
+    StringReplace[
+      StringReplace[tail,
+        RegularExpression[iSVPRWordsRE[$iSVPRScheduleEventWords]] -> ""],
+      $iSVPRScheduleVocabRE -> ""],
+    {$iSVPRSchedulePunctRE, $iSVPRScheduleParticleRE}] === "";
+
+(* head: what remains must be topic nouns followed by the / and / comma *)
+iSVPRScheduleHeadOKQ[head_String] :=
+  Module[{h, pieces, topics},
+    h = StringTrim[head, $iSVPRSchedulePunctRE];
+    (* "\:4f1a\:8b70\:4e88\:5b9a": an event noun right before the schedule noun *)
+    If[StringEndsQ[h, $iSVPRScheduleEventWords], h = h <> "\:306e"];
+    pieces = StringSplit[
+      StringReplace[h, $iSVPRScheduleVocabRE -> "|"], "|"];
+    pieces = Select[
+      Map[StringTrim[#, $iSVPRSchedulePunctRE] &, pieces],
+      StringReplace[#, $iSVPRScheduleParticleRE -> ""] =!= "" &];
+    If[pieces === {}, Return[True, Module]];
+    If[!AllTrue[pieces, StringMatchQ[#, RegularExpression[
+        "[\:306e\:3092\:306f\:304c\:306b\:3067\:3068\:3078\:3082\:3084]*(?:[^\:3041-\:3093\:3001\:3002\:30fb\\s]{1,12}(?:\:306e|\:3068|\:3084|\:30fb|\:3001))+"]] &],
+      Return[False, Module]];
+    topics = Flatten[Map[
+      StringCases[#, RegularExpression["[^\:3041-\:3093\:3001\:3002\:30fb\\s]+"]] &, pieces]];
+    Length[topics] <= 2];
+
+(* ----- the same test for the other fixed requests (2026-12-02) -----
+   "\:65b0\:898f\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306e\:4f5c\:308a\:65b9\:3092\:8aac\:660e\:3057\:3066" opened a new notebook, "\:65b0\:7740\:30e1\:30fc\:30eb\:306e\:901a\:77e5\:3092
+   \:6b62\:3081\:308b\:65b9\:6cd5\:3092\:6559\:3048\:3066" fetched mail, "\:3053\:306e\:8ad6\:6587\:306e\:6982\:8981\:3092\:66f4\:65b0\:3057\:305f\:306e\:3067\:8aad\:3093\:3067" regenerated
+   the summaries of every notebook: all three were bare word matches too.
+   Each intent has its own words, because a word that is harmless for one is
+   another request for the next ("\:65b0\:898f\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306e\:4e00\:89a7\:3092\:898b\:305b\:3066" creates nothing). *)
+
+(* polite endings shared by the intents below *)
+$iSVPRPoliteWords = {"\:304f\:3060\:3055\:3044", "\:4e0b\:3055\:3044", "\:304f\:308c", "\:304f\:308c\:308b", "\:3082\:3089\:3048\:308b", "\:3082\:3089\:3048\:307e\:3059",
+  "\:3082\:3089\:3048\:307e\:305b\:3093", "\:307b\:3057\:3044", "\:6b32\:3057\:3044", "\:304a\:9858\:3044\:3044\:305f\:3057\:307e\:3059", "\:304a\:9858\:3044\:81f4\:3057\:307e\:3059",
+  "\:304a\:9858\:3044\:3057\:307e\:3059", "\:304a\:9858\:3044", "\:983c\:307f\:307e\:3059", "\:983c\:3080", "\:3088\:308d\:3057\:304f", "\:3044\:305f\:3060\:3051", "\:307e\:3059\:304b",
+  "\:307e\:305b\:3093\:304b", "\:3067\:3059", "\:306e\:3067\:3059\:304c", "\:3061\:3087\:3063\:3068", "\:3068\:308a\:3042\:3048\:305a", "\:3059\:3050", "\:4eca\:3059\:3050", "\:307e\:305a",
+  "\:3082\:3046\:4e00\:5ea6", "\:518d\:5ea6"};
+$iSVPRNumberRE =
+  "|(?:[0-9]+(?:[./:-][0-9]+)*|[\:4e00\:4e8c\:4e09\:56db\:4e94\:516d\:4e03\:516b\:4e5d\:5341]+)\\s*" <>
+  "(?:\:65e5\:9593|\:65e5\:5206|\:65e5|\:9031\:9593|\:9031|[\:304b\:30f6\:30b1\:30ab\:30f5]\:6708\:9593?|\:6708\:4e2d|\:6708\:5206|\:6708|\:5e74\:5ea6|\:5e74|\:6642\:9593|\:6642|\:5206\:9593|\:5206|\:4ef6\:5206|\:4ef6|\:901a|\:3064)?" <>
+  "(?:\:304f\:3089\:3044|\:3050\:3089\:3044|\:307b\:3069|\:4ee5\:4e0a|\:4ee5\:5185|\:307e\:3067|\:524d|\:5f8c|\:9593)*";
+iSVPRIntentEnRE[words_String] :=
+  "|(?<![a-z0-9_$`])(?:" <> words <> ")(?![a-z0-9_`])";
+
+(* only the given words, particles and punctuation remain -> True *)
+iSVPROnlyWordsQ[text_String, vocabRE_, particleRE_] :=
+  StringReplace[
+    StringReplace[StringReplace[text, vocabRE -> ""],
+      $iSVPRSchedulePunctRE -> ""], particleRE -> ""] === "";
+
+(* --- new notebook: precise. \:306b / \:306f / \:304c / \:3067 are not removed from the tail
+   ("\:2026\:306b\:4eca\:65e5\:306e\:4e88\:5b9a\:3092\:66f8\:3044\:3066", "\:2026\:3092\:4f5c\:308b\:306b\:306f" are other requests); the head may name
+   a purpose only ("\:6559\:52d9\:59d4\:54e1\:4f1a\:7528\:306e"), because "\:30d5\:30a9\:30eb\:30c0\:306e\:65b0\:3057\:3044\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:3092\:958b\:3044\:3066"
+   asks for an existing one. --- *)
+$iSVPRNewNotebookNounRE = RegularExpression[
+  "\:65b0\:898f\:306e?\\s*\:30ce\:30fc\:30c8\:30d6\:30c3\:30af|\:65b0\:3057\:3044\\s*\:30ce\:30fc\:30c8\:30d6\:30c3\:30af|\:65b0\:898f\\s*notebook|(?<![a-z0-9_])new notebook(?![a-z0-9_])"];
+$iSVPRNewNotebookTailRE = RegularExpression[
+  iSVPRWordsRE[Join[$iSVPRPoliteWords, {
+    "\:65b0\:898f\:4f5c\:6210", "\:4f5c\:6210\:3057\:3066", "\:4f5c\:6210\:3057\:305f\:3044", "\:4f5c\:6210\:3059\:308b", "\:4f5c\:6210\:305b\:3088", "\:4f5c\:6210", "\:4f5c\:3063\:3066", "\:4f5c\:308a\:305f\:3044",
+    "\:4f5c\:308a\:307e\:3057\:3087\:3046", "\:4f5c\:308d\:3046", "\:4f5c\:308c", "\:4f5c\:308b", "\:751f\:6210\:3057\:3066", "\:751f\:6210\:3059\:308b", "\:751f\:6210", "\:7528\:610f\:3057\:3066", "\:7528\:610f\:3059\:308b",
+    "\:7528\:610f", "\:958b\:3044\:3066", "\:958b\:304d\:305f\:3044", "\:958b\:304f", "\:958b\:3051", "\:51fa\:3057\:3066", "\:7acb\:3061\:4e0a\:3052\:3066", "\:3057\:305f\:3044", "\:3057\:3066",
+    "\:3072\:3068\:3064", "\:4e00\:3064", "\:4e00\:518a", "\:4eca\:65e5\:306e\:65e5\:4ed8\:3067", "\:672c\:65e5\:306e\:65e5\:4ed8\:3067", "\:4eca\:65e5", "\:672c\:65e5",
+    "\:30c6\:30f3\:30d7\:30ec\:30fc\:30c8\:304b\:3089", "\:30c6\:30f3\:30d7\:30ec\:30fc\:30c8\:3067"}]] <>
+  $iSVPRNumberRE <> iSVPRIntentEnRE["please|for me|now"]];
+$iSVPRNewNotebookHeadRE = RegularExpression[
+  iSVPRWordsRE[{"\:4eca\:65e5", "\:672c\:65e5", "\:660e\:65e5", "\:3061\:3087\:3063\:3068", "\:3068\:308a\:3042\:3048\:305a", "\:307e\:305a", "\:3067\:306f", "\:3058\:3083\:3042",
+    "\:30c6\:30f3\:30d7\:30ec\:30fc\:30c8\:304b\:3089", "\:30c6\:30f3\:30d7\:30ec\:30fc\:30c8\:3067", "\:3059\:3050", "\:4eca\:3059\:3050", "\:4eca"}] <>
+  iSVPRIntentEnRE["please|create|make|open|give|me|can|you|a|an|the|today"]];
+iSVPRNewNotebookHeadOKQ[head_String] :=
+  Module[{h},
+    h = StringReplace[StringReplace[head, $iSVPRNewNotebookHeadRE -> ""],
+      $iSVPRSchedulePunctRE -> ""];
+    StringMatchQ[h, RegularExpression[
+      "[\:306e\:3092\:306f\:306b\:3082]*(?:[^\:3041-\:3093\:3001\:3002]{1,16}(?:\:7528\:306e?|\:306e\:305f\:3081\:306e))?"]]];
+
+(* --- new mail: the fetch must not reach the LLM (a synchronous fetch blocks
+   the front end), so ordinary wordings of "fetch / show the new mail" stay
+   here; other requests about new mail (reply, delete, notify, search for a
+   topic) go to the LLM. --- *)
+$iSVPRNewMailNounRE = RegularExpression[
+  "\:65b0\:7740\:30e1\:30fc\:30eb|\:30e1\:30fc\:30eb\:306e\:65b0\:7740|\:65b0\:7740\:306e\:30e1\:30fc\:30eb|(?<![a-z0-9_])(?:new e?mails?|unread mails?)(?![a-z0-9_])"];
+$iSVPRNewMailTailRE = RegularExpression[
+  (* a mailbox named after the noun: "\:2026\:3092univ\:304b\:3089", "(univ)", "in univ" *)
+  "(?<![a-z0-9_])(?:in|from) [a-z][a-z0-9_.-]*|[a-z][a-z0-9_.-]*\:304b\:3089|\\([a-z][a-z0-9_.-]*\\)|" <>
+  iSVPRWordsRE[Join[$iSVPRPoliteWords, {
+    "\:53d6\:5f97", "\:53d7\:4fe1", "\:53d6\:308a\:8fbc\:3093\:3067", "\:53d6\:308a\:8fbc\:307f", "\:53d6\:308a\:8fbc\:3080", "\:8aad\:307f\:8fbc\:3093\:3067", "\:8aad\:307f\:8fbc\:307f", "\:8aad\:307f\:8fbc\:3080",
+    "\:30c0\:30a6\:30f3\:30ed\:30fc\:30c9", "\:30c1\:30a7\:30c3\:30af", "\:78ba\:8a8d", "\:66f4\:65b0", "\:8868\:793a", "\:4e00\:89a7", "\:30ea\:30b9\:30c8", "\:898b\:305b\:3066", "\:898b\:305f\:3044",
+    "\:898b\:308b", "\:898b\:3066", "\:6559\:3048\:3066", "\:51fa\:3057\:3066", "\:51fa\:529b", "\:8abf\:3079\:3066", "\:77e5\:308a\:305f\:3044", "\:958b\:3044\:3066", "\:958b\:304f", "\:307e\:3068\:3081\:3066",
+    "\:307e\:3068\:3081", "\:8981\:7d04\:4ed8\:304d", "\:8981\:7d04", "\:6982\:8981\:4ed8\:304d", "\:6982\:8981", "\:672c\:6587", "\:4ef6\:540d", "\:5dee\:51fa\:4eba", "\:4ed8\:3051\:3066", "\:3064\:3051\:3066", "\:4ed8\:304d\:3067",
+    "\:4ed8\:304d", "\:91cd\:8981\:5ea6", "\:91cd\:8981\:306a", "\:91cd\:8981", "\:512a\:5148\:5ea6", "\:9ad8\:3044", "\:9806\:756a", "\:9806", "\:4e26\:3079\:3066", "\:65b0\:3057\:3044", "\:6700\:65b0", "\:76f4\:8fd1",
+    "\:4ef6\:6570", "\:4ef6", "\:4e0a\:4f4d", "\:672a\:8aad", "\:5168\:90e8", "\:5168\:3066", "\:3059\:3079\:3066", "\:4eca\:65e5", "\:672c\:65e5", "\:6628\:65e5", "\:4eca\:9031", "\:4eca\:6708",
+    "\:53d7\:4fe1\:7bb1", "\:30e1\:30fc\:30eb\:30dc\:30c3\:30af\:30b9", "\:30e1\:30fc\:30eb", "\:3082\:306e", "\:3060\:3051", "\:306e\:307f", "\:304b\:3089", "\:307e\:3067", "\:4ee5\:964d", "\:3046\:3061",
+    "\:6765\:3066\:3044\:308b", "\:6765\:3066\:308b", "\:6765\:3066", "\:5c4a\:3044\:3066\:3044\:308b", "\:5c4a\:3044\:3066\:308b", "\:5c4a\:3044\:3066", "\:3042\:308b\:304b", "\:3042\:308a\:307e\:3059", "\:3042\:308b", "\:3042\:308c\:3070",
+    "\:4f55", "\:3069\:3093\:306a", "\:3057\:3066\:3044\:308b", "\:3057\:305f\:3044", "\:3057\:3066", "\:3059\:308b", "\:305b\:3088", "\:3057\:3066\:4e0b\:3055\:3044", "\:3068\:3044\:3046", "\:306b\:3064\:3044\:3066",
+    "\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306b", "\:30bb\:30eb\:306b", "\:3053\:306e", "\:305d\:306e"}]] <>
+  $iSVPRNumberRE <>
+  iSVPRIntentEnRE["please|for|me|show|list|in|from|of|the|my|and|view|check|fetch|get|today|latest|summary|summaries"]];
+$iSVPRNewMailHeadRE = RegularExpression[
+  iSVPRWordsRE[{"\:4eca\:65e5\:5c4a\:3044\:305f", "\:4eca\:65e5", "\:672c\:65e5", "\:6628\:65e5", "\:4eca\:9031", "\:6700\:65b0\:306e", "\:3053\:306e", "\:305d\:306e", "\:3061\:3087\:3063\:3068",
+    "\:3068\:308a\:3042\:3048\:305a", "\:307e\:305a", "\:3059\:3050", "\:4eca\:3059\:3050", "\:3067\:306f", "\:3058\:3083\:3042", "\:79c1\:306e", "\:308f\:305f\:3057\:306e", "\:81ea\:5206\:306e", "\:3042\:3066", "\:5b9b\:3066"}] <>
+  $iSVPRNumberRE <>
+  iSVPRIntentEnRE["please|show|list|check|fetch|get|see|view|me|my|the|any|all|is|there|are|do|i|have|for|from|in|of|what"]];
+iSVPRNewMailHeadOKQ[head_String] :=
+  Module[{h},
+    If[StringLength[head] > 40 || StringContainsQ[head, RegularExpression["[\:3002!?\\n]"]],
+      Return[False, Module]];
+    h = StringTrim[
+      StringReplace[head, {$iSVPRNewMailHeadRE -> " ", RegularExpression["[\:300c\:300d\:300e\:300f()\\[\\]]"] -> " "}]];
+    StringMatchQ[h, RegularExpression[
+      "[\:306e\:3092\:306f\:304c\:306b\:3067\:3068\:3078\:3082\:3084\:3001\\s]*(?:[^\:3041-\:3093\:3001\:3002\\s]+(?:\:304b\:3089\:306e|\:304b\:3089|\:3042\:3066\:306e|\:5b9b\:3066\:306e|[\:306e\:3092\:306f\:304c\:306b\:3067\:3068\:3078\:3082\:3084\:3001\\s])+)*(?:[^\:3041-\:3093\:3001\:3002\\s]+)?"]] &&
+    Length[StringCases[h, RegularExpression["[^\:3041-\:3093\:3001\:3002\\s]+"]]] <= 4];
+
+(* --- refresh all notebook summaries: a long batch over every notebook, so
+   the prompt must name nothing but notebooks / the whole scope. A topic
+   ("\:3053\:306e\:8ad6\:6587\:306e\:6982\:8981\:3092\:66f4\:65b0", "\:30e1\:30fc\:30eb\:306e\:6982\:8981\:3092\:66f4\:65b0") is another request. --- *)
+$iSVPRRefreshSummaryNounRE = RegularExpression[
+  "(?:\:6982\:8981|\:8981\:7d04)(?:\:3092|\:306e)(?:\:66f4\:65b0|\:518d\:751f\:6210)|\:8981\:7d04\:3057\:76f4|" <>
+  "(?<![a-z0-9_])(?:refresh|regenerate)(?: all)?(?: the)? summar(?:y|ies)(?![a-z0-9_])|(?<![a-z0-9_])summarize all(?![a-z0-9_])"];
+$iSVPRRefreshSummaryWords = {"\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:30ea\:30b9\:30c8", "\:30ce\:30fc\:30c8\:30d6\:30c3\:30af", "\:30ce\:30fc\:30c8", "$onwork", "$packagedirectory",
+  "\:4ed5\:4e8b", "\:696d\:52d9", "\:4f5c\:696d", "\:4e88\:5b9a\:8868", "\:4e88\:5b9a", "\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb", "\:30bf\:30b9\:30af", "\:4e00\:89a7", "\:30ea\:30b9\:30c8", "\:5168\:90e8", "\:5168\:3066",
+  "\:3059\:3079\:3066", "\:5168\:4f53", "\:5168", "\:4eca\:65e5", "\:4eca\:9031", "\:4eca\:6708"};
+$iSVPRRefreshSummaryTailRE = RegularExpression[
+  iSVPRWordsRE[Join[$iSVPRPoliteWords, $iSVPRRefreshSummaryWords, {
+    "\:3057\:3066\:304a\:3044\:3066", "\:3057\:3066\:307b\:3057\:3044", "\:3057\:305f\:3044", "\:3057\:3066", "\:3059\:308b", "\:305b\:3088", "\:3059", "\:5b9f\:884c"}]] <>
+  iSVPRIntentEnRE["please|for|of|in|the|my|all|notebooks?|notes?"]];
+$iSVPRRefreshSummaryHeadRE = RegularExpression[
+  iSVPRWordsRE[Join[$iSVPRRefreshSummaryWords, {"\:5404", "\:3061\:3087\:3063\:3068", "\:3068\:308a\:3042\:3048\:305a", "\:307e\:305a", "\:3059\:3050", "\:4eca\:3059\:3050",
+    "\:3082\:3046\:4e00\:5ea6", "\:518d\:5ea6", "\:53e4\:3044", "\:672a\:751f\:6210\:306e"}]] <>
+  iSVPRIntentEnRE["please|for|of|in|the|my|all|notebooks?|notes?|can|you"]];
+
+(* intent -> the three parts. Particles of a precise tail leave \:306b / \:306f / \:304c / \:3067
+   in place: they turn the noun into the place or condition of another request. *)
+$iSVPRPreciseParticleRE = RegularExpression["[\:3092\:306e\:3082\:306d\:3088\:306a\:3068]+"];
+iSVPRIntentSpec["Schedule"] := <|"Noun" -> $iSVPRScheduleNounRE,
+  "Head" -> iSVPRScheduleHeadOKQ, "Tail" -> iSVPRScheduleTailOKQ|>;
+iSVPRIntentSpec["NewNotebook"] := <|"Noun" -> $iSVPRNewNotebookNounRE,
+  "Head" -> iSVPRNewNotebookHeadOKQ,
+  "Tail" -> (iSVPROnlyWordsQ[#, $iSVPRNewNotebookTailRE, $iSVPRPreciseParticleRE] &)|>;
+iSVPRIntentSpec["NewMail"] := <|"Noun" -> $iSVPRNewMailNounRE,
+  "Head" -> iSVPRNewMailHeadOKQ,
+  "Tail" -> (iSVPROnlyWordsQ[#, $iSVPRNewMailTailRE, $iSVPRScheduleParticleRE] &)|>;
+iSVPRIntentSpec["RefreshSummary"] := <|"Noun" -> $iSVPRRefreshSummaryNounRE,
+  "Head" -> (iSVPROnlyWordsQ[#, $iSVPRRefreshSummaryHeadRE, $iSVPRScheduleParticleRE] &),
+  "Tail" -> (iSVPROnlyWordsQ[#, $iSVPRRefreshSummaryTailRE, $iSVPRPreciseParticleRE] &)|>;
+iSVPRIntentSpec[_] := Missing["UnknownIntent"];
+
+iSVPRRequestQ[prompt_String, intent_] :=
+  Module[{spec = iSVPRIntentSpec[intent], t, pos},
+    If[!AssociationQ[spec], Return[spec, Module]];
+    t = StringTrim[ToLowerCase[CharacterNormalize[prompt, "NFKC"]]];
+    If[t === "" || StringLength[t] > $iSVPRScheduleRequestMaxLength,
+      Return[False, Module]];
+    pos = StringPosition[t, spec["Noun"], 1];
+    If[pos === {}, Return[False, Module]];
+    TrueQ[spec["Tail"][StringDrop[t, pos[[1, 2]]]] &&
+      spec["Head"][StringTake[t, pos[[1, 1]] - 1]]]];
+
+SourceVaultPromptRequestQ[prompt_String, intent_String] :=
+  iSVPRRequestQ[prompt, intent];
+SourceVaultPromptRequestQ[_, _] := False;
+SourceVaultSchedulePromptQ[prompt_String] :=
+  iSVPRRequestQ[prompt, "Schedule"];
+SourceVaultSchedulePromptQ[___] := False;
+
+(* the built-in keyword routes take part in matching only when the prompt is
+   that request ("\:4f1a\:8b70\:306e\:30a2\:30b8\:30a7\:30f3\:30c0\:3092\:4f5c\:6210\:3057\:3066" must not open the agenda). Decided
+   by RouteId: a route the owner registered with words of their own is not
+   touched, whatever function it calls. *)
+$iSVPRSeedRouteIntent = <|
+  "seed-sourcevault-upcoming-schedule-v1" -> "Schedule",
+  "seed-sourcevault-routine-agenda-v1" -> "Schedule",
+  "seed-function-newnotebook-v1" -> "NewNotebook"|>;
+iSVPREligibleRoutes[prompt_String, routes_List] :=
+  Select[routes, Function[route,
+    With[{intent = If[AssociationQ[route],
+        Lookup[$iSVPRSeedRouteIntent, Lookup[route, "RouteId", ""], None], None]},
+      intent === None || iSVPRRequestQ[prompt, intent]]]];
+
 (* ----- R9 agenda preference (2026-07-17) -----
    A plain schedule prompt ("\:4eca\:65e5\:306e\:4e88\:5b9a" etc.) opens the unified daily
    agenda (calendar + notebook deadlines + actionable mails,
@@ -3439,14 +3725,17 @@ SourceVaultProposePromptRoute[prompt_String,
           scopeSym, proposal, anchorNote, fnProposal},
     (* schedule prompts. \:300c\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:30ea\:30b9\:30c8\:300d\:5358\:72ec\:3067\:3082\:5165\:308b
        (R9: \:5f93\:6765\:30c0\:30c3\:30b7\:30e5\:30dc\:30fc\:30c9\:3092\:4e00\:767a\:8d77\:52d5\:3059\:308b\:5206\:304b\:308a\:3084\:3059\:3044\:5165\:53e3) *)
-    isSchedule = StringContainsQ[prompt,
+    (* 2026-12-02: the schedule words alone are not enough; the prompt must
+       ask for the schedule itself (SourceVaultSchedulePromptQ) *)
+    isSchedule = SourceVaultSchedulePromptQ[prompt] && (
+      StringContainsQ[prompt,
       "\:30b9\:30b1\:30b8\:30e5\:30fc\:30eb"] ||
       StringContainsQ[prompt, "\:4e88\:5b9a"] ||
       StringContainsQ[ToLowerCase[prompt], "schedule"] ||
       StringContainsQ[prompt, "\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:30ea\:30b9\:30c8"] ||
       StringContainsQ[ToLowerCase[prompt], "notebook list"] ||
       (* \:300c\:4eca\:65e5\:306e\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:300d\:300c\:4eca\:9031\:306e\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:300d\:7b49 (2026-07-22) *)
-      iSVPRNotebookWindowPromptQ[prompt];
+      iSVPRNotebookWindowPromptQ[prompt]);
     If[!isSchedule,
       (* \:30b9\:30b1\:30b8\:30e5\:30fc\:30eb\:4ee5\:5916\:306f seed route \:30c6\:30fc\:30d6\:30eb (SourceVaultResolvePromptRoute) \:3067
          \:89e3\:6c7a\:3092\:8a66\:307f\:308b\:3002Function route \:304c\:78ba\:5b9a\:3057\:3001\:305d\:306e FunctionId \:304c allowlist \:3067

@@ -111,6 +111,19 @@ SourceVaultMailStructThread::usage =
   "SourceVaultMailStructThread[sessionId, opts] はキャッシュから 1 session の詳細 (current/historical digest) を返す。" <>
   "CloudSafe->True で私的メールを含む session は Released->False。opts \"CloudSafe\"(True)。";
 
+(* ---- B2 (2026-11-30): サービスでは MCP の要求の経路で作らない (ドキュメント/sourcevault_mailstruct_build_offpath_spec_v0_1.md) ---- *)
+$SourceVaultMailStructDeferBuild::usage =
+  "$SourceVaultMailStructDeferBuild が True のカーネル (SourceVaultServiceMain が立てる) では、未作成のときの " <>
+  "SourceVaultMailStructEnsureIndex[] は作らずに作成を予約し、すぐ <|Loaded->False, Status->\"Building\", RetryAfterSeconds->60|> を返す。" <>
+  "予約は SourceVaultMailStructServiceTick[] が作る。既定 False (FE・台本は今までどおりその場で作る)。";
+SourceVaultMailStructServiceWarm::usage =
+  "SourceVaultMailStructServiceWarm[] は予約の有無によらず、まだなら今すぐ索引を作る (サービスの起動時、ループの前に呼ぶ)。" <>
+  "返すのは <|Status (Built | AlreadyLoaded | Failed), Seconds, MailCount, SessionCount, Reason|> だけ。";
+SourceVaultMailStructServiceTick::usage =
+  "SourceVaultMailStructServiceTick[] は予約された作成を 1 回行う (サービスのループの保守フックから呼ぶ)。予約が無ければすぐ " <>
+  "<|Status->\"Idle\"|>、前の試みが失敗か打ち切りで 600 秒 (MailStructPrivate`$svMSRetrySeconds) 経っていなければ \"Waiting\" を返す。" <>
+  "作ったときは <|Status (Built | AlreadyLoaded | Failed), Seconds, MailCount, SessionCount, Reason|> だけを返す。";
+
 (* ---- Inc 6 (任意): HTML DOM parser / Negotiation session / LLMProposed topic ---- *)
 SourceVaultParseHTMLMailParagraphs::usage =
   "SourceVaultParseHTMLMailParagraphs[html] は HTML 本文を block 要素 (p/div/li/h*/td/blockquote/br) で段落分割し、" <>
@@ -484,9 +497,14 @@ SourceVaultMailStructHeaderAvailability[snaps_List, OptionsPattern[]] := Module[
 (* ================= Inc 3: Mail relation graph mining ================= *)
 
 (* scope-salted keyed hash (§6e。cross-scope 照合を防ぐため salt に ReleaseContext を混ぜる。
-   本番の HMAC key/salt 管理・rotation は §13 open issue 10) *)
+   本番の HMAC key/salt 管理・rotation は §13 open issue 10)
+   2026-11-30: SHA256 をやめ Hash の既定 ("Expression"、64 ビット) にした。WL 15.0.1 の Hash[s, "SHA256"] は中身によらず
+   1 回 260〜290 µs かかり (Expression は 0.92 µs)、引用の指紋の索引は 200 通で約 30 万回呼ぶので、EnsureIndex の 128 秒の
+   うち 86 秒がここだった。指紋は SourceVaultBuildQuoteFingerprintIndex の中だけで照合に使い、保存も外へも出さない
+   (EdgeId は SpanRef から作る)。だから値の種類が変わっても結果は同じ (実データ 200 通でセッション 146・辺 279・Report が一致、
+   StructureMail 98 → 26 秒)。Expression の値は WL の版で変わりうるので、指紋を保存して別の版と照らす用途には使わないこと。 *)
 iSVMSScopeSalt[scope_Association] := "svqfp:v1:" <> ToString[Lookup[scope, "ReleaseContext", "owner-only"]];
-iSVMSKeyedHash[salt_String, s_String] := Hash[salt <> "\[RightArrow]" <> s, "SHA256"];
+iSVMSKeyedHash[salt_String, s_String] := Hash[salt <> "\[RightArrow]" <> s];
 
 (* quote マーカー先頭 (>, ＞, 全角空白) を剥がして正規化 *)
 iSVMSNormLine[line_String] := SourceVaultNormalizeSearchText[
@@ -990,20 +1008,80 @@ SourceVaultMailStructSetIndex[st_Association, idxInfo_Association, scope_: Autom
     "IndexId" -> Lookup[idxInfo, "IndexId", Missing[]]|>;
   $svMailStructState);
 
-Options[SourceVaultMailStructEnsureIndex] = {"Rebuild" -> False, "Limit" -> 200};
-SourceVaultMailStructEnsureIndex[OptionsPattern[]] := Module[
+(* その場で作る (今までの EnsureIndex の本体そのもの) *)
+iSVMSBuildNow[limit_] := Module[
   {mbox, period, records, st, idxInfo},
-  If[TrueQ[Lookup[$svMailStructState, "Loaded", False]] && ! TrueQ[OptionValue["Rebuild"]],
-    Return[$svMailStructState]];
   {mbox, period} = Take[$svMailStructMCPScope, 2];
   Quiet@Check[SourceVault`SourceVaultMailEnsureLoaded[mbox, period], $Failed];
   records = Quiet@Check[SourceVaultMailRecordsForStructuring["MBox" -> mbox,
-     "ReleaseContext" -> "mailstruct-cloud", "Limit" -> OptionValue["Limit"]], {}];
+     "ReleaseContext" -> "mailstruct-cloud", "Limit" -> limit], {}];
   If[! ListQ[records] || records === {}, Return[<|"Loaded" -> False, "Reason" -> "NoRecords"|>]];
   st = SourceVaultStructureMail[records, "PrivacyScope" -> $svMSCloudScope,
      "QuotePass" -> "Full", "OwnerRef" -> "owner:mcp"];
   idxInfo = SourceVaultMailStructBuildSearchIndex[st, "ReleaseContext" -> "mailstruct-cloud"];
   SourceVaultMailStructSetIndex[st, idxInfo, {mbox, period}]];
+
+(* ---- B2 (2026-11-30): 作り直しを MCP の要求の経路から外す ----
+   サービスのカーネルでは MCP の命令が本体のループで同期に処理される。要求の中で作ると (冷えて 42 秒) ほかの命令と心拍が止まり、
+   proxy の 60 秒の上限に近い。サービスでは $SourceVaultMailStructDeferBuild を True にし、未作成なら予約だけして Building を返す。
+   作るのは起動時 (ServiceWarm、ループの前) と、予約を見たループの保守フック (ServiceTick、対話 lease の間は見送る)。
+   作れたかどうかは $svMailStructState の Loaded で決める (Check の戻り値で決めると、害の無いメッセージ 1 つで作れた索引を失敗と数える)。 *)
+If[! ValueQ[SourceVault`$SourceVaultMailStructDeferBuild], SourceVault`$SourceVaultMailStructDeferBuild = False];
+If[! NumericQ[$svMSRetrySeconds], $svMSRetrySeconds = 600];
+If[! AssociationQ[$svMSBuild], $svMSBuild = <|"Requested" -> False, "Rebuild" -> False, "RequestedAt" -> None,
+   "LastAttemptAt" -> None, "LastStatus" -> None, "Attempts" -> 0|>];
+
+iSVMSLoadedQ[] := TrueQ[Lookup[$svMailStructState, "Loaded", False]];
+
+iSVMSRequestBuild[rebuild_] := (
+  If[! TrueQ[$svMSBuild["Requested"]], $svMSBuild["RequestedAt"] = AbsoluteTime[]];
+  $svMSBuild["Requested"] = True;
+  If[TrueQ[rebuild], $svMSBuild["Rebuild"] = True];);
+
+iSVMSBuildingResult[] := <|"Loaded" -> False, "Status" -> "Building", "Reason" -> "BuildDeferred",
+  "RetryAfterSeconds" -> 60, "Scope" -> $svMailStructMCPScope, "LastStatus" -> $svMSBuild["LastStatus"]|>;
+
+iSVMSReport[status_String, t0_?NumericQ, reason_ : Null] := <|"Status" -> status,
+  "Seconds" -> Round[AbsoluteTime[] - t0, 0.01],
+  "MailCount" -> Lookup[$svMailStructState, "MailCount", Missing[]],
+  "SessionCount" -> Lookup[$svMailStructState, "SessionCount", Missing[]],
+  "Reason" -> reason|>;
+
+(* 1 回の試み。時間切れで打ち切られても、始める前に LastAttemptAt を書くので次は間隔を空ける *)
+iSVMSAttempt[t0_] := Module[{r},
+  $svMSBuild["LastAttemptAt"] = t0;
+  $svMSBuild["Attempts"] = $svMSBuild["Attempts"] + 1;
+  $svMSBuild["LastStatus"] = "Started";
+  r = Quiet[iSVMSBuildNow[200]];
+  If[iSVMSLoadedQ[] && ! (AssociationQ[r] && Lookup[r, "Loaded", True] === False),
+    $svMSBuild = Join[$svMSBuild, <|"Requested" -> False, "Rebuild" -> False, "RequestedAt" -> None, "LastStatus" -> "Built"|>];
+    iSVMSReport["Built", t0],
+    $svMSBuild["LastStatus"] = "Failed";
+    iSVMSReport["Failed", t0, If[AssociationQ[r], Lookup[r, "Reason", "NotLoaded"], "Error"]]]];
+
+SourceVaultMailStructServiceWarm[] := Module[{t0 = AbsoluteTime[]},
+  If[iSVMSLoadedQ[], Return[iSVMSReport["AlreadyLoaded", t0]]];
+  iSVMSAttempt[t0]];
+
+SourceVaultMailStructServiceTick[] := Module[{t0 = AbsoluteTime[], last},
+  If[! TrueQ[$svMSBuild["Requested"]], Return[<|"Status" -> "Idle"|>]];
+  If[iSVMSLoadedQ[] && ! TrueQ[$svMSBuild["Rebuild"]],
+    $svMSBuild = Join[$svMSBuild, <|"Requested" -> False, "RequestedAt" -> None|>];
+    Return[iSVMSReport["AlreadyLoaded", t0]]];
+  last = $svMSBuild["LastAttemptAt"];
+  (* 間隔を空けるのは、前の試みが失敗したか打ち切られた (Started のまま) ときだけ。作れた後の作り直しの予約は待たせない *)
+  If[MemberQ[{"Failed", "Started"}, $svMSBuild["LastStatus"]] && NumericQ[last] && t0 - last < $svMSRetrySeconds,
+    Return[<|"Status" -> "Waiting", "RetryInSeconds" -> Round[$svMSRetrySeconds - (t0 - last)]|>]];
+  iSVMSAttempt[t0]];
+
+Options[SourceVaultMailStructEnsureIndex] = {"Rebuild" -> False, "Limit" -> 200};
+SourceVaultMailStructEnsureIndex[OptionsPattern[]] := Module[{rebuild = TrueQ[OptionValue["Rebuild"]]},
+  If[iSVMSLoadedQ[] && ! rebuild, Return[$svMailStructState]];
+  (* サービス: 作らずに予約する。作り直しの予約の間は、今の状態をそのまま使わせる *)
+  If[TrueQ[SourceVault`$SourceVaultMailStructDeferBuild],
+    iSVMSRequestBuild[rebuild];
+    Return[If[iSVMSLoadedQ[], $svMailStructState, iSVMSBuildingResult[]]]];
+  iSVMSBuildNow[OptionValue["Limit"]]];
 
 Options[SourceVaultMailStructSearchThreads] = {"Limit" -> 10, "CloudSafe" -> True};
 SourceVaultMailStructSearchThreads[query_String, OptionsPattern[]] := Module[{res, ctx, rows},

@@ -36,19 +36,35 @@ Options: "DryRun" -> False, "AllowLLMRouter" -> Automatic, "AllowWorkflow" -> Au
 → Association
 
 ### SourceVaultProposePromptRoute[prompt_String, opts]
-ClaudeEval向けPromptRouter API (spec v11 5.3)。スケジュールプロンプトをUNEVALUATEDな提案式に解決する。**R9分岐 (2026-07-17)**: 素の予定/スケジュールプロンプト(「今日の予定」等)は統合日別アジェンダ HoldComplete[SourceVaultRoutineAgendaView[Quantity[n,"Days"]]] を提案(カレンダー+ノートブック〆切+要対応メール)。プロンプトが「ノートブック」/notebook を含む・FilterSpec の絞り込みがある・明示スコープ($onWork/仕事)がある場合は従来のノートブック一覧ダッシュボード HoldComplete[SourceVaultUpcomingSchedule["Scope"->..., "Period"->Quantity[n,"Days"], "Refresh"->"Never", "FallbackToCloud"->"Deny", "FilterSpec"-><|...|>]] を提案。式は評価しない。ClaudeEvalブリッジはそのフィールドのみをRuntimeに渡しhead検証する。プロンプトの日付範囲がPeriod、他の絞り込みがFilterSpec(閉じたDSL: Kind And/Or/Not/Field、ホワイトリストOp、スキーマフィールド名のみ、任意コード不可)になる。スケジュール以外のプロンプトはStatus NotDispatched。
+ClaudeEval向けPromptRouter API (spec v11 5.3)。スケジュールプロンプトをUNEVALUATEDな提案式に解決する。R9分岐 (2026-07-17): 素の予定/スケジュールプロンプト(「今日の予定」等)は統合日別アジェンダ HoldComplete[SourceVaultRoutineAgendaView[Quantity[n,"Days"]]] を提案(カレンダー+ノートブック〆切+要対応メール)。プロンプトが「ノートブック」/notebook を含む・FilterSpec の絞り込みがある・明示スコープ($onWork/仕事)がある場合は従来のノートブック一覧ダッシュボード HoldComplete[SourceVaultUpcomingSchedule["Scope"->..., "Period"->Quantity[n,"Days"], "Refresh"->"Never", "FallbackToCloud"->"Deny", "FilterSpec"-><|...|>]] を提案。式は評価しない。ClaudeEvalブリッジはそのフィールドのみをRuntimeに渡しhead検証する。プロンプトの日付範囲がPeriod、他の絞り込みがFilterSpec(閉じたDSL: Kind And/Or/Not/Field、ホワイトリストOp、スキーマフィールド名のみ、任意コード不可)になる。スケジュール以外のプロンプトはStatus NotDispatched。
 → PromptRouteProposal Association
 Options: "Caller" -> "ClaudeEval"
 
-**ノートブック〆切一覧の入口 (2026-07-22)**: 「日付語 + ノートブック」(今日/本日/明日/明後日/今週/来週/今月 + 「ノートブック」または notebook) はノートブック一覧ダッシュボード SourceVaultUpcomingSchedule にルーティングされ、その日付語が Period になる (今日=1日, 明日=2日, 明後日=3日, 今週=7日, 来週=14日, 今月=31日)。「今日から3日間のノートブック」のように明示の日数・日付があればそちらが優先。「新規/新しい/作成/作って/作る/new notebook/create」を含む作成要求は除外され、従来どおり SourceVaultNewNotebook ルートに残る。この日付語→Periodの上書きはノートブック側のみで、素の「今日の予定」等のアジェンダの窓 (既定7日) は変えない。
+ノートブック〆切一覧の入口 (2026-07-22): 「日付語 + ノートブック」(今日/本日/明日/明後日/今週/来週/今月 + 「ノートブック」または notebook) はノートブック一覧ダッシュボード SourceVaultUpcomingSchedule にルーティングされ、その日付語が Period になる (今日=1日, 明日=2日, 明後日=3日, 今週=7日, 来週=14日, 今月=31日)。「今日から3日間のノートブック」のように明示の日数・日付があればそちらが優先。「新規/新しい/作成/作って/作る/new notebook/create」を含む作成要求は除外され、従来どおり SourceVaultNewNotebook ルートに残る。この日付語→Periodの上書きはノートブック側のみで、素の「今日の予定」等のアジェンダの窓 (既定7日) は変えない。
 
 例: SourceVaultProposePromptRoute["今日の予定"] → <|"Status"->"Proposed", "ProposedExpression"->HoldComplete[SourceVaultRoutineAgendaView[Quantity[7,"Days"]]], ...|>
 例: SourceVaultProposePromptRoute["今日のノートブックリスト"] → <|"Status"->"Proposed", "ProposedExpression"->HoldComplete[SourceVaultUpcomingSchedule["Period"->Quantity[1,"Days"],...]], ...|>
 例: SourceVaultProposePromptRoute["今日のノートブック"] → <|"Status"->"Proposed", "ProposedExpression"->HoldComplete[SourceVaultUpcomingSchedule["Scope"->Automatic,"Period"->Quantity[1,"Days"],...]], ...|>
 例: SourceVaultProposePromptRoute["今週のノートブック"] → Period Quantity[7,"Days"] / ["来週のノートブック"] → Quantity[14,"Days"]
 
+予定の依頼かどうかの判定 (2026-12-02): 予定系の語 (予定/スケジュール/アジェンダ/ノートブック/schedule など) を含むだけではルーティングしない。SourceVaultSchedulePromptQ が True のプロンプトだけがアジェンダ・ノートブック一覧に進み、それ以外は NotDispatched になって通常の LLM 経路へ流れる。SourceVaultResolvePromptRoute でも、組み込みの予定・アジェンダ・新規ノートブックのルート (RouteId で判別) は、SourceVaultPromptRequestQ が True のときだけ候補になる。所有者が独自の語で登録したルートは対象外。
+
+### SourceVaultPromptRequestQ[prompt_String, intent_String]
+プロンプトが、その定型の依頼そのものなら True、依頼の語を含むだけの別の用件なら False。intent は "Schedule" (予定・ノートブック一覧) | "NewNotebook" (新規ノートブック) | "NewMail" (新着メールの取得・一覧) | "RefreshSummary" (全ノートブックの概要の作り直し)。知らない intent は Missing["UnknownIntent"]。80 文字を超えるものは False。決定論で、データは読まない。claudecode の自然言語ディスパッチも弱い呼び出しで使う。
+→ True | False | Missing["UnknownIntent"]
+"NewNotebook": "新規ノートブックを作って"・"教務委員会用の新規ノートブックを作って" → True / "新規ノートブックの作り方を説明して"・"フォルダの新しいノートブックを開いて" → False
+"NewMail": "univの新着メールを30件表示して" → True / "新着メールに返信して"・"新着メールの通知を止める方法を教えて" → False
+"RefreshSummary": "ノートブックの概要を更新して" → True / "この論文の概要を更新したので読んで"・"メールの概要を更新して" → False (配下全件を作り直す処理なので、ノートブック以外の対象を書いたものは拾わない)
+
+### SourceVaultSchedulePromptQ[prompt_String]
+SourceVaultPromptRequestQ[prompt, "Schedule"] と同じ。
+プロンプトが予定そのものを見せてほしいという依頼なら True。予定の語の後ろに表示の依頼・丁寧な言い回し・日付・絞り込みの語しか無く、前にも同じ語か「教務委員会の」のような名詞の修飾 (2 つまで) しか無いときに True になる。それ以外の用件が書かれているものは False。
+→ True | False
+例: "今日の予定"・"7日間のスケジュールのうちTodoが残っているものを"・"教務委員会の予定を教えて" → True
+例: "ハイブリッドを予定されている研究会のメールを検索して"・"予定を変更して"・"会議のアジェンダを作成して" → False
+
 ### SourceVaultAddSavedPrompt[prompt_String, targetExprString_String, opts]
-(プロンプト, 式) ペアを**直接**保存 PromptRoute として登録する(事前の ClaudeEval 実行不要)。
+(プロンプト, 式) ペアを直接保存 PromptRoute として登録する(事前の ClaudeEval 実行不要)。
 「特定プロンプトへの対応の再定義」を一覧パネルの「新規プロンプト定義を追加」行またはコードから行う正準入口。
 例: `SourceVaultAddSavedPrompt["今日の予定", "SourceVaultRoutineAgendaView[Quantity[3, \"Days\"]]"]`。
 SaveLastPrompt 機構(正規化/バージョングループ/privacy/暗号化)を通し、直近実行のノートブックコンテキストは遮断して ReplaySafety を汚染しない。既定で "Primary"->True(グループの PRIMARY 化=Order-9 完全一致で起動)+"AutoExecute"->True(確認なし自動実行)。式は InputForm 構文チェック(非評価)され、実行時安全は SourceVaultRunPrimaryRoute の ReadOnly/SafeCreate+deny-list 再チェックが担保。
@@ -197,7 +213,7 @@ SourceVaultPromptRoutePanelがデフォルト(検索なし)状態で表示する
 ### SourceVaultAutoSaveLastPrompt[prompt_String, opts]
 最新の成功したClaudeEval/ContinueEval実行を新しい保存済みPromptRouteバージョンとして保存する(既存バージョンを上書きしない)。ClaudeEvalが自動的に呼び出すデフォルトオンキャプチャパス(手動・memo付きの対応物はSaveLastPrompt)。同一(正規化)プロンプトのバージョンはPromptGroupIdを共有する。TargetExprStringがグループの最新バージョンと重複する場合はスキップ。$SourceVaultPromptAutoSaveでゲート制御。
 → SaveLastPromptの結果 または <|"Status"->"Skipped"|>
-Options: "Memo" -> "", "TurnId" -> Automatic, "ExprString" -> Automatic
+Options: "Memo" -> "", "TurnId" -> Automatic, "ExprString" -> Automatic (加えてSaveLastPromptのオプションも受け付ける)
 
 ### SourceVaultMatchSavedPromptVersions[prompt_String, opts]
 正規化プロンプトが完全一致する保存済みPromptRouteを全チャンネルから返す(PromptHash正規化と同じ正規化を使用)。primaryを先頭に、その後新着順。マッチなしは{}。

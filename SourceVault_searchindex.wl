@@ -488,26 +488,52 @@ SourceVaultRevokeObject[objectId_String, OptionsPattern[]] := Module[{ev, snapRe
   SourceVault`SourceVaultAppendEvent[ev]
 ];
 
-(* revocation 系 event を全件取得 (新しい順は気にしない) *)
-iRevocationEvents[] := Module[{evs},
-  evs = SourceVault`SourceVaultTransactionLog["Limit" -> All];
-  Select[evs, MemberQ[iRevClasses, Lookup[#, "EventClass"]] &]
-];
+(* revocation 系 event を取得 (新しい順は気にしない)。
+   2026-11-30: 全件読み (events 45,229 件を全部 JSON としてパース。冷えて 501 秒・温まって 86 秒) をやめ、
+   11-28 の EventClass の索引 (core の iEvIndexCandidates) で「取り消し系のクラスになりうるファイル」だけを読む
+   (3 クラスで 0.5 秒)。MCP の sourcevault_mail_search_threads は最初の検索がこの全件読みで 60 秒の上限を超えていた。
+   候補のファイルから先 (パース・EventClass の厳密な一致) は全件読みと同じなので、得られるイベントは同じ。
+   索引が使えない・失敗したときは従来の全件読み (iRevEventsFullScan)。 *)
+iRevEventFiles[] := Module[{c},
+  If[! TrueQ[SourceVault`CorePrivate`$iEvIndexEnabled] ||
+     Length[DownValues[SourceVault`CorePrivate`iEvIndexCandidates]] === 0, Return[$Failed]];
+  c = Quiet @ Check[SourceVault`CorePrivate`iEvIndexCandidates /@ iRevClasses, $Failed];
+  If[ListQ[c] && AllTrue[c, ListQ[#] && AllTrue[#, StringQ] &], Union @@ c, $Failed]];
+
+(* 候補のファイルを読む。候補はどれもパースし (数は少ない)、読めない・JSON でないもの (書きかけのおそれ) を数える。
+   <|"Events" -> {..}, "Unreadable" -> 個数|> *)
+iRevEventsFromFiles[files_List] := Module[{parsed},
+  parsed = Function[f, With[{s = SourceVault`CorePrivate`iReadStringUTF8[f]},
+      If[StringQ[s], SourceVault`CorePrivate`iFromJSON[s], $Failed]]] /@ files;
+  <|"Events" -> Select[parsed, AssociationQ[#] && MemberQ[iRevClasses, Lookup[#, "EventClass"]] &],
+    "Unreadable" -> Count[parsed, Except[_Association]]|>];
+
+iRevEventsFullScan[] :=
+  Select[SourceVault`SourceVaultTransactionLog["Limit" -> All], MemberQ[iRevClasses, Lookup[#, "EventClass"]] &];
+
+iRevocationEvents[] := With[{files = iRevEventFiles[]},
+  If[ListQ[files], iRevEventsFromFiles[files]["Events"], iRevEventsFullScan[]]];
 
 (* 安価な freshness token: 全 event ファイル数 (append-only ゆえ追加/compaction で必ず変化)。
-   read/parse せず FileNames のみなので軽い。cross-process correct。 *)
+   read/parse せず FileNames のみ (それでも 45,229 件で毎回 4.5 秒)。2026-11-30 から索引が使えないときだけ使う。 *)
 iSVCheapEventCount[] := Quiet@Check[Length[SourceVault`CorePrivate`iAllEventFiles[]], $Failed];
-If[! AssociationQ[$svRevCache], $svRevCache = <|"Count" -> Missing["Init"], "Result" -> Missing["Init"]|>];
+If[! AssociationQ[$svRevCache], $svRevCache = <|"Key" -> Missing["Init"], "Result" -> Missing["Init"]|>];
 
-(* count-keyed cache。event 数が不変なら revocation set を再構築せず返す (毎検索の全 log 読みを回避)。
-   append があれば count が変わり必ず無効化されるので revocation を取りこぼさない。"NoCache"->True で強制再構築。 *)
+(* キャッシュ。鍵が同じなら revocation set を再構築せず返す。"NoCache"->True で強制再構築。
+   2026-11-30: 索引が使えるときの鍵は「取り消し系のクラスになりうるファイルの一覧」。イベントは 1 件 1 ファイルで書き換えない
+   ので、一覧が同じなら集合も同じ。新しい取り消しはファイルが増えるので必ず鍵が変わる (取りこぼさない)。候補に読めない・
+   JSON でないファイルがあった回はキャッシュしない (書き終わっても一覧は変わらないので、古い集合が残らないように)。
+   索引が使えないときは従来どおり全ファイルの数を鍵にする。 *)
 Options[SourceVaultBuildRevocationSet] = {"NoCache" -> False};
-SourceVaultBuildRevocationSet[OptionsPattern[]] := Module[{cnt, evs, set = <||>, epoch, result},
-  cnt = iSVCheapEventCount[];
-  If[! TrueQ[OptionValue["NoCache"]] && IntegerQ[cnt] &&
-       $svRevCache["Count"] === cnt && AssociationQ[$svRevCache["Result"]],
+SourceVaultBuildRevocationSet[OptionsPattern[]] := Module[{files, key, read, cacheable, evs, set = <||>, epoch, result},
+  files = iRevEventFiles[];
+  key = If[ListQ[files], <|"RevocationFiles" -> files|>, iSVCheapEventCount[]];
+  If[! TrueQ[OptionValue["NoCache"]] && (AssociationQ[key] || IntegerQ[key]) &&
+       Lookup[$svRevCache, "Key", Missing[]] === key && AssociationQ[Lookup[$svRevCache, "Result", Missing[]]],
     Return[$svRevCache["Result"]]];
-  evs = iRevocationEvents[];
+  If[ListQ[files],
+    read = iRevEventsFromFiles[files]; evs = read["Events"]; cacheable = read["Unreadable"] === 0,
+    evs = iRevEventsFullScan[]; cacheable = IntegerQ[key]];
   epoch = Length[evs];  (* high-water mark: revocation 系 event 数 (§6.3.1-4) *)
   (* effective 時刻順に適用 (CreatedAtUTC で安定ソート) *)
   evs = SortBy[evs, Lookup[#, "CreatedAtUTC", ""] &];
@@ -524,7 +550,7 @@ SourceVaultBuildRevocationSet[OptionsPattern[]] := Module[{cnt, evs, set = <||>,
     ],
     {ev, evs}];
   result = <|"HotRevocationSet" -> set, "Epoch" -> epoch, "BuiltAtUTC" -> DateString[Now, "ISODateTime"]|>;
-  If[IntegerQ[cnt], $svRevCache = <|"Count" -> cnt, "Result" -> result|>];
+  If[cacheable, $svRevCache = <|"Key" -> key, "Result" -> result|>];
   result
 ];
 

@@ -6,7 +6,7 @@ SourceVault.wl ($SourceVaultSummaryProviders), SourceVault_mining, SourceVault_c
 ## 概要
 
 SourceVault のヘテロ DB (一般メール mailbrowse / OOPS アーカイブ / Eagle サマリー /
-ingest 済みソース / PDF 索引) を横断して「内容的に近いもの」をリンク解決し、
+ingest 済みソース / PDF 索引 / 暗号化ノートブックセル) を横断して「内容的に近いもの」をリンク解決し、
 クリックで各 DB のネイティブビューへ遷移するハイパーテキスト層。
 
 **mining 層の活用**:
@@ -43,8 +43,12 @@ SourceVaultCrossLinksView["可逆計算"]                                       
   "oops-thread" (sessionId) | "eagle" (item id)
 - `<|"Text" -> ...|>` → 自由テキスト
 - 既に `QueryText`/`Tokens` を持つ Association はそのまま解決済みプロファイルとして通す
+- 解決不能 (未知 Kind / DB 未ロード / 対象なし) は Missing[...] を返す (UnknownAnchor, MailNotFound, ThreadNotFound, TopicNotFound, OOPSNotLoaded, BadCounter, EagleUnavailable, EagleItemNotFound)。Tokens は topic ラベル + タイトル語 (汎用語 stoplist 除外, 最大 6)。
 
 ## core
+
+### SourceVaultCrossLinkAnchor[anchor] → Association | Missing
+anchor 指定を検索プロファイルへ解決する。詳細は「anchor 指定」節。
 
 ### SourceVaultCrossLinks[anchor, opts] → {Association...}
 link row: `<|Kind, Id, MBox, URI, Title, Snippet, Score(RRF), RankScore/MiningBoost(mining時),
@@ -59,14 +63,16 @@ Options: "Providers" -> All, "Limit" -> 12, "PerProviderLimit" -> 8, "MiningBoos
 ### SourceVaultCrossLinkOpen[kind, id, mbox, uri] (I/O)
 ネイティブビューで開く: oops-thread/oops-mail → OOPS ビュー (機密セル対応 opener 優先),
 mail-thread/mail/topic → mailbrowse ビュー, eagle → SourceVaultEagleShowSummary,
+notebookcell → 横断検索に登録された「開く」アクション (nbindex、未登録なら汎用),
 その他 → sv:// プロパティ / URL / ファイル。開くたびに ObjectInteraction 記録。
+mbox, uri は省略可 (既定 "")。
 
 ### SourceVaultCrossLinkRecordInteraction[targetURI, kind, queryRef] → event | Missing
-mining ObjectInteraction を記録 (fail-soft)。`$SourceVaultCrossLinkAppendEventFn` で
-append 先差し替え可 (テスト)。
+mining ObjectInteraction を記録 (fail-soft)。kind 既定 "SearchClick"、queryRef 既定 Missing["NoQuery"]。
+`$SourceVaultCrossLinkAppendEventFn` で append 先差し替え可 (テスト)。
 
 ### SourceVaultCrossLinkAssertTopics[anchor, opts] → {Association...} | Missing
-anchor の topic を TopicTag として assert (opt-in I/O)。
+anchor の topic を TopicTag として assert (opt-in I/O)。AnchorURI が空だと Missing["NoAnchorURI"]。
 Options: "Confidence" -> 0.6, "MaxTags" -> 8, "CommitFn" -> Automatic (テスト注入)
 
 ## View
@@ -78,7 +84,7 @@ Options: "Confidence" -> 0.6, "MaxTags" -> 8, "CommitFn" -> Automatic (テスト
 
 ## provider registry (拡張点)
 
-### SourceVaultRegisterCrossLinkProvider[name, spec]
+### SourceVaultRegisterCrossLinkProvider[name, spec] → name
 spec: `<|"SearchFn" -> fn[query_String, opts_Association] -> {linkRow...}, "Description", "Kinds"|>`。
 opts には Query/Tokens/Topics/Limit/MinScore が渡る。登録すると `$SourceVaultCrossLinkProviders[name] = spec`。
 組み込み: **oops** (OOPS session BM25。ロード済み時のみ・自動フルロードしない) /
@@ -89,7 +95,7 @@ opts には Query/Tokens/Topics/Limit/MinScore が渡る。登録すると `$Sou
 ## 設定変数
 
 ### $SourceVaultCrossLinkProviders
-型: Association (name -> spec), 初期値: `<||>`
+型: Association (name -> spec), 初期値: `<||>` (ロード時に oops/mailbrowse/summaries を登録)
 横断リンク provider の registry。SourceVaultRegisterCrossLinkProvider で登録。
 
 ### $SourceVaultCrossLinkViewMaxRows
@@ -103,7 +109,7 @@ interaction event の append 先override。テストで実 event dir への書�
 ### $SourceVaultCrossLinkKindNames
 型: Association (Kind -> 表示名), 初期値: `oops-thread->"OOPSスレ", oops-mail->"OOPSメール",
 mail-thread->"メールスレ", mail->"メール", topic->"topic", eagle->"Eagle", source->"ソース",
-pdfindex->"PDF索引", arxiv->"arXiv", web->"Web"`
+pdfindex->"PDF索引", arxiv->"arXiv", web->"Web", notebookcell->"暗号化セル"`
 CrossLinksView 表示用の Kind → ラベル対応表。
 
 ## 内部実装メモ (LLM 向け)
@@ -118,4 +124,6 @@ CrossLinksView 表示用の Kind → ラベル対応表。
   summaries は無視 (固定 Score)。
 - OOPS メール opener は `SourceVault`Private`iSVOOPSOpenMailDoc` (機密セル焼込) を
   DownValues ガード付きで優先、無ければ public MailView fallback。
+- notebookcell opener は `SourceVault`Private`$iSVRowOpenActions["notebookcell"]` を参照 (sv://nbcell/ は解決先なしのため)。
 - テスト: `test codes/SourceVault_mailbrowse_crosslink_tests.wls` (46/46)。
+- ファイルは UTF-8。`Block[{$CharacterEncoding = "UTF-8"}, Get[...]]` で読むこと。

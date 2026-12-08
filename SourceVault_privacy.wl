@@ -1074,6 +1074,9 @@ iPDeclareMany["Internal",
   {"SourceVaultInferMailDerivedBatch", "SourceVault_maildb.wl"},
   {"SourceVaultMailRecomputePriorities", "SourceVault_maildb.wl"},
   {"SourceVaultMailStructEnsureIndex", "SourceVault_mailstructure.wl"},
+  (* 2026-11-30 B2: サービスの起動時と保守フックで EnsureIndex と同じ作成を行う。返すのは Status と件数だけ *)
+  {"SourceVaultMailStructServiceWarm", "SourceVault_mailstructure.wl"},
+  {"SourceVaultMailStructServiceTick", "SourceVault_mailstructure.wl"},
   {"SourceVaultIdentityBackfillFromMail", "SourceVault_identity.wl"},
   {"SourceVaultLearnMailDeliveryBaselines", "SourceVault_mining.wl"},
   {"SourceVaultMiningAuthorshipFetchHook", "SourceVault_mining.wl"},
@@ -1095,6 +1098,15 @@ iPDeclareMany["Internal",
   {"SourceVaultPromptReprocessPlan", "SourceVault_promptrouter.wl"},
   {"SourceVaultCallableAllowlistRegistry", "SourceVault_promptrouter.wl"},
   {"SourceVaultCallableAllowlistView", "SourceVault_promptrouter.wl"}}];
+
+(* ---- 2026-12-04 Source review: the request predicates of the prompt router (added 2026-12-02 without a contract) ----
+   iSVPRRequestQ normalizes the prompt string and matches it against fixed regular expressions. No store, file or network
+   is read (SourceVaultPrivacyReachesSource gives no source for either), and the value is True / False /
+   Missing["UnknownIntent"]: nothing of the prompt is carried in it. *)
+iPDeclareMany["Public",
+  "Deterministic predicate over the prompt string itself (fixed regular expressions). Reads no store, file or network; returns True / False / Missing[\"UnknownIntent\"] only.", {
+  {"SourceVaultPromptRequestQ", "SourceVault_promptrouter.wl"},
+  {"SourceVaultSchedulePromptQ", "SourceVault_promptrouter.wl"}}];
 
 (* ---- 2026-09-01 Source 監査レビューで追加: mailbrowse / crosslink / oopsseed ----
    mailbrowse は SourceVaultMailRecordsForStructuring 経由で mail ストアに、

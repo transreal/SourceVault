@@ -63,7 +63,9 @@
 		"SourceVault_seriesview.wl",
 		"SourceVault_series.wl",
 		"SourceVault_taskdates.wl",
-		"SourceVault_ownerkey.wl"
+		"SourceVault_ownerkey.wl",
+		"SourceVault_nbenc.wl",
+		"SourceVault_nbindex.wl"
 	],
 	"directories":[
 		"SourceVault_info",

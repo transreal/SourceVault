@@ -149,16 +149,41 @@ iSVWFRefToURI[x_] := ToString[x];
    仕様/カタログオブジェクトには path でなくこの URI を記録する。
    ============================================================ *)
 
-(* SourceVault`Private` の移植パスヘルパを安全に呼ぶ (未ロードなら絶対パス fallback) *)
+(* SourceVault 本体の移植パスヘルパ (iSVSymbolicPath / iSVResolvePath) を安全に呼ぶ
+   (未ロードなら絶対パス fallback)。
+   定義が SourceVault` と SourceVault`Private` のどちらに付くかは、読み込みの順と回数で変わる:
+     - NBAccess.wl は SourceVault`iSVSymbolicPath と完全修飾で書く。NBAccess が先に読まれると
+       記号は公開文脈に先にでき、SourceVault.wl の Private の中の素の名前はそこへ解決される
+       (定義は公開側。ふだんの読み込みの順はこれ)。
+     - SourceVault.wl だけを先に読むと、定義は Private 側に付く。
+   ここは以前、名前を Private 側に決め打ちで書いていた。ふだんの読み込みの順では定義の無い側
+   (空の双子) を見るので、いつも {"<ABS>", 絶対パス} で登録していた (PC 間で持ち運べない)。
+   2026-12-05: 定義のある側を名前で探して呼ぶ。両方にあれば公開側 (読み直しのあとの生きた定義)。
+   名前は引数で受ける (定義の中に直に書いた Symbol["..."] は、一度未評価で返ると固着する)。
+   名前を完全修飾で書かないので、ここが新しい空の双子を作ることもない。 *)
+iSVWFCoreHelperName[short_String] :=
+  SelectFirst[{"SourceVault`" <> short, "SourceVault`Private`" <> short},
+    Function[n,
+      Names[n] =!= {} &&
+        With[{s = Quiet @ Check[Symbol[n], $Failed]},
+          AtomQ[s] && s =!= $Failed && Length[Quiet @ Check[DownValues[s], {}]] > 0]],
+    None];
+
+iSVWFCallCoreHelper[short_String, arg_, default_] :=
+  With[{n = iSVWFCoreHelperName[short]},
+    If[StringQ[n], Quiet @ Check[Symbol[n][arg], default], default]];
+
 iSVWFSymbolicPath[path_String] :=
-  If[Length[DownValues[SourceVault`Private`iSVSymbolicPath]] > 0,
-    Quiet @ Check[SourceVault`Private`iSVSymbolicPath[path], {"<ABS>", path}],
-    {"<ABS>", path}];
+  With[{r = iSVWFCallCoreHelper["iSVSymbolicPath", path, $Failed]},
+    If[MatchQ[r, {__String}], r, {"<ABS>", path}]];
 
 iSVWFResolveSymbolicPath[sym_] :=
-  If[Length[DownValues[SourceVault`Private`iSVResolvePath]] > 0,
-    Quiet @ Check[SourceVault`Private`iSVResolvePath[sym], Missing["Unresolved"]],
-    If[ListQ[sym] && Length[sym] >= 2 && First[sym] === "<ABS>", sym[[2]], Missing["Unresolved"]]];
+  With[{r = iSVWFCallCoreHelper["iSVResolvePath", sym, $Failed]},
+    Which[
+      StringQ[r], r,
+      (* ヘルパが無い・根がこの PC で決まらない: 絶対パスの記録だけはそのまま読む *)
+      MatchQ[sym, {"<ABS>", _String, ___}], sym[[2]],
+      True, Missing["Unresolved"]]];
 
 SourceVaultRegisterSourceNotebook[path_String] := Module[{abs, snap},
   abs = Quiet @ Check[ExpandFileName[path], path];
@@ -280,14 +305,16 @@ iSVWFQueryCloudOrLocal[prompt_String, timeout_] := Module[{r},
   iSVWFQueryLocal[prompt, {"lmstudio", "", "http://127.0.0.1:1234"}, timeout]];
 
 (* LLM がエラー/利用制限本文を「正常応答」として返したのを検出 (要約として保存しない)。
-   検出パターンは本家 SourceVault`Private`iSVLooksLikeLLMError に一元化してあるので
+   検出パターンは本家 (SourceVault.wl) の iSVLooksLikeLLMError に一元化してあるので
    委譲する (本家にパターンを追加すればここにも自動反映され、コピー間ドリフト
    -- 529/API Error 等の取りこぼし -- が起きない)。本家 (SourceVault.wl) は
-   ロード順で先行するが、背景カーネル等で未ロードの場合のみローカル parity へ退避。 *)
+   ロード順で先行するが、背景カーネル等で未ロードの場合のみローカル parity へ退避。
+   2026-12-05: 本家の定義は 1 回目の読み込みでは Private の側、読み直しのあとは公開の側に
+   付くことがある。Private の側を決め打ちで書くのをやめ、上のパスのヘルパと同じく
+   定義のある側を探して呼ぶ (読み直しのあとで古い定義を見ない)。 *)
 iSVWFLooksLikeLLMError[s_String] :=
-  If[Length[DownValues[SourceVault`Private`iSVLooksLikeLLMError]] > 0,
-    TrueQ @ Quiet @ SourceVault`Private`iSVLooksLikeLLMError[s],
-    iSVWFLooksLikeLLMErrorFallback[s]];
+  With[{r = iSVWFCallCoreHelper["iSVLooksLikeLLMError", s, $Failed]},
+    If[BooleanQ[r], r, iSVWFLooksLikeLLMErrorFallback[s]]];
 iSVWFLooksLikeLLMError[_] := False;
 
 (* 本家未ロード時のフォールバック。本家 iSVLooksLikeLLMError と同一パターン (parity)。 *)

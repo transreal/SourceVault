@@ -4576,6 +4576,11 @@ $iSVUILabels = <|
   "Deadline" -> <|"Japanese" -> "\:3006\:5207", "English" -> "Due"|>,
   "NoMail" -> <|"Japanese" -> "\:8a72\:5f53\:3059\:308b\:30e1\:30fc\:30eb\:304c\:3042\:308a\:307e\:305b\:3093\:3002",
      "English" -> "No matching mail."|>,
+  (* 2026-11-30: the line above the index view when the work column did not wait for the series structure *)
+  "WorkColumnStale" -> <|"Japanese" -> "\:696d\:52d9\:306e\:5217: `1` \:306b\:7d44\:3093\:3060\:696d\:52d9\:306e\:69cb\:9020\:3067\:5224\:5b9a\:3057\:3066\:3044\:307e\:3059\:3002\:305d\:306e\:5f8c\:306b\:5c4a\:3044\:305f\:30e1\:30fc\:30eb `2` \:901a\:306f\:3001\:904e\:53bb\:306e\:56de\:3092\:898b\:305a\:306b\:5224\:5b9a\:3057\:3066\:3044\:307e\:3059 (Routine Work \:30d1\:30ec\:30c3\:30c8\:306e\:4e00\:89a7\:3092\:958b\:304f\:3068\:7d44\:307f\:76f4\:3055\:308c\:307e\:3059)\:3002",
+     "English" -> "Work column: judged with the work structure built at `1`. `2` mail(s) that arrived later are judged without their past rounds (opening a list of the Routine Work palette rebuilds the structure)."|>,
+  "WorkColumnNoStructure" -> <|"Japanese" -> "\:696d\:52d9\:306e\:5217: \:696d\:52d9\:306e\:69cb\:9020\:3092\:307e\:3060\:7d44\:3093\:3067\:3044\:306a\:3044\:306e\:3067\:3001`2` \:901a\:3092\:904e\:53bb\:306e\:56de\:3092\:898b\:305a\:306b\:5224\:5b9a\:3057\:3066\:3044\:307e\:3059 (Routine Work \:30d1\:30ec\:30c3\:30c8\:306e\:4e00\:89a7\:3092\:958b\:304f\:3068\:7d44\:307e\:308c\:307e\:3059)\:3002",
+     "English" -> "Work column: the work structure has not been built yet, so `2` mail(s) are judged without their past rounds (opening a list of the Routine Work palette builds it)."|>,
   "Name" -> <|"Japanese" -> "\:8868\:793a\:540d", "English" -> "Name"|>,
   "Kana" -> <|"Japanese" -> "\:304b\:306a", "English" -> "Kana"|>,
   "Email" -> <|"Japanese" -> "\:30e1\:30fc\:30eb", "English" -> "Email"|>,
@@ -4774,9 +4779,32 @@ iSVUIOpensCell[rid_, ff_] :=
    「対応済みかどうか」を 1 列で判断できることを優先する。 *)
 (* the work-state column of the index view (document 15): a short mark, the full label as a tooltip.
    The state map is read once per list; without SourceVault_series.wl the column stays empty. *)
+(* 2026-11-30: the work column does not wait for the series layer to build its structure ("Build" -> False). The build runs
+   whenever the index changed (after every new mail): 42 s in a fresh kernel, 15 s or more in the owner's, while the search
+   itself takes 0.3 s. A ClaudeEval proposal (this view, 148 mails) was cut at its 30 s limit in the middle of the build and
+   the next view built it again; the front end gave up a dynamic evaluation meanwhile. The series layer now judges with the
+   structure it has (old or none) and judges the rest from the rows themselves; what it did is left in its
+   $iSVSRWorkMapInfo and is copied to $iSVMDWorkMapInfo for the line above the view (iSVMDWorkColumnNote). The Routine Work
+   palette's lists and the "Work" filter still build. A series layer from before this change ignores the option and builds. *)
+If[! AssociationQ[$iSVMDWorkMapInfo], $iSVMDWorkMapInfo = <||>];
+(* the name is passed per call: a literal Symbol["..."] that once came back unevaluated would stay so (WL 15.0) *)
+iSVMDWeakValue[name_String] := If[NameQ[name], Symbol[name], Missing["NoSymbol"]];
 iSVMDWorkMapFor[rows_List] :=
-  If[! iSVMDWorkLayerQ[] || rows === {}, <||>,
-    With[{m = Quiet@Check[SourceVault`SourceVaultMailWorkStateMap[rows], <||>]}, If[AssociationQ[m], m, <||>]]];
+  If[! iSVMDWorkLayerQ[] || rows === {}, $iSVMDWorkMapInfo = <||>; <||>,
+    With[{m = Quiet@Check[SourceVault`SourceVaultMailWorkStateMap[rows, "Build" -> False], <||>]},
+      $iSVMDWorkMapInfo = With[{i = Quiet[iSVMDWeakValue["SourceVault`SeriesPrivate`$iSVSRWorkMapInfo"]]},
+        If[AssociationQ[i], i, <||>]];
+      If[AssociationQ[m], m, <||>]]];
+(* the line above the view: only when some rows were judged without the history (an old or missing structure) *)
+iSVMDWorkColumnNote[info_] :=
+  Module[{st, n, at},
+    If[! AssociationQ[info], Return[None]];
+    st = Lookup[info, "Structure", None]; n = Lookup[info, "FromRows", 0]; at = Lookup[info, "StructureBuiltAt", None];
+    If[! (IntegerQ[n] && n > 0 && MemberQ[{"Stale", "Missing"}, st]), Return[None]];
+    Style[StringReplace[iSVL[If[st === "Stale", "WorkColumnStale", "WorkColumnNoStructure"]],
+        {"`1`" -> If[NumberQ[at], DateString[at, {"Month", "/", "Day", " ", "Hour", ":", "Minute"}], "?"],
+         "`2`" -> ToString[n]}],
+      FontSize -> 11, FontColor -> GrayLevel[0.35], FontFamily -> iSVUIFont[]]];
 iSVMDWorkCell[e_] :=
   If[! AssociationQ[e] || Length[DownValues[SourceVault`SourceVaultMailWorkBadge]] === 0, "",
     Quiet@Check[SourceVault`SourceVaultMailWorkBadge[e], ""]];
@@ -4910,7 +4938,7 @@ SourceVaultMailSearchIndexView[query : (_String | {__String}) : "",
   iSVMDIxRowsView[SourceVaultMailSearchIndex[query, opts]];
 
 iSVMDIxRowsView[rows_List] :=
-  Module[{ff = iSVUIFont[], urows, wmap},
+  Module[{ff = iSVUIFont[], urows, wmap, note},
     If[rows === {}, Return[Style[iSVL["NoMail"], "Text"]]];
     (* core 呼び出しと別セルで表示された場合でも出力セルが機密マークされる
        よう、ここでも評価スコープの透かしを立てる (冪等)。 *)
@@ -4938,15 +4966,18 @@ iSVMDIxRowsView[rows_List] :=
        \:9006\:306e {\:5217\:5e45\:30ea\:30b9\:30c8, Automatic} \:3060\:3068\:5217\:5e45\:304c\:52b9\:304b\:305a\:3001Dataset \:304c\:5217\:3092 Pane \:5e45
        \:3044\:3063\:3071\:3044\:306b\:5f15\:304d\:4f38\:3070\:3057\:3066\:53f3\:5074\:306e\:5217 (\:4ef6\:540d/\:5dee\:51fa\:4eba/\:8981\:7d04) \:304c\:898b\:3048\:306a\:304f\:306a\:308b\:3002
        \:5217\:69cb\:6210\:3092\:5909\:3048\:305f\:3089\:5fc5\:305a\:30b9\:30ec/\:2709 \:306e\:30af\:30ea\:30c3\:30af\:3092\:5b9f\:6a5f\:78ba\:8a8d\:3059\:308b\:3053\:3068 *)
+    (* 2026-11-30: one line above the table when some work states were judged without the history (iSVMDWorkMapFor) *)
+    note = iSVMDWorkColumnNote[$iSVMDWorkMapInfo];
     iSVMDIxWrapConfidential[
-      Pane[
-        Dataset[urows,
-          ItemSize -> iSVUIItemSize[{"Act", "Work", "Date", "Pri", "Sec",
-             "Cat", "Deadline", "Subject", "From", "Summary"}],
-          ItemDisplayFunction -> (iSVUIActDisplay[#] &),
-          Alignment -> {Left, Center},
-          MaxItems -> {$SourceVaultMailViewMaxRows, All}],
-        ImageSize -> Full],
+      If[note === None, Identity, Column[{note, #}, Spacings -> 0.4] &][
+        Pane[
+          Dataset[urows,
+            ItemSize -> iSVUIItemSize[{"Act", "Work", "Date", "Pri", "Sec",
+               "Cat", "Deadline", "Subject", "From", "Summary"}],
+            ItemDisplayFunction -> (iSVUIActDisplay[#] &),
+            Alignment -> {Left, Center},
+            MaxItems -> {$SourceVaultMailViewMaxRows, All}],
+          ImageSize -> Full]],
       rows]];
 
 (* Re:/Fwd: \:7b49\:3092\:5265\:304c\:3057\:305f\:6b63\:898f\:5316\:4ef6\:540d = \:30b9\:30ec\:30c3\:30c9 key (\:7d22\:5f15\:884c\:3060\:3051\:3067\:5224\:5b9a\:3067\:304d\:308b) *)

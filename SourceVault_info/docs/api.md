@@ -197,7 +197,7 @@ OCR hook を有効化する。backend 既定 `"ClaudeVision"`。全 backend は�
 → `<|"Status" -> "Enabled", "Backend" -> _String, "Mode" -> _String, "Options" -> _Association|>`
 backend:
 - `"ClaudeVision"`: `ClaudeCode`ClaudeQueryBg` 経由で Claude API にページ画像を送り OCR (PDFIndex 実証済みパターン)。大きいページは自動で上下分割 (30px overlap) して 2 回 OCR しマージ。実効既定: `"DPI"` -> 300, `"SplitHalves"` -> True, `"Timeout"` -> 180, `"Prompt"` -> Automatic (未指定時は内蔵プロンプト)。戻り値には `"Provider"` (`$ClaudeModel` の provider) と `"Warning"` も入る: provider が `"claudecode"` (CLI。vision 非対応) なら、OCR 前に `$ClaudeModel = {"anthropic", "claude-sonnet-5-5"}` (有料) を設定するか `"TextRecognize"` / `"Custom"` を使うよう促す文、それ以外は Null
-- `"TextRecognize"`: Mathematica 組み込み TextRecognize (Python 不要、精度準等)。実効既定: `"DPI"` -> 150, `"Language"` -> `"Japanese"`
+- `"TextRecognize"`: Mathematica 組み込み TextRecognize (Python 不要、精度は中程度)。実効既定: `"DPI"` -> 150, `"Language"` -> `"Japanese"`
 - `"Custom"`: ユーザー提供 Function をそのまま `$SourceVaultOCRHook` に設定。Options: `"Hook"` -> `Function[req, text]` (必須、Head が Function でないと Failed)
 共通 Options: `"Mode"` -> `"Auto"` (既定) | `"Force"`, `"Verbose"` -> False | True
 ### SourceVaultOCRDisable[]
@@ -518,7 +518,7 @@ A5 hook の定義をクリアし、ClaudeOrchestrator は A5 hook をスキッ�
 型: Boolean, 初期値: True
 A5 hook 有効時の自動検出 ON/OFF。True: ClaudeAttach 履歴から SnapshotId を自動検出して注入。False: task["SourceSpans"] 明示指定のみ使用。
 ### SourceVaultParseProposalIntegrationEnable[] → Association
-ClaudeOrchestrator の A6 hook に parseProposal post-processing 関数を登録し、LLM 応答内の `<source>snap-...</source>` / `<source>src-...</source>` XML タグを抽出して parseProposal の戻り値 Association に `"SourceVaultRefs"` キーを追加する。前提: ClaudeOrchestrator.wl に iApplyA6Hook + A6 hook 呈入し済み。
+ClaudeOrchestrator の A6 hook に parseProposal post-processing 関数を登録し、LLM 応答内の `<source>snap-...</source>` / `<source>src-...</source>` XML タグを抽出して parseProposal の戻り値 Association に `"SourceVaultRefs"` キーを追加する。前提: ClaudeOrchestrator.wl に iApplyA6Hook + A6 hook 組込み済み。
 ### SourceVaultParseProposalIntegrationDisable[] → Association
 A6 hook の定義をクリアし iApplyA6Hook を no-op に戻す。
 ### SourceVaultParseProposalIntegrationStatus[] → Association

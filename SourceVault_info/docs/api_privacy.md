@@ -230,4 +230,9 @@ claudecode の共有 tick (ScheduledTask) は評価に割り込み、handler の
 - FE と往復する区間 (セル印付け・pending 登録・stale flush・epilog 武装、および `SourceVaultMarkEvaluationPrivacyCells` の flush) を内部 `iPHoldFE` で包む。claudecode ロード時は `ClaudeCode`ClaudeHoldFrontEnd` で評価し、未ロードならそのまま評価する (名前は毎回引数から引き直す。直書き `Symbol["Ctx`x"]` は WL 15.0 で一度未評価だと固まる)。公開シンボル・戻り値は不変。
 - 出力セルの様式判定を `NBAccess`NBCellStyle` (初回に全セルの様式を FE へ 1 つずつ問い合わせてキャッシュ) から、直後のセルを 1 つずつ読む `iPCellStyleOf` (`CurrentValue[c, CellStyle]`、リストなら先頭) に変更。Output/Print/Message/MSG 以外で打ち切る挙動は同じ。1,800 セルのノートで他セル未処理 1 件あたり 1.4〜2.1 秒かかっていた入口が大幅に短縮された。
 
-新規 public 関数・オプションの追加はない。
+## 2026-11-30 / 2026-12-04 の §7b 追補
+
+- 2026-11-30: Internal 表に `SourceVaultMailStructServiceWarm` / `SourceVaultMailStructServiceTick` を追加 (`SourceVault_mailstructure.wl`)。サービス起動時と保守フックで `EnsureIndex` と同じ作成を行い、返すのは Status と件数のみ。
+- 2026-12-04 Source 監査レビュー: promptrouter のリクエスト述語 `SourceVaultPromptRequestQ` / `SourceVaultSchedulePromptQ` を Class `"Public"` で登録 (`SourceVault_promptrouter.wl`)。プロンプト文字列を固定正規表現で判定するだけで、ストア・ファイル・ネットワークを読まない。値は True / False / `Missing["UnknownIntent"]` のみでプロンプトの内容は載らない (NoDataFlow 理由付き)。
+
+privacy モジュール自身の新規 public 関数・オプションの追加はない。

@@ -227,7 +227,7 @@ fast poll の周期秒。
 ## service loop の周期処理(内部動作)
 
 各フックは所有パッケージがロード済みのときのみ呼ばれ、TimeConstrained と Abort 吸収で保護される。フック内の `$SourceVaultPrincipal` は Service。反映には service 再起動が必要。
-- 起動時: stale web job の回収、reference rollup、Claude Code ログ ingest、WLMCP サブカーネル起動、配車有効機では実行 stack の preload。
+- 起動時: stale web job の回収、reference rollup、Claude Code ログ ingest、WLMCP サブカーネル起動、メール構造化索引の事前構築(`$SourceVaultServiceMailStructWarm`)、配車有効機では実行 stack の preload。
 - 毎 tick: command 処理、WLMCP poll、web job pump。
 - lease 中は見送り: reference rollup(`$SourceVaultRollupIntervalSeconds`)、llmlog ingest(`$SourceVaultClaudeCodeIngestIntervalSeconds`)、診断 spool ingest・来歴台帳 `SourceVaultIntegrityServiceTick`・issue outbox 転送(`$SourceVaultDiagIngestIntervalSeconds`、既定 60)、Cane anomaly、capbroker prune、TurnWiki 維持。
 - lease に関係なく実行: headless dispatch、stream sweep、処理済み command の片づけ。
@@ -295,6 +295,10 @@ MCP proxy の既定ポート。Automatic で既存 `proxy.config.json` から解
 ### $SourceVaultMCPToken
 型: String | None | Automatic, 初期値: Automatic
 `/sv/mcp` の既定トークン。Automatic で既存設定から解決、無ければ None(localhost 無認証)。文字列なら `X-SourceVault-Token` ヘッダで要求する。
+
+### $SourceVaultServiceMailStructWarm
+型: Automatic | True | False, 初期値: Automatic
+service の起動時(ループの前)にメールの構造化の索引を作るかのトグル(2026-11-30 B2)。Automatic = serviceId `"sourcevault"` のみ / True = 常に / False = 作らない(最初の MCP 要求で予約し、ループの保守フックが作る)。どの設定でも service では MCP の要求の中で索引を作らない(`$SourceVaultMailStructDeferBuild`)。
 
 ### $SourceVaultServiceWLMCPEnabled
 型: Automatic | True | False, 初期値: Automatic
@@ -368,8 +372,8 @@ ActionDraft を作る(§9.9)。kind: `"Speak"` / `"Gesture"` / `"Expression"` / 
 → `<|"ActionId", "Kind", "Payload", "Target", "Audience", "ReleaseContextRef", "CapabilityProfileRef", "EvidenceRefs", "RequiresApproval", "CreatedAtUTC"|>`
 Options: "CapabilityProfile" -> None, "Audience" -> Missing["Anonymous"], "ReleaseContext" -> None, "Target" -> <||>, "EvidenceRefs" -> {}
 
-### SourceVaultEvaluateActionGate[actionDraft] → Association | Failure
-capability profile に基づき action 可否を判定する。profile 未指定、`AllowedActions` 外、world 変更(Move/CallTool/WorldControl)で `AllowWorldControl` 無しは Deny。許可された world 変更、および `RequireActionGate`(既定 True)下の Speak 以外は RequiresApproval。
+### SourceVaultEvaluateActionGate[actionDraft, opts] → Association | Failure
+capability profile に基づき action 可否を判定する(opts は受理するが現実装は参照しない)。profile 未指定、`AllowedActions` 外、world 変更(Move/CallTool/WorldControl)で `AllowWorldControl` 無しは Deny。許可された world 変更、および `RequireActionGate`(既定 True)下の Speak 以外は RequiresApproval。
 → `<|"Decision" -> "Permit"|"RequiresApproval"|"Deny", "Why", "Kind", "ActionId", "CapabilityProfileRef"|>`
 
 ### SourceVaultListCaptureSources[] → List

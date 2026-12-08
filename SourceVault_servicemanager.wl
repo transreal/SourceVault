@@ -218,6 +218,10 @@ $SourceVaultMCPPort::usage =
 $SourceVaultMCPToken::usage =
   "$SourceVaultMCPToken は /sv/mcp の既定トークン (既定 Automatic=既存設定から解決、無ければ None=localhost 無認証)。\n" <>
   "文字列なら X-SourceVault-Token で要求する。";
+$SourceVaultServiceMailStructWarm::usage =
+  "$SourceVaultServiceMailStructWarm はサービスの起動時 (ループの前) にメールの構造化の索引を作るかのトグル (2026-11-30 B2)。\n" <>
+  "Automatic (既定) = serviceId \"sourcevault\" のみ / True = 常に / False = 作らない (最初の MCP 要求で予約し、ループの保守フックが作る)。\n" <>
+  "どちらでもサービスでは MCP の要求の中では作らない ($SourceVaultMailStructDeferBuild)。";
 $SourceVaultServiceWLMCPEnabled::usage =
   "$SourceVaultServiceWLMCPEnabled は Wolfram AgentTools MCP (/wl/mcp) を SourceVault サービスに\n" <>
   "集約する機能のトグル。Automatic (既定) = serviceId \"sourcevault\" のみ有効 / True = 常に / False = 無効。\n" <>
@@ -1658,6 +1662,32 @@ iSMWLMCPEnabledQ[serviceId_String] := Which[
   $SourceVaultServiceWLMCPEnabled === Automatic, serviceId === "sourcevault",
   True, False];
 
+(* ---- メールの構造化を MCP の要求の経路から外す (2026-11-30 B2、ドキュメント/sourcevault_mailstruct_build_offpath_spec_v0_1.md) ----
+   MCP の命令はこのループで同期に処理されるので、要求の中で索引を作ると (冷えて 42 秒) ほかの命令と心拍が止まり、proxy の 60 秒に近い。
+   起動時はループの前 (status が Running になる前なので見張りは idle と見る) で作り、要求の中では作らせない
+   ($SourceVaultMailStructDeferBuild)。起動時に作れなかった・作り直しの予約は、ループの保守フック (iSMMailStructTickHook) が作る。
+   メールの関数は run.wls の一覧には無く、localInit.wl が読む SourceVault 全体から来る。無ければどちらも何もしない。 *)
+If[! ValueQ[$SourceVaultServiceMailStructWarm], $SourceVaultServiceMailStructWarm = Automatic];
+iSMMailStructWarmQ[serviceId_String] := Which[
+  TrueQ[$SourceVaultServiceMailStructWarm], True,
+  $SourceVaultServiceMailStructWarm === Automatic, serviceId === "sourcevault",
+  True, False];
+iSMMailStructAvailableQ[] := Length[DownValues[SourceVault`SourceVaultMailStructServiceTick]] > 0;
+iSMMailStructLog[dir_String, eventClass_String, r_, t0_] := iServiceLog[dir, eventClass,
+  Join[If[AssociationQ[r], KeyTake[r, {"Status", "MailCount", "SessionCount", "Reason"}], <|"Status" -> ToString[r]|>],
+    <|"Seconds" -> Round[AbsoluteTime[] - t0, 0.1]|>]];
+iSMMailStructWarmHook[dir_String, serviceId_String] := Module[{t0 = AbsoluteTime[], r},
+  If[! iSMMailStructAvailableQ[], iServiceLog[dir, "MailStructWarm", <|"Status" -> "NotLoaded"|>]; Return[Null]];
+  If[! iSMMailStructWarmQ[serviceId], Return[Null]];
+  r = iSMSafeHook[SourceVault`SourceVaultMailStructServiceWarm[], 180, <|"Status" -> "TimedOut"|>, <|"Status" -> "Error"|>];
+  iSMMailStructLog[dir, "MailStructWarm", r, t0]];
+(* 毎周呼ぶ。予約が無ければ Tick は即 Idle を返す。作った・失敗したときだけ記録する *)
+iSMMailStructTickHook[dir_String] := Module[{t0 = AbsoluteTime[], r},
+  If[! iSMMailStructAvailableQ[], Return[Null]];
+  r = iSMSafeHook[SourceVault`SourceVaultMailStructServiceTick[], 180, <|"Status" -> "TimedOut"|>, <|"Status" -> "Error"|>];
+  If[AssociationQ[r] && MemberQ[{"Built", "Failed", "TimedOut", "Error"}, Lookup[r, "Status", ""]],
+    iSMMailStructLog[dir, "MailStructBuild", r, t0]]];
+
 (* サブカーネル内に定義するドライバ。AgentTools 内部への参照はすべて完全修飾
    (Begin トリックは別コンテキスト由来ヘルパ catchAlways 等に新規空シンボルを
    intern してしまい未評価連鎖になる: 実測)。init は startMCPServer 本体の再現
@@ -2157,6 +2187,10 @@ SourceVaultServiceMain[kind_String, serviceId_String, OptionsPattern[]] := Modul
       iServiceLog[dir, "HeadlessDispatchStackPreload",
         <|"Result" -> If[AssociationQ[stackR],
             Lookup[stackR, "Status", "?"], ToString[stackR]]|>]]];
+  (* 2026-11-30 B2: メールの構造化の索引は、このカーネルでは MCP の要求の中で作らない (予約して Building を返す)。
+     ここ (ループの前の安全地帯) で先に作る。上限 180 秒、失敗しても fail-soft (予約を見た保守フックが後で作る)。 *)
+  SourceVault`$SourceVaultMailStructDeferBuild = True;
+  iSMMailStructWarmHook[dir, serviceId];
   lastRollupAbs = AbsoluteTime[];
   lastCCIngestAbs = AbsoluteTime[];
   lastDiagIngestAbs = 0;   (* hardening 05 Inc2: 初回 tick で即 ingest *)
@@ -2226,6 +2260,9 @@ SourceVaultServiceMain[kind_String, serviceId_String, OptionsPattern[]] := Modul
          command ループを占有して MCP クライアントを全滅させたため (2026-07-28)。 *)
       If[Length[DownValues[SourceVault`SourceVaultWebJobPump]] > 0,
         iSMSafeHook[SourceVault`SourceVaultWebJobPump[], 20, Null]];
+      (* 2026-11-30 B2: MCP の要求が予約したメールの構造化の索引を作る (起動時に作れなかったとき・作り直し)。
+         作る間はループが 30〜40 秒止まるので、対話 lease の間は見送る。予約が無ければ即 return。 *)
+      If[! leased, iSMMailStructTickHook[dir]];
       (* #2: 低頻度で参照イベントを CoreRoot に rollup (per-event 同期を避ける; バッテリーノート配慮)。
          反映には service 再起動が必要 (rule105 §8)。 *)
       If[! leased &&

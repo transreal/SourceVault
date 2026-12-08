@@ -5021,14 +5021,27 @@ iSVMCPCallToolBody[name_String, args_Association] := Module[{prov, r},
       Module[{o},
         o = Quiet @ Check[SourceVault`SourceVaultMailStructEnsureIndex[], $Failed];
         iSVRecordToolCall["sourcevault_mail_status", args, o];
-        If[AssociationQ[o] && TrueQ[Lookup[o, "Loaded", False]],
-          iMCPJSONText[KeyTake[o, {"Loaded", "Scope", "MailCount", "SessionCount", "VocabSize", "IndexId"}]],
-          iMCPError["General-mail structuring load failed (check $svMailStructMCPScope / mail shard loaded)."]]],
+        Which[
+          AssociationQ[o] && TrueQ[Lookup[o, "Loaded", False]],
+            iMCPJSONText[KeyTake[o, {"Loaded", "Scope", "MailCount", "SessionCount", "VocabSize", "IndexId"}]],
+          (* B2 (2026-11-30): サービスでは要求の中で作らない。作成中なら状態として答える (失敗とは分ける) *)
+          AssociationQ[o] && Lookup[o, "Status", ""] === "Building",
+            iMCPJSONText[<|"Loaded" -> False, "Status" -> "Building",
+              "RetryAfterSeconds" -> Lookup[o, "RetryAfterSeconds", 60], "Scope" -> Lookup[o, "Scope", {}],
+              "Message" -> "The general-mail index is being built in the background (about 1 minute). Retry in about 60 seconds."|>],
+          True,
+            iMCPError["General-mail structuring load failed (check $svMailStructMCPScope / mail shard loaded)."]]],
     "sourcevault_mail_search_threads",
       Module[{load, rows},
         load = Quiet @ Check[SourceVault`SourceVaultMailStructEnsureIndex[], $Failed];
-        If[! (AssociationQ[load] && TrueQ[Lookup[load, "Loaded", False]]),
+        Which[
+         AssociationQ[load] && Lookup[load, "Status", ""] === "Building",
+          (* B2 (2026-11-30): 作成中。「メールが無い」と取り違えさせない文にする *)
+          iMCPError["The general-mail index is being built in the background (about 1 minute). " <>
+            "Retry this tool in about 60 seconds; this is not a no-match result."],
+         ! (AssociationQ[load] && TrueQ[Lookup[load, "Loaded", False]]),
           iMCPError["General-mail structuring load failed (check $svMailStructMCPScope / mail shard loaded)."],
+         True,
           (* CloudSafe: 私的/第三者メールを release gate する *)
           rows = Quiet @ Check[
             SourceVault`SourceVaultMailStructSearchThreads[
@@ -5039,9 +5052,13 @@ iSVMCPCallToolBody[name_String, args_Association] := Module[{prov, r},
           iSVRecordToolCall["sourcevault_mail_search_threads", args, <|"Count" -> Length[rows]|>];
           iMCPJSONText[<|"count" -> Length[rows], "threads" -> rows|>]]],
     "sourcevault_mail_thread",
-      Module[{sid, o},
+      Module[{sid, o, load},
         sid = ToString @ Lookup[args, "session", ""];
-        Quiet @ Check[SourceVault`SourceVaultMailStructEnsureIndex[], Null];
+        load = Quiet @ Check[SourceVault`SourceVaultMailStructEnsureIndex[], Null];
+        (* B2 (2026-11-30): 作成中なら「Session not found」と取り違えさせない *)
+        If[AssociationQ[load] && Lookup[load, "Status", ""] === "Building",
+          Return[iMCPError["The general-mail index is being built in the background (about 1 minute). " <>
+            "Retry this tool in about 60 seconds; the session id is not known to be missing."], Module]];
         (* CloudSafe: 私的メールを含む session は digest を出さず Released->False *)
         o = Quiet @ Check[SourceVault`SourceVaultMailStructThread[sid, "CloudSafe" -> True], $Failed];
         iSVRecordToolCall["sourcevault_mail_thread", args, <|"Session" -> sid, "Found" -> AssociationQ[o]|>];

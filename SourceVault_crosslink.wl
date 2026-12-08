@@ -105,7 +105,7 @@ If[! AssociationQ[$SourceVaultCrossLinkKindNames],
     "oops-thread" -> "OOPSスレ", "oops-mail" -> "OOPSメール",
     "mail-thread" -> "メールスレ", "mail" -> "メール", "topic" -> "topic",
     "eagle" -> "Eagle", "source" -> "ソース", "pdfindex" -> "PDF索引",
-    "arxiv" -> "arXiv", "web" -> "Web"|>];
+    "arxiv" -> "arXiv", "web" -> "Web", "notebookcell" -> "暗号化セル"|>];
 
 SourceVaultRegisterCrossLinkProvider[name_String, spec_Association] := (
   $SourceVaultCrossLinkProviders[name] = spec; name);
@@ -508,6 +508,10 @@ SourceVault`SourceVaultCrossLinkOpen[kind_String, id_String, mbox_String: "",
     "topic", iSVCLOpenDoc[
       SourceVault`SourceVaultMailBrowseTopicThreadList[id, "MBox" -> mbox]],
     "eagle", iSVCLOpenEagle[id],
+    (* 暗号化セルの行 (SourceVault_nbindex.wl): sv://nbcell/ は解決先が無いので、横断検索に登録された「開く」(ノートブックを開く) を使う *)
+    "notebookcell", With[{f = If[AssociationQ[SourceVault`Private`$iSVRowOpenActions],
+        Lookup[SourceVault`Private`$iSVRowOpenActions, "notebookcell", None], None]},
+      If[f === None, iSVCLOpenGeneric[kind, id, uri], f[id]]],
     _, iSVCLOpenGeneric[kind, id, uri]]];
 
 (* ================= View ================= *)

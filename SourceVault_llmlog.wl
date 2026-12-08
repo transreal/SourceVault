@@ -805,6 +805,31 @@ iSVLLJoinSummary[d_Association, summaries_Association] := Module[
 iSVLLSummaryLLMAvailableQ[] :=
   Length[DownValues[SourceVault`iCallSummaryLLMWithFallback]] > 0;
 
+(* LLM がエラー/利用制限の本文を「正常応答」として返したかの判定。SourceVault 本体の
+   iSVLooksLikeLLMError に委譲する (パターンは本体に一元化)。
+   本体の定義がどの文脈に付くかは決まっていない: 1 回目の読み込みでは SourceVault`Private`、
+   公開の側に同名の記号ができたあとで読み直すと SourceVault` に移る (SourceVault.wl の
+   「要約 LLM ヘルパの文脈固定」の注記と同じ事情。この記号は公開の側に固定していない)。
+   ここは以前、公開の側の名前を決め打ちで書いていた。1 回目の読み込みではそれが定義の無い
+   記号 (空の双子) になり、判定がいつも False だった = エラーの本文をセッションの要約として
+   保存し、保存済みのエラーの要約を「使える」と見ていた。
+   2026-12-05: 定義のある側を名前で探して呼ぶ。両方にあれば公開の側 (読み直しのあとの生きた定義)。
+   名前は引数で受ける (定義の中に直に書いた Symbol["..."] は、一度未評価で返ると固着する)。
+   名前を完全修飾で書かないので、ここが空の双子を作ることもない。
+   本体が読み込まれていない (どちらにも定義が無い) ときは、前と同じくエラーとはみなさない。 *)
+iSVLLCoreHelperName[short_String] :=
+  SelectFirst[{"SourceVault`" <> short, "SourceVault`Private`" <> short},
+    Function[n,
+      Names[n] =!= {} &&
+        With[{s = Quiet @ Check[Symbol[n], $Failed]},
+          AtomQ[s] && s =!= $Failed && Length[Quiet @ Check[DownValues[s], {}]] > 0]],
+    None];
+
+iSVLLLooksLikeLLMError[s_String] :=
+  With[{n = iSVLLCoreHelperName["iSVLooksLikeLLMError"]},
+    StringQ[n] && TrueQ[Quiet @ Check[Symbol[n][s], False]]];
+iSVLLLooksLikeLLMError[_] := False;
+
 (* digest は privacy 0.4 が主 (package root のコード作業) なので、cloud 可の範囲では
    $ClaudeDocModel (doc 生成用・安価高品質) を主経路にする。iCallSummaryLLM は
    String モデルを Automatic に落とす仕様のため、ここで ClaudeQuerySync を直接呼ぶ
@@ -851,7 +876,7 @@ iSVLLCallSummaryModel[prompt_String, model_] := Module[{resp, gnames, guard},
   Which[
     ! StringQ[resp],
       <|"Status" -> "Failed", "Reason" -> "NonStringResponse", "Model" -> model|>,
-    TrueQ[Quiet @ SourceVault`iSVLooksLikeLLMError[resp]],
+    iSVLLLooksLikeLLMError[resp],
       <|"Status" -> "Failed", "Reason" -> "LLMReturnedErrorText", "Model" -> model|>,
     StringTrim[resp] === "",
       <|"Status" -> "Failed", "Reason" -> "LLMReturnedEmptyText", "Model" -> model|>,
@@ -899,7 +924,7 @@ SourceVault`SourceVaultClaudeCodeSessionSummary[sessionId_String, OptionsPattern
   If[! TrueQ[OptionValue["ForceRefresh"]] && AssociationQ[cached] &&
      StringQ[Lookup[cached, "Summary", Null]] &&
      Lookup[cached, "SourceLineCount", -1] === Lookup[d, "LineCount", -2] &&
-     ! TrueQ[Quiet @ SourceVault`iSVLooksLikeLLMError[cached["Summary"]]],
+     ! iSVLLLooksLikeLLMError[cached["Summary"]],
     Return[Join[cached, <|"Status" -> "OK", "Cached" -> True|>]]];
   maxLength = OptionValue["MaxLength"];
   (* ルーティング:
@@ -935,7 +960,7 @@ SourceVault`SourceVaultClaudeCodeSessionSummary[sessionId_String, OptionsPattern
       "SessionId" -> sessionId, "LLMResult" -> llmResult|>]];
   summaryText = StringTrim @ ToString @ Lookup[llmResult, "Response", ""];
   If[summaryText === "" ||
-     TrueQ[Quiet @ SourceVault`iSVLooksLikeLLMError[summaryText]],
+     iSVLLLooksLikeLLMError[summaryText],
     Return[<|"Status" -> "Failed", "Reason" -> "EmptyOrErrorLLMResponse",
       "SessionId" -> sessionId|>]];
   rec = <|"SessionId" -> sessionId,

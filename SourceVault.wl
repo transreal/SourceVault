@@ -9813,6 +9813,12 @@ SourceVaultIndexNotebook[path_String, opts:OptionsPattern[]] :=
         Return[iSVIndexNotebookSkipRecord[abs, nbRef, currentMTime,
           "RawFileTooLarge", Round[sizeBytes / 1024.^2, 0.1]]]]];
 
+    (* 暗号化したセル (置物) の索引 I0 を、このノートブックの分だけ更新する (文書 16 の Inc6b、SourceVault_nbindex.wl)。
+       鍵は要らない。置物の印の無いファイルは式にしない。前に読んだときから変わっていなければ読まない。
+       失敗しても、ノートブックの索引は続ける。記号は公開文脈の名前で書く (ここで素の名前を書くと Private の側に双子ができる) *)
+    If[Length[DownValues[SourceVault`SourceVaultNBIndexNoteNotebook]] > 0,
+      Quiet @ Check[SourceVault`SourceVaultNBIndexNoteNotebook[abs, "IfChanged" -> True], Null]];
+
     (* notebook \:3092\:8aad\:3080 (\:5927\:304d\:3044\:30d5\:30a1\:30a4\:30eb\:306f\:30b0\:30e9\:30d5\:30a3\:30c3\:30af payload \:5265\:96e2\:6e08\:307f) *)
     readResult = iReadNotebookExpr[abs];
     If[Lookup[readResult, "Status", ""] =!= "OK",
@@ -10749,6 +10755,32 @@ iSVCellConfidentialTag[c_] :=
     conf
   ];
 
+(* セルの数の privacyLevel の印 (無ければ Missing)。NBAccess`NBCellExprPrivacyLevel は confidential・dependent しか見ないので、
+   数の印 (例: 0.8 で confidential の無いセル) は、ここで厳しい側に足す (2026-12-06) *)
+iSVCellNumericPL[c_] :=
+  Module[{tr = Missing[], cc},
+    If[SymbolName[Head[c]] =!= "Cell", Return[Missing[]]];
+    Scan[
+      Function[o,
+        If[(Head[o] === Rule || Head[o] === RuleDelayed) &&
+            Head[o[[1]]] === Symbol &&
+            SymbolName[o[[1]]] === "TaggingRules",
+          tr = o[[2]]]],
+      List @@ c];
+    If[MissingQ[tr] || !(ListQ[tr] || AssociationQ[tr]), Return[Missing[]]];
+    cc = Quiet @ Check[Lookup[tr, "claudecode", {}], {}];
+    If[!(ListQ[cc] || AssociationQ[cc]), Return[Missing[]]];
+    Quiet @ Check[Lookup[cc, "privacyLevel", Missing[]], Missing[]]
+  ];
+
+(* 暗号化したセルの置物・保留の置物 (文書 16。2026-12-06、Inc7「置物を 1 行にする手当て」)。
+   置物の中身 (箱) は錠の表示 (CellUUID・静的な見出し・手がかり) で、本文ではない。文にするときは NBAccess のスキーマの 1 行を使い、
+   その PL はスキーマの PL ($NBEncryptedCellSchemaPrivacyLevel、既定 0.3。D6) とする。読めなければ 1.0 (厳しい側) *)
+iSVNBEncLineCellQ[c_] :=
+  TrueQ[Quiet @ Check[NBAccess`NBCellExprEncryptedQ[c], False]] || TrueQ[Quiet @ Check[NBAccess`NBCellExprPendingQ[c], False]];
+iSVNBEncSchemaPL[] :=
+  With[{v = Quiet @ Check[NBAccess`$NBEncryptedCellSchemaPrivacyLevel, 1.0]}, If[NumericQ[v], N[v], 1.0]];
+
 $iSVSummaryCellStyles = {"Title", "Subtitle", "Chapter", "Section",
   "Subsection", "Subsubsection", "Text", "Input", "Code",
   "InitializationCell"};
@@ -10785,12 +10817,22 @@ iExtractFirstCellTexts[path_String, maxCells_Integer:8, maxPrivacy_:1.0] :=
               ListQ[style] && Length[style] > 0 && StringQ[First[style]],
                 First[style],
               True, Null];
-            If[StringQ[styleName] && MemberQ[$iSVSummaryCellStyles, styleName],
+            Which[
+              ! (StringQ[styleName] && MemberQ[$iSVSummaryCellStyles, styleName]), Null,
+              (* 2026-12-06: 置物は表示の箱を文にせず、スキーマの 1 行 (PL はスキーマの PL) を入れる *)
+              iSVNBEncLineCellQ[c],
+                level = iSVNBEncSchemaPL[];
+                text = Quiet @ Check[NBAccess`NBEncryptedCellLine[c], None];
+                If[N[level] <= N[maxPrivacy] && StringQ[text] && StringLength[text] > 0,
+                  AppendTo[texts, <|"Style" -> styleName, "Text" -> text, "PrivacyLevel" -> N[level]|>];
+                  count = count + 1],
+              True,
               (* \:6a5f\:5bc6\:5224\:5b9a\:306f NBAccess \:306b\:5bc4\:305b\:308b (FE \:4e0d\:8981\:306e\:5f0f\:30d9\:30fc\:30b9 API)\:3002
                  \:660e\:793a\:306e confidential \:30bf\:30b0\:306f\:5b89\:5168\:5074\:306b\:5012\:3057\:3066\:5e38\:306b 1.0 \:6271\:3044\:3002 *)
               level = Quiet @ Check[NBAccess`NBCellExprPrivacyLevel[c], 1.0];
               If[!NumericQ[level], level = 1.0];
               If[iSVCellConfidentialTag[c] === True, level = 1.0];
+              With[{n = iSVCellNumericPL[c]}, If[NumericQ[n] && N[n] > N[level], level = N[n]]];
               If[N[level] <= N[maxPrivacy],
                 text = iCellTextExtract[First[List @@ c]];
                 If[StringQ[text] && StringLength[text] > 0,
@@ -16317,6 +16359,13 @@ With[{svDir = Quiet @ Check[DirectoryName[$InputFileName], ""]},
        (* 保存時の暗号化 (2026-11-14、学生・成績の段 1 / 段 2)。NBAccess_crypto と SourceVault_crypto (上の promptrouter の段で
           ロード済み) に依存し、core の読み書きから弱結合で呼ばれるので core の直後。 *)
        "SourceVault_atrest.wl",
+       (* ノートブックのセル単位の暗号化の核 (2026-12-04、文書 16 の Inc2)。セル ⇄ 置物・スキーマ・確かめ・閉じたファイルの一覧。
+          atrest の ByteArray の入口 (鍵の組 nbcell) だけに依存し、FE に依らないので atrest の直後。 *)
+       "SourceVault_nbenc.wl",
+       (* 暗号化したセルの索引 (2026-12-04、文書 16 の Inc6 の核)。I0 = 置物の平文のスキーマ (この機の LocalState)、
+          I3 = 鍵の組 nbindex の公開鍵で書く断片と区画 (PrivateVault/nbindex)。atrest の ByteArray の入口と nbenc の
+          閉じたファイルの読み取りに依存し、FE に依らない。privacy の NotePrivacy・NBAccess の 1 行の形には弱く結ぶ。 *)
+       "SourceVault_nbindex.wl",
        "SourceVault_simrun.wl",
        (* 作業ノートの 3 つの日付 (Deadline・Eventdate・NextReview) の抽出とヘッダー (2026-11-20)。依存の無い純粋な関数なので早い位置。
           mailagenda・issues・series・todo が弱結合で呼び、SystemDoctor の検査 "TaskDates" をここで登録する (diagnostics は先の段で読み込み済み)。 *)

@@ -1054,6 +1054,17 @@ iSVSRDerivedStamp[] := {$SourceVaultSeriesEmbedding, iSVSREmbedModelTag[], Lengt
   $SourceVaultSeriesLabeling, Hash[Lookup[$iSVSRLabelCache, "Labels", <||>]],
   $SourceVaultSeriesLinkThreshold, $SourceVaultSeriesSuggestThreshold, $SourceVaultSeriesSemanticThreshold,
   $SourceVaultSeriesSemanticSuggestThreshold, $SourceVaultSeriesEmbedAutoMax};
+(* ---- a caller that must not wait for a build (2026-11-30) ----
+   The work column of the mail list (SourceVault_maildb.wl, iSVMDWorkMapFor) asked for the live structure and so built it
+   whenever the index had changed, i.e. after every new mail: 42 s in a fresh kernel, 15 s or more in the owner's. On
+   2026-11-30 a ClaudeEval proposal (SourceVaultMailSearchIndexView, 148 mails) ran into that build, was cut at its 30 s
+   limit (the half-built structure is lost) and the next view built it again; meanwhile the front end's dynamic evaluation
+   timed out ("dynamic evaluation abandoned"). The search itself took 0.3 s.
+   With $iSVSRStructureNoBuild the live structure is taken as it is: the cached one even when it is old (the states come
+   from the ledger, read per call, so they are current; only mails that arrived after the build are not in it), and when
+   there is none an empty structure (not cached), so that the mail list judges its rows from the rows themselves, as for
+   rows the index does not know. The lists of the Routine Work palette still build. $iSVSRPerf says "Stale" / "Missing". *)
+If[! BooleanQ[$iSVSRStructureNoBuild], $iSVSRStructureNoBuild = False];
 iSVSRStructure[mailsOpt_, mboxOpt_, owner_List, now_?NumberQ] := Module[{key, c, rows, st, age, ix, t0, t1},
   If[ListQ[mailsOpt], Return[iSVSRBuildStructure[mailsOpt, owner]]];
   key = {mboxOpt, $SourceVaultSeriesWindow, owner, $iSVSRStructVersion};
@@ -1063,8 +1074,14 @@ iSVSRStructure[mailsOpt_, mboxOpt_, owner_List, now_?NumberQ] := Module[{key, c,
     If[age < $iSVSRStructTTL ||
         (age < $iSVSRStructMaxAge && Lookup[c, "Stamp", None] =!= None &&
           c["Stamp"] === With[{i = iSVSRIndexStamp[mboxOpt, now]}, If[i === None, None, {i, iSVSRDerivedStamp[]}]]),
-      $iSVSRPerf = <|"Structure" -> "Reused", "StructureAge" -> Round[age]|>;
+      $iSVSRPerf = <|"Structure" -> "Reused", "StructureAge" -> Round[age], "StructureBuiltAt" -> c["BuiltAt"]|>;
       Return[c["Structure"]]]];
+  If[TrueQ[$iSVSRStructureNoBuild],
+    If[AssociationQ[c],
+      $iSVSRPerf = <|"Structure" -> "Stale", "StructureAge" -> Round[age], "StructureBuiltAt" -> c["BuiltAt"]|>;
+      Return[c["Structure"]]];
+    $iSVSRPerf = <|"Structure" -> "Missing"|>;
+    Return[iSVSRBuildStructure[{}, owner]]];
   (* the index is stamped BEFORE it is read: a file that changes during the build makes the next call build again *)
   ix = iSVSRIndexStamp[mboxOpt, now];
   t0 = AbsoluteTime[];
@@ -1072,7 +1089,7 @@ iSVSRStructure[mailsOpt_, mboxOpt_, owner_List, now_?NumberQ] := Module[{key, c,
   t1 = AbsoluteTime[];
   st = iSVSRBuildStructure[rows, owner, True];      (* the live index: a few new documents may be embedded on the way *)
   $iSVSRPerf = <|"Structure" -> "Built", "IndexSeconds" -> Round[t1 - t0, 0.01], "BuildSeconds" -> Round[AbsoluteTime[] - t1, 0.01],
-    "Rows" -> Length[rows], "Episodes" -> Length[st["Episodes"]]|>;
+    "Rows" -> Length[rows], "Episodes" -> Length[st["Episodes"]], "StructureBuiltAt" -> AbsoluteTime[]|>;
   $iSVSRStructCache = Append[KeySelect[$iSVSRStructCache, ListQ[#] && Last[#] === $iSVSRStructVersion &],
     key -> <|"BuiltAt" -> AbsoluteTime[], "Structure" -> st, "Stamp" -> If[ix === None, None, {ix, iSVSRDerivedStamp[]}]|>];
   st];
@@ -1681,11 +1698,13 @@ iSVSRWorkOptions = {"Mails" -> Automatic, "Interactions" -> Automatic, "Resoluti
   "NotebookLinks" -> Automatic,
   "Now" -> Automatic, "Window" -> Automatic, "MBox" -> Automatic, "States" -> All, "MaxPrivacyLevel" -> 1.0};
 
-iSVSRPrepare[o_Association] := Module[{now, owner, st, ctx, sm, bm, t0 = AbsoluteTime[], t1, t2},
+iSVSRPrepare[o_Association] := Module[{now, owner, st, sst, ctx, sm, bm, t0 = AbsoluteTime[], t1, t2},
   now = With[{n = Lookup[o, "Now", Automatic]}, If[n === Automatic, iSVSRNow[], With[{a = iSVSRAbs[n]}, If[NumberQ[a], a, iSVSRNow[]]]]];
   $iSVSRPerf = <||>;
   owner = iSVSROwnerEmails[Lookup[o, "OwnerEmails", Automatic]];
   st = iSVSRStructure[Lookup[o, "Mails", Automatic], Lookup[o, "MBox", Automatic], owner, now];
+  (* which structure this call judged with ("Built" / "Reused" / "Stale" / "Missing"; none for given mails) *)
+  sst = KeyTake[If[AssociationQ[$iSVSRPerf], $iSVSRPerf, <||>], {"Structure", "StructureBuiltAt"}];
   t1 = AbsoluteTime[];
   ctx = iSVSRContext[Append[o, "OwnerList" -> owner], now];
   t2 = AbsoluteTime[];
@@ -1693,7 +1712,7 @@ iSVSRPrepare[o_Association] := Module[{now, owner, st, ctx, sm, bm, t0 = Absolut
   (* where the time of this call went (seconds): read by the palette's record *)
   $iSVSRPerf = Join[If[AssociationQ[$iSVSRPerf], $iSVSRPerf, <||>], <|"StructureSeconds" -> Round[t1 - t0, 0.01],
     "ContextSeconds" -> Round[t2 - t1, 0.01], "ModelSeconds" -> Round[AbsoluteTime[] - t2, 0.01]|>];
-  <|"Now" -> now, "Structure" -> st, "Context" -> ctx, "Series" -> sm, "Business" -> bm|>];
+  <|"Now" -> now, "Structure" -> st, "Context" -> ctx, "Series" -> sm, "Business" -> bm, "StructureStatus" -> sst|>];
 
 (* facts of every episode of a group are needed for the history; memoized per call *)
 iSVSREvaluate[prep_Association, windowDays_?NumberQ, only_ : All] := Module[
@@ -1793,6 +1812,10 @@ iSVSREvaluateFor[o_Association, win_?NumberQ] := Module[{key, c, prep, ev},
   c = Lookup[$iSVSREvalCache, Key[key], Missing[]];
   If[AssociationQ[c] && Abs[AbsoluteTime[] - c["At"]] < $iSVSREvalTTL, Return[c["Value"]]];
   prep = iSVSRPrepare[o]; ev = iSVSREvaluateTimed[prep, win];
+  (* a judgement on an old or missing structure (a caller that does not wait for a build) is not kept: the next caller
+     that builds must not be served it from here *)
+  If[MemberQ[{"Stale", "Missing"}, Lookup[Lookup[prep, "StructureStatus", <||>], "Structure", None]],
+    Return[<|"Prep" -> prep, "Eval" -> ev|>]];
   $iSVSREvalCache = <|key -> <|"At" -> AbsoluteTime[], "Value" -> <|"Prep" -> prep, "Eval" -> ev|>|>|>;
   $iSVSREvalCache[key]["Value"]];
 
@@ -1817,17 +1840,25 @@ SourceVault`SourceVaultMailWorkItems[opts : OptionsPattern[]] := Module[{o, prep
     sum["MaxPrivacyLevel"]]];
 SourceVault`SourceVaultMailWorkItems[___] := <|"Items" -> {}, "Counts" -> <||>, "Total" -> 0, "MaxPrivacyLevel" -> 0.|>;
 
-Options[SourceVault`SourceVaultMailWorkStateMap] = iSVSRWorkOptions;
-SourceVault`SourceVaultMailWorkStateMap[rids : (All | {___String}), opts : OptionsPattern[]] := Module[{o, prep, ev, map = <||>},
+(* "Build" -> False (2026-11-30): do not build the live structure for this call (see $iSVSRStructureNoBuild): judge with
+   the structure that is there, however old, or with none. The mail list's work column passes it; the default builds as
+   before. What the last call judged with is left in $iSVSRWorkMapInfo: <|"Structure" -> "Built" | "Reused" | "Stale" |
+   "Missing", "StructureBuiltAt" -> abs time, "FromRows" -> number of rows judged from the rows themselves|>. *)
+Options[SourceVault`SourceVaultMailWorkStateMap] = Append[iSVSRWorkOptions, "Build" -> True];
+If[! AssociationQ[$iSVSRWorkMapInfo], $iSVSRWorkMapInfo = <||>];
+SourceVault`SourceVaultMailWorkStateMap[rids : (All | {___String}), opts : OptionsPattern[]] := Module[{o, res, ev, map = <||>},
   o = iSVSROpts[SourceVault`SourceVaultMailWorkStateMap, {opts}];
-  ev = iSVSREvaluateFor[o, With[{w = o["Window"]}, If[NumberQ[w], N[w], N[$SourceVaultSeriesWindow]]]]["Eval"];
+  res = Block[{$iSVSRStructureNoBuild = $iSVSRStructureNoBuild || Lookup[o, "Build", True] === False},
+    iSVSREvaluateFor[o, With[{w = o["Window"]}, If[NumberQ[w], N[w], N[$SourceVaultSeriesWindow]]]]];
+  ev = res["Eval"];
+  $iSVSRWorkMapInfo = Lookup[Lookup[res, "Prep", <||>], "StructureStatus", <||>];
   Scan[Function[it, With[{v = <|"State" -> it["State"], "Label" -> it["StateLabel"], "Short" -> iSVSRShort[it["State"]],
         "Actor" -> it["Actor"], "WorkId" -> it["WorkId"], "Tracked" -> it["Tracked"], "Flags" -> it["Flags"],
         "Track" -> it["Track"]["Kind"]|>},
       Scan[(map[#] = v) &, it["RecordIds"]]]], ev["Items"]];
   If[rids === All, map, KeyTake[map, rids]]];
 (* the rows of a mail list: the window is taken from the oldest row, so a list of this month does not evaluate three years *)
-SourceVault`SourceVaultMailWorkStateMap[rows : {__Association}, opts : OptionsPattern[]] := Module[{now, abs, win, rids, map, missing},
+SourceVault`SourceVaultMailWorkStateMap[rows : {__Association}, opts : OptionsPattern[]] := Module[{now, abs, win, rids, map, missing, info},
   now = With[{n = Lookup[Association[Reverse[Flatten[{opts}]]], "Now", Automatic]},
     If[n === Automatic, iSVSRNow[], With[{a = iSVSRAbs[n]}, If[NumberQ[a], a, iSVSRNow[]]]]];
   abs = Select[iSVSRAbs[Lookup[#, "Date", Missing[]]] & /@ rows, NumberQ];
@@ -1835,11 +1866,14 @@ SourceVault`SourceVaultMailWorkStateMap[rows : {__Association}, opts : OptionsPa
     Clip[Ceiling[(now - Min[abs])/86400.] + 2, {1, $SourceVaultSeriesWindow}]];
   rids = DeleteCases[ToString[Lookup[#, "RecordId", ""]] & /@ rows, ""];
   map = SourceVault`SourceVaultMailWorkStateMap[rids, opts, "Window" -> win];
-  (* rows the index does not know (another store, a hand-made list): judge them from the given rows themselves,
-     so that no row of the list is left without a state *)
+  info = $iSVSRWorkMapInfo;
+  (* rows the index does not know (another store, a hand-made list) -- and, without a build, mails that arrived after the
+     structure was built: judge them from the given rows themselves, so that no row of the list is left without a state *)
   missing = Complement[rids, Keys[map]];
   If[missing =!= {} && ! MemberQ[Keys[Association[Flatten[{opts}]]], "Mails"],
-    map = Join[map, KeyTake[SourceVault`SourceVaultMailWorkStateMap[missing, "Mails" -> rows, opts, "Window" -> win], missing]]];
+    map = Join[map, KeyTake[SourceVault`SourceVaultMailWorkStateMap[missing, "Mails" -> rows, opts, "Window" -> win], missing]],
+    missing = {}];
+  $iSVSRWorkMapInfo = Append[If[AssociationQ[info], info, <||>], "FromRows" -> Length[missing]];
   map];
 SourceVault`SourceVaultMailWorkStateMap[___] := <||>;
 

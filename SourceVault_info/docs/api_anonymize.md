@@ -73,7 +73,7 @@ Fails (`Status->"Failed"`) with `Reason->"NBAccessCryptoUnavailable"` if NBAcces
 On success: `<|Status->"Initialized"|"AlreadyInitialized", CreatedKeyRefs, ExistingKeyRefs, KeyId, KeyMaterialReturned->False|>`.
 
 ### SourceVaultAnonymizeKeyStatus[] → Association
-Returns existence + Fingerprint (no key material) per KeyRef, keyed by KeyRef string: `<|Exists, Purpose, KeyId, CanonicalizationVersion, Fingerprint|>`. Used for cross-node fingerprint checks (spec §5.5.1).
+Returns existence + Fingerprint (no key material) per KeyRef, keyed by KeyRef string: `<|Exists, Purpose, KeyId, CanonicalizationVersion, Fingerprint|>`. Used for cross-node fingerprint checks (spec §5.5.1). Without NBAccess crypto: `<|Status->"Failed", Reason->"NBAccessCryptoUnavailable"|>`.
 
 ### SourceVaultAnonymizeVerifyKeyFingerprints[] → Association
 Verifies current key fingerprints against the shared pin file (spec §5.5.1 / AC-053). First run pins current fingerprints (`Status->"Pinned"`); a match returns `Status->"OK"` (with `NewlyPinnedKeyRefs` for any newly-added keys, e.g. the grant key); a mismatch returns `Status->"Failed", Reason->"KeyFingerprintMismatch"` and blocks further ID generation (guards against a volatile-backend kernel, e.g. MCP, silently minting IDs under a different key). Also returns `Status->"Failed"` for `"VolatileKeyBackend"`, `"KeysMissing"`, or `"PinUnreadable"`, or `Status->"Skipped"` for `"PinStoreUnavailable"`/`"PinWriteFailed"`.
@@ -189,10 +189,11 @@ Failure reasons: `"MapHeadNotFound"`, `"MapVersionUnreadable"`.
 
 Anonymized artifacts are saved as content-addressed `DerivedArtifact` snapshots (identical content → identical ref; no volatile fields such as `CreatedAtUTC`/`Status` allowed in the body — the builder is `Private`/internal, used only by `SourceVaultAnonymize`/publish). `ArtifactBinding` is an immutable PL 1.0 snapshot that pins one direction only: binding → artifact/origins/policy/map/lineage. The origin reverse-lookup index is keyed by a keyed-HMAC digest of the canonical origin ref, so only a principal who already knows the origin ref can derive the lookup key (consistent with unlisted discoverability).
 
-### SourceVaultAnonymizedVariants[origRefOrURI] → Association
+### SourceVaultAnonymizedVariants[origRefOrURI, opts] → Association
 The only listing path for a given origin's anonymized variants. Looks up the origin's reverse-index file, loads each bound `ArtifactBinding`, and verifies its `BindingDigest` before including it.
 → `<|Status->"OK", OriginRef, Variants->{<|BindingRef, ArtifactRef, PolicyRef, MapRef, LineageManifestRef|>...}|>` | `<|Status->"Failed", Reason->"BindingIndexUnavailable"|"DigestUnavailable"|>`
 Tampered/unreadable bindings are silently dropped from `Variants` rather than failing the whole call. Read carries a PL 1.0 privacy note.
+Options: `"AccessLevel" -> Automatic` (read-authority gate, spec §10.2; see "Unlisted list filtering").
 
 ## Publication (L2b, spec §5.10, §8.2, §10.4)
 
@@ -215,8 +216,8 @@ Grading results are attributed via the `EvaluationPlanManifest`'s `JobID -> Targ
 ### SourceVaultAnonymizeBuildEvaluationPlan[spec]
 Builds and saves (PL 1.0) the pre-send `EvaluationPlanManifest`: 1 unit = 1 job = 1 examinee. Fixes the `JobID -> TargetItemTokens` out-of-band binding that result attribution later trusts.
 → `<|Status->"OK", PlanRef, Jobs->{<|JobID, JobToken, AttemptID, RequestBindingNonceDigest, EvaluationUnitID, TargetItemTokens, SubjectToken, ExpectedResultCardinality|>...}, EvaluationBatchID|>`
-`spec` keys: `TargetArtifactRef` (String, required), `ArtifactBindingRef` (String, required), `Units` (non-empty list, required) — each unit: `ItemTokens` (non-empty list of strings, required), `AttemptID -> "attempt-1"`, `EvaluationUnitID` (default derived from a digest of the sorted `ItemTokens`), `SubjectToken -> "unspecified"`, `ExpectedResultCardinality -> 1`; top-level `RequestDigest`/`RubricDigest`/`DistributionPlanRef -> "unspecified"`.
-Failure reasons: `"MissingPlanFields"`, `"BadUnitTokens"`, `"PlanSaveFailed"`.
+`spec` keys: `TargetArtifactRef` (String, required), `ArtifactBindingRef` (String, required), `Units` (non-empty list, required) — each unit: `ItemTokens` (non-empty list of strings, required), `AttemptID -> "attempt-1"`, `EvaluationUnitID` (default derived from a digest of the sorted `ItemTokens`), `SubjectToken -> "unspecified"`, `ExpectedResultCardinality -> 1`, `ResultSlots` (see below); top-level `RequestDigest`/`RubricDigest`/`DistributionPlanRef -> "unspecified"`.
+Failure reasons: `"MissingPlanFields"`, `"BadUnitTokens"`, `"BadUnitSlots"`, `"SlotTargetNotInUnit"`, `"PlanSaveFailed"`.
 
 ### SourceVaultAnonymizeQuarantineIngress[planRef, jobId, raw] → Association
 Saves a raw provider response verbatim as a `CloudTransportResult` snapshot at protected-minimum PL (1.0), from the instant it is received (AC-086) — before any parsing of untrusted content.
@@ -226,7 +227,7 @@ Saves a raw provider response verbatim as a `CloudTransportResult` snapshot at p
 Validates the result envelope's `JobID`s against the Plan's job set (exact match required — no partial batches), builds an `EvaluationResultManifest`, an `AnnotationContent` snapshot (saved at `ProtectedMinimum` PL) whose `Items` carry `ItemToken`/`SubjectToken`/`Score`/`Reason` resolved from the Plan (not the response), and an `AnnotationBinding` (PL 1.0) pinning content ↔ artifact ↔ plan ↔ result ↔ rubric digest.
 → `<|Status->"OK", AnnotationBindingRef, AnnotationContentRef, ResultManifestRef, ItemCount|>`
 `envelope`: `<|"PlanRef", "Results"->{<|"JobID","Score","Reason"|>...}, "ProtectedMinimum"->1.0, "AnnotationType"->"Grade"|>`.
-Failure reasons: `"MalformedEnvelope"`, `"PlanUnreadable"`, `"ArtifactMismatch"`, `"JobSetMismatch"` (includes `Missing`/`Unknown`/`Duplicate` counts — unknown/missing/duplicate JobIDs fail the whole batch, AC-026/033), `"ResultManifestSaveFailed"`, `"ContentSaveFailed"`, `"NonCanonicalBinding"`, `"BindingSaveFailed"`.
+Failure reasons: `"MalformedEnvelope"`, `"PlanUnreadable"`, `"ArtifactMismatch"`, `"JobSetMismatch"` (includes `Missing`/`Unknown`/`Duplicate` counts — unknown/missing/duplicate JobIDs fail the whole batch, AC-026/033), `"MissingResultSlots"`, `"ResultSlotSetMismatch"`, `"ResultManifestSaveFailed"`, `"ContentSaveFailed"`, `"NonCanonicalBinding"`, `"BindingSaveFailed"`.
 
 ### SourceVaultValidateDerivedJoin[annotationBindingRef] → Association
 Join preview: verifies the `AnnotationBinding` digest, pins to the referenced `LineageManifest`/`PseudonymMap`/`ArtifactBinding`, and resolves every `ItemToken` along `ItemToken -> DerivedUnit -> SubjectToken -> Entity`. Reports counts only — never PII.
@@ -242,7 +243,7 @@ Failure: `<|Status->"Failed", Reason->"JoinPreviewFailed", Preview|>`, or any `S
 
 ### SourceVaultRegisterAnonymizationPolicy[policy] → Association
 Saves `policy` as an immutable `AnonymizationPolicy` snapshot (PL sidecar = `PolicyPrivacyLevel`) and records `PolicyId -> ref` in a local JSON registry file. A revised policy gets a new digest (= a distinct variant); the registry is updated to point at the latest.
-Required `policy` keys: `PolicyId` (String), `Tiers` (non-empty Association keyed by TargetLevel string, each tier holding e.g. `FieldRules`, `DefaultFieldRule`, `TextRules`). Optional: `"PolicyPrivacyLevel" -> 0.5`.
+Required `policy` keys: `PolicyId` (String), `Tiers` (non-empty Association keyed by TargetLevel string, each tier holding e.g. `FieldRules`, `DefaultFieldRule`, `TextRules`); the usage text also lists `SchemaVersion`. Optional: `"PolicyPrivacyLevel" -> 0.5`.
 → `<|Status->"OK", PolicyId, PolicyRef, PolicyDigest|>`
 Failure reasons: `"MalformedPolicy"`, `"PolicySaveFailed"`, `"RegistryUnavailable"`.
 
@@ -287,7 +288,7 @@ Revokes all old handles and issues a fresh one (handle-leak response; owner-inte
 A ReleaseHandle is quasi-secret: never write its plaintext to a low-PL log, diagnostics line, notification, or provider payload; the ledger carries a keyed HMAC instead.
 
 ### SourceVaultAnonymizeHandleTag[handle] → String
-Maps a handle plaintext to a keyed-HMAC log/ledger tag `"rh:<hmac-prefix>"` (distinct per handle, not reversible to the plaintext). Non-handle input → `Missing["NotAHandle"]`.
+Maps a handle plaintext to a keyed-HMAC log/ledger tag `"rh:<hmac-prefix>"` (distinct per handle, not reversible to the plaintext; falls back to a non-reversible hash if no key). Non-handle input → `Missing["NotAHandle"]`.
 
 ### SourceVaultAnonymizeScrubHandles[x] → same shape as x
 Removes handle plaintext from anything bound for a low-PL sink. Replaces `"sv://release/<hex>"` substrings inside strings with the keyed tag, and recurses through Associations/Lists. Fields whose key is `ReleaseHandle`/`Handle`/`BearerHandle`/`ReleaseHandles` are tagged value-and-all. Non-string/list/assoc values pass through unchanged.
@@ -348,7 +349,7 @@ Failure reasons: `"LedgerUnavailable"`, `"LedgerWriteFailed"`.
 ### SourceVaultAnonymizeExposureGuard[intent]
 Evaluates an ExposureLedger rollup immediately before a release/egress and returns a gate decision (spec §15.2). First durably records a `"PreReleaseIntent"` event via `SourceVaultAnonymizeRecordExposure` — if that record fails, the call denies outright (never proceeds unrecorded).
 → `<|Decision->"Deny", Reason->"PreReleaseIntentUnrecordable"|>` (early-exit shape, no coverage fields) | `<|Decision->"Deny"|"RequireOwnerApproval"|"PermitAndReport"|"Permit", Reason, CoverageAfter, CohortRatio, RequestID|>`
-`intent` keys: `ScopeID -> "none"` (hashed), `ProviderTrustDomain -> "Unknown"`, `DistinctSubjects -> 0`, `CohortSize -> 0`, `RequestID` (default a fresh UUID), `ExposurePolicy -> <||>` (sub-keys, checked in order: `MaxDistinctSubjectsPerProviderPerWindow` Integer → over → `RequireOwnerApproval`/`"DistinctSubjectThresholdExceeded"`; `MaxCohortCoveragePerProvider` Numeric → over → `RequireOwnerApproval`/`"CohortCoverageThresholdExceeded"`; `MaxVariantsPerOriginPerProvider` Integer → over → `RequireOwnerApproval`/`"RepeatedVariantExposure"`; `AlertThreshold` Numeric → over → `PermitAndReport`/`"AlertThreshold"`; else → `Permit`/`"BelowThresholds"`; `WindowSeconds -> 86400` controls the rollup window).
+`intent` keys: `ScopeID -> "none"` (hashed), `ProviderTrustDomain -> "Unknown"`, `DistinctSubjects -> 0`, `CohortSize -> 0`, `VariantSetDigest`, `RequestID` (default a fresh UUID), `ExposurePolicy -> <||>` (sub-keys, checked in order: `MaxDistinctSubjectsPerProviderPerWindow` Integer → over → `RequireOwnerApproval`/`"DistinctSubjectThresholdExceeded"`; `MaxCohortCoveragePerProvider` Numeric → over → `RequireOwnerApproval`/`"CohortCoverageThresholdExceeded"`; `MaxVariantsPerOriginPerProvider` Integer → over → `RequireOwnerApproval`/`"RepeatedVariantExposure"`; `AlertThreshold` Numeric → over → `PermitAndReport`/`"AlertThreshold"`; else → `Permit`/`"BelowThresholds"`; `WindowSeconds -> 86400` controls the rollup window).
 
 ## Evaluation Distribution Plan (G2, spec §13.6)
 
@@ -390,6 +391,7 @@ Options: `"Regions" -> {}`, `"DPI" -> 150` (defined but currently unused by the 
 
 ### SourceVaultAnonymizeVerifyRedactedImage[img, regions] → Association
 Independent V5 redaction-completeness check (spec §6.8/AC-020, a separate code path from the redactor): for each region, fails if the pixel patch has nonzero variance (`Max-Min>0`, i.e. not solid black) — a different check than `ImageRedact`'s own logic. Degenerate region bounds count as a failure here (opposite of `ImageRedact`'s silent-skip).
+→ `<|Status->"OK"|"Failed", NonSolidRegions->count|>`
 
 ## MediaScan — auto-detected redaction (A8, spec §6.8)
 
@@ -426,7 +428,7 @@ Folds adjudication events (matched on both `EvidenceRef` **and** `EvidenceDigest
 → `<|Status->"OK", State->"Resolved"|"NeedsAdjudication", Subjects, ConfirmedSubjectKeys, PendingSubjectKeys, RejectedSubjectKeys, GlobalReasons|>`
 
 ### SourceVaultAnonymizeAnswerSheetPages[pages, opts] → Association
-Runs `SourceVaultAnonymizeMediaScan` over each answer page (same options) and keeps only the pages it returned `"OK"` for; anything else is dropped into `ExcludedPages` and never reaches the artifact. `PageReports` carries the per-page status/reason/evidence but **not** the images.
+Runs `SourceVaultAnonymizeMediaScan` over each answer page (same options: `"DeclaredRegions"`, `"MediaScanFn"`, `"ConfidenceThreshold"`, `"IndependentVerifierFn"`) and keeps only the pages it returned `"OK"` for; anything else is dropped into `ExcludedPages` and never reaches the artifact. `PageReports` carries the per-page status/reason/evidence but **not** the images.
 → `<|Status->"OK"|"NeedsReview", Format->"PageImageList", Pages, PageIndices, PageReports, ExcludedPages|>`
 
 ### SourceVaultAnonymizeAnswerSheetPlan[spec, opts] → Association
@@ -438,4 +440,3 @@ Option `"IdentityEvidenceRef" -> None`: when given, only subjects whose identity
 ### ResultSlots in the evaluation plan (spec §5.11)
 `SourceVaultAnonymizeBuildEvaluationPlan` accepts `"ResultSlots"` on a unit and mints one `ResultSlotToken` per slot plus `ExpectedResultSlotMultisetDigest`; a slot whose `TargetItemToken` is not in that unit's `ItemTokens` is refused (`SlotTargetNotInUnit`), so a slot can never point at another examinee's item.
 `SourceVaultCreateDerivedAnnotations` then requires each result of a slotted job to carry `"Slots" -> {<|"ResultSlotToken", "Score", "Reason"|>...}`: a missing list is `MissingResultSlots`, a differing multiset is `ResultSlotSetMismatch`, and both refuse the **whole batch**. The item token always comes from the plan; response tokens are only used to match slots. Annotation items gain a `SlotKey`, and the join key becomes `ItemToken#SlotKey` (unchanged for slot-less annotations, so existing digests still match).
-→ `<|Status->"OK"|"Failed", NonSolidRegions->count|>`

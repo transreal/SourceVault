@@ -2062,27 +2062,41 @@ iSVACreateDerivedAnnotationsBody[artifactRef_String, envelope_Association] :=
       "AnnotationContentRef" -> contentRef,
       "ResultManifestRef" -> resultRef, "ItemCount" -> Length[items]|>];
 
+(* 2026-12-04: 読めなかった理由を落とさない。保存時の暗号化 (段 1) の鍵を開けられない評価 (ClaudeEval が実行する
+   提案コード・Dynamic・タスク・裏のカーネル) では、core が atrest の Failure (AtRestLocked など) をそのまま返す。
+   その理由のタグを "Cause" に、鍵の組を "KeyGroup" に添える (Reason は従来どおり。「snapshot が無い」は添えない) *)
+iSVAUnreadable[reason_String, loaded_] := Join[<|"Status" -> "Failed", "Reason" -> reason|>,
+  If[MatchQ[loaded, Failure[_String, _Association]] &&
+      !MemberQ[{"SnapshotRefUnresolved", "SnapshotNotFound"}, First[loaded]],
+    Join[<|"Cause" -> First[loaded]|>,
+      KeyTake[Last[loaded], {"KeyGroup", "KeyGroups"}]],
+    <||>]];
+
 iSVALoadAnnotationBundle[annBindingRef_String] := Module[
     {binding, content, artBinding, lineage, mapv},
   binding = iSVAMapLoadByRef[annBindingRef];
   If[!AssociationQ[binding] || Lookup[binding, "ObjectClass"] =!= "AnnotationBinding",
-    Return[<|"Status" -> "Failed", "Reason" -> "AnnotationBindingUnreadable"|>]];
+    Return[iSVAUnreadable["AnnotationBindingUnreadable", binding]]];
   If[SourceVaultAnonymizeCanonicalDigest[KeyDrop[binding, "BindingDigest"]] =!=
      Lookup[binding, "BindingDigest"],
     Return[<|"Status" -> "Failed", "Reason" -> "AnnotationBindingTampered"|>]];
   content = iSVAMapLoadByRef[binding["ContentRef"]];
   If[!AssociationQ[content],
-    Return[<|"Status" -> "Failed", "Reason" -> "ContentUnreadable"|>]];
+    Return[iSVAUnreadable["ContentUnreadable", content]]];
   artBinding = iSVAMapLoadByRef[binding["ArtifactBindingRef"]];
+  If[!AssociationQ[artBinding],
+    If[MatchQ[artBinding, Failure[_String, _Association]] &&
+        !MemberQ[{"SnapshotRefUnresolved", "SnapshotNotFound"}, First[artBinding]],
+      Return[iSVAUnreadable["ArtifactBindingUnreadable", artBinding]]]];
   If[!AssociationQ[artBinding] || !iSVAVerifyArtifactBinding[artBinding] ||
      artBinding["ArtifactRef"] =!= binding["TargetArtifactRef"],
     Return[<|"Status" -> "Failed", "Reason" -> "LineageMismatch"|>]];
   lineage = iSVAMapLoadByRef[artBinding["LineageManifestRef"]];
   If[!AssociationQ[lineage],
-    Return[<|"Status" -> "Failed", "Reason" -> "LineageUnreadable"|>]];
+    Return[iSVAUnreadable["LineageUnreadable", lineage]]];
   mapv = iSVAMapLoadByRef[artBinding["MapRef"]];
   If[!AssociationQ[mapv],
-    Return[<|"Status" -> "Failed", "Reason" -> "MapUnreadable"|>]];
+    Return[iSVAUnreadable["MapUnreadable", mapv]]];
   <|"Status" -> "OK", "Binding" -> binding, "Content" -> content,
     "ArtifactBinding" -> artBinding, "Lineage" -> lineage, "Map" -> mapv|>];
 

@@ -110,6 +110,7 @@ Options: `"Reason" -> ""`, `"ObjectSnapshotRef" -> All`（All で全 snapshot �
 revocation 系 event（ObjectRevoked / ObjectStateChanged / RevocationTombstoneCompacted）を全件 replay して HotRevocationSet と Epoch を作る。
 戻り値: `<|"HotRevocationSet" -> <|objectId -> <|"State", "Reason", "EffectiveAtUTC", "ObjectSnapshotRef"|>...|>, "Epoch" -> _Integer, "BuiltAtUTC" -> _String|>`
 Epoch = revocation 系 event 数（high-water mark、単調増加）。
+event 読込: core の EventClass 索引（`iEvIndexCandidates`）で取り消し系クラスになりうるファイルだけを読む（全 event のパースを回避）。索引が使えない/失敗時は従来の全件読み（full scan）へフォールバックする。候補はすべてパースし、読めない/JSON でないファイル（書きかけ）は Unreadable として数える。
 **count-keyed cache**: 全 event ファイル数（append-only ゆえ追加/compaction で必ず変化、read/parse せず FileNames のみで安価）を freshness token にして結果を memoize する。event 数が不変なら全 event の再 replay を避ける（毎検索の全 log 読み = 数秒を回避）。append があれば必ず無効化されるので revocation を取りこぼさない（cross-process correct）。Options: `"NoCache" -> False`（True で強制再構築）。
 
 ### SourceVaultObjectRevocationStatus[objectId, opts] → Association
@@ -180,7 +181,7 @@ PromptSnapshot を読む。`SourceVault`SourceVaultLoadPromptSnapshot[ref]` と�
 
 ### SourceVaultRegisterSearchGroup[name, spec] → Association | Failure
 ReleaseContext + PDFIndexProfile + migration rule を一括登録し、group spec を永続 registry（kind `"SearchGroup"`）へ保存する。
-spec キー（全て任意）: `"Collection" -> _String`（既定 `"default"`）, `"MaxPrivacyLevel" -> _Real`（既定 0.5）, `"AssignPrivacyLevel" -> _Real`（既定 0.3）, `"Keywords" -> {String...}`（SourceVaultSummaries の pdfindex provider がマッチに使う発見用キーワード）, `"Description" -> _String`, `"ReleaseContext" -> _String`（既存 release context 名を再利用。省略時は name で新規作成）, `"DenyTags" -> {String...}`
+spec キー（全て任意）: `"Collection" -> _String`（既定 `"default"`、非空文字列必須）, `"MaxPrivacyLevel" -> _Real`（既定 0.5）, `"AssignPrivacyLevel" -> _Real`（既定 0.3）, `"Keywords" -> {String...}`（SourceVaultSummaries の pdfindex provider がマッチに使う発見用キーワード）, `"Description" -> _String`, `"ReleaseContext" -> _String`（既存 release context 名を再利用。省略時は name で新規作成）, `"DenyTags" -> {String...}`
 戻り値: `<|"Status" -> "OK", "Group", "Collection", "ReleaseContext", "PDFIndexProfile"|>`
 例: `SourceVaultRegisterSearchGroup["student-handbook", <|"Collection" -> "default", "Keywords" -> {"便覧", "handbook", "履修", "カリキュラム"}, "Description" -> "福山大学 学生便覧"|>]`
 
@@ -199,7 +200,7 @@ True のとき `SourceVaultSearch` / `SourceVaultPDFIndexLegacySearch` が PDFIn
 PDFIndex 自動ロードの loader override（test 差し替え用）。Automatic で `Block[{$CharacterEncoding = "UTF-8"}, Get["PDFIndex.wl"]]` 相当を実行する。
 
 ### pdfindex 横断 provider（SourceVaultSummaries 統合）
-searchindex ロード時に `SourceVaultRegisterSummaryProvider["pdfindex", ...]` が自動登録され、`SourceVaultSummaries["便覧"]` で PDFIndex の全 collection のドキュメント一覧（doc メタのみ・チャンク/埋め込み非ロードの index-first）を横断検索できる。行スキーマは共通（`Kind -> "pdfindex"`、`Collection` キー追加）。group の `"Keywords"` もマッチ対象になるため、タイトルに現れない語（例: 略称）でも発見できる。
+searchindex ロード時に `SourceVaultRegisterSummaryProvider["pdfindex", ...]` が自動登録され、`SourceVaultSummaries["便覧"]` で PDFIndex の全 collection のドキュメント一覧（doc メタのみ・チャンク/埋め込み非ロードの index-first。ディスク上の `doc_*.wl` メタを mtime キャッシュ付きで読む）を横断検索できる。行スキーマは共通（`Kind -> "pdfindex"`、`Collection` キー追加）。group の `"Keywords"` もマッチ対象になるため、タイトルに現れない語（例: 略称）でも発見できる。
 注意: `SourceVaultSources` は SourceVault ingest 済みソース（src-* record）専用で PDFIndex は含まれない。発見は `SourceVaultSummaries`、本文検索は `SourceVaultSearch[query, "Group" -> name]` を使う。
 
 ### MCP からの利用
@@ -349,6 +350,7 @@ primer を採点して Permit のみ返す。`PrimerScore = BM25(summary/title/t
 TPOProfile（場所/イベント/役割/許可話題/回答長/遅延制約）を登録する (§16.2)。
 spec 必須: `"AllowedScope" -> <|"TopicTags" -> {String...}, ...|>`
 任意 spec キー: `"ReleaseContextRefs" -> {String...}`, `"AllowedScope"["ReleaseContextRefs"]`, `"TopicKeywords" -> <|topic -> {kw...}|>`, `"OutOfScopeKeywords" -> {String...}`, `"ChannelProfile" -> <|"MaxAnswerCharacters" -> 120, "MaxAnswerSentences" -> 2|>`, `"OutOfScopePolicy" -> <||>`
+既定値: `"TopicKeywords" -> <||>`, `"OutOfScopeKeywords" -> {}`, `"ChannelProfile"` は上記、`"OutOfScopePolicy" -> <||>`。
 `AllowedScope.TopicTags` が無い場合は Failure。
 
 ### SourceVaultTPOProfile[tpoId] → Association | Failure
@@ -400,7 +402,7 @@ Options: `"Kind" -> All`（特定 Kind で絞り込む）
 Options: `"TranscriptWindowSeconds" -> 20`, `"VisualWindowSeconds" -> 5`, `"MaxFrames" -> 3`
 
 ### SourceVaultBuildMediaIndex[sessionId, opts] → Association | Failure
-media 由来の derived イベント（transcript/caption/OCR/summary）を release gate して projection index 化する (§17.14)。raw audio/frame は含まない（`$derivedMediaKinds` 内のみ対象）。
+media 由来の derived イベント（transcript/caption/OCR/summary）を release gate して projection index 化する (§17.14)。raw audio/frame は含まない（`$derivedMediaKinds` 内のみ対象。`$rawMediaKinds` = AudioSegment / CameraFrame / ScreenSnapshot / VRSNSEvent）。
 Options: `"ReleaseContext" -> None`（必須）, `"IndexId" -> Automatic`（既定: sessionId <> `"-media"`）, `"Modalities" -> {"ASRTranscript", "VisualCaption", "OCR", "SystemSummary"}`（`$rawMediaKinds` は除外される）
 
 ## Survey Corpus / Survey Ingest Plan (§16.3, §16.7)

@@ -65,10 +65,10 @@ Options: `"Language" -> Automatic`, `"Timeout" -> 180`
 ## 元ノートブック登録・解決
 
 ### SourceVaultRegisterSourceNotebook[path] → String
-notebook の絶対パスをシンボリックパスに変換し `"WorkflowSourceNotebook"` snapshot として保存、URI 文字列 (`"sv://snapshot/..."`) を返す。保存不可 (未保存・ファイル不在等) のとき `""` を返す。仕様/カタログオブジェクトにはパスでなくこの URI を記録する。
+notebook の絶対パスをシンボリックパスに変換し `"WorkflowSourceNotebook"` snapshot として保存、URI 文字列 (`"sv://snapshot/..."`) を返す。保存不可 (未保存・ファイル不在等) のとき `""` を返す。仕様/カタログオブジェクトにはパスでなくこの URI を記録する。シンボリックパス化は SourceVault 本体の `iSVSymbolicPath` (定義のある文脈を探して呼ぶ) に委譲し、本体未ロード時は `{"<ABS>", 絶対パス}` で記録する。
 
 ### SourceVaultSourceNotebookPath[uri] → String | Missing
-`SourceVaultRegisterSourceNotebook` が返した URI を現 PC の絶対パスへ解決する。解決不可なら `Missing["Unresolved"]`、URI 未指定なら `Missing["NoURI"]`。
+`SourceVaultRegisterSourceNotebook` が返した URI を現 PC の絶対パスへ解決する。解決は本体の `iSVResolvePath` に委譲し、ヘルパ無し/根未確定でも `<ABS>` 記録ならそのパスを返す。解決不可なら `Missing["Unresolved"]`、URI 未指定なら `Missing["NoURI"]`。
 
 ### SourceVaultOpenSourceNotebook[uri] → NotebookObject | $Failed
 URI が指す元 notebook を開く (既に開いていれば前面化)。パスは `AbsoluteFileName` による `\` 区切りで開く。解決不可・ファイル不在/移動の場合は `MessageDialog` で通知し `$Failed` を返す。
@@ -77,8 +77,8 @@ URI が指す元 notebook を開く (既に開いていれば前面化)。パス
 
 ### SourceVaultWorkflowPanel[] → Panel
 archive を除く testing/production ワークフローの一覧 UI を返す。列: stage バッジ、名前/サマリー (名前クリックで元ノートブックを開く)、起動 (2ボタン)、切替/保管 (testing↔production + アーカイブ送り)、要約更新、フォルダ、起動回数、エラー回数 (>0 は赤)、自動起動 ([SourceVault_autotrigger](https://github.com/transreal/SourceVault_autotrigger) ロード時のみ `SourceVaultAutoTriggerStatusCell["Workflow", slug]` を表示; 未ロードは "—")。
-起動列2ボタン: 「▶ 実行」= 選択中の「実行PC」でワークフローを実行 (自機なら `SourceVaultRunWorkflowAsync[slug, "run"]` で非同期実行しFEをブロックしない・実行結果は `SourceVaultRunWorkflowResult` で取得; 他PCなら `SourceVaultEnqueueWorkflowRun[slug, runMachine]` でそのPC宛にキュー投入し、そのPCのスケジューラ `SourceVaultAutoTriggerStartScheduler` が拾って実行、完了/失敗は `SourceVaultAutoTriggerWatchRemoteRun` 経由で呼出元ノートに結果取得セル `SourceVaultRemoteWorkflowResult[...]` またはエラーレポートが書き戻される)。前提は [ClaudeRuntime](https://github.com/transreal/ClaudeRuntime)/[ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator) ロード済みかつ launch に `"run"` 形があること。「使用例」= `example.md` を実行可能セルとして新規ノートに展開 ([claudecode](https://github.com/transreal/claudecode) ロード時は `ClaudeCode`MarkdownToCells` に委譲し見出し/箇条書き/mermaid 図も変換; 定義が無い/リスト以外を返す場合は従来フォールバック。example.md が無ければ引数なし launch の報告ダイアログに退避)。ワークフロー読み込み検査で止まった (`SourceVaultLoadWorkflow` が `"LoadDenied"`、未受け入れの版など) 場合は、使用例の先頭に理由と次の手段の式のセル (workflowregistry の `iSVWFDenialCells`、評価はしない) を置く。example.md が無くても止まっていればこのセルのみのノートを開く。「▶ 実行」「使用例」とも起動回数を加算し、失敗時はエラー回数も加算する (実行は Status が `"Submitted"`/`"Enqueued"` 以外でエラー加算)。
-検索行に「実行PC:」PopupMenu (既定=自機 `$MachineName` サニタイズ tag、候補は `SourceVaultListRuntimeMachines` 由来の vault 共有 PC 一覧)。自機実行時はプロセスライセンス枠 (`SourceVaultDiagnosticsLicenseProbe` の `ProcessSlotsFree`) が 0 なら子プロセスが落ちるため事前に MessageDialog で警告し実行を止める (診断未ロードならガードしない)。
+起動列2ボタン: 「▶ 実行」= 選択中の「実行PC」でワークフローを実行 (自機なら `SourceVaultRunWorkflowAsync[slug, "run"]` で非同期実行しFEをブロックしない・実行結果は `SourceVaultRunWorkflowResult` で取得; 他PCなら `SourceVaultEnqueueWorkflowRun[slug, runMachine]` でそのPC宛にキュー投入し、そのPCのスケジューラ `SourceVaultAutoTriggerStartScheduler` が拾って実行、完了/失敗は `SourceVaultAutoTriggerWatchRemoteRun` 経由で呼出元ノートに結果取得セル `SourceVaultRemoteWorkflowResult[...]` またはエラーレポートが書き戻される)。前提は [ClaudeRuntime](https://github.com/transreal/ClaudeRuntime)/[ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator) ロード済みかつ launch に `"run"` 形があること。「使用例」= `example.md` を実行可能セルとして新規ノートに展開 ([claudecode](https://github.com/transreal/claudecode) ロード時は `ClaudeCode`MarkdownToCells` に委譲し見出し/箇条書き/mermaid 図も変換; 定義が無い/リスト以外を返す場合は従来フォールバック。example.md が無ければ引数なし launch の報告ダイアログに退避)。ワークフロー読み込み検査で止まった (`SourceVaultLoadWorkflow` が `"LoadDenied"`、未受け入れの版など) 場合は、使用例の先頭に理由と次の手段の式のセル (workflowregistry の `iSVWFDenialCells`、評価はしない) を置く。example.md が無くても止まっていればこのセルのみのノートを開く。「▶ 実行」「使用例」とも起動回数を加算し、失敗時はエラー回数も加算する (実行は Status が `"Submitted"`/`"Enqueued"` 以外でエラー加算。ライセンス枠不足で止めた `"SeatUnavailable"` もエラー加算)。
+検索行に「実行PC:」PopupMenu (既定=自機 `$MachineName` サニタイズ tag、候補は `SourceVaultListRuntimeMachines` 由来の vault 共有 PC 一覧、自機を先頭)。自機実行時はプロセスライセンス枠 (`SourceVaultDiagnosticsLicenseProbe` の `ProcessSlotsFree`) が 0 なら子プロセスが落ちるため事前に MessageDialog で警告し実行を止める (診断未ロードならガードしない)。
 行は「起動回数 - エラー回数」降順 (同点は名前昇順) で並ぶ。検索はキーワード/サマリー/Slug/Name の部分一致 (大文字小文字無視)。検索行右端「アーカイブ」ボタンで `SourceVaultWorkflowArchivePanel` を別ウインドウに開く。手動更新 (`UpdateInterval` 不使用、`TrackedSymbols` のみ)。行の算出は 60 秒の TimeConstrained で上限付けされ、失敗時は空リスト。
 
 ### SourceVaultWorkflowArchivePanel[] → Panel
