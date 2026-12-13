@@ -248,9 +248,10 @@ Options: "Classes" -> All, "DryRun" -> True, "MaxFiles" -> 500 (1 回に書き�
 結果コード: Current, WouldReencrypt, Reencrypted, Deferred, HeaderUnreadable, "Failed:<tag>"。Remaining が 0 になるまで繰り返す。
 
 ### SourceVaultAtRestPurgeRetiredKeys[opts]
-退役した版のうち、使う暗号文が 1 件も残っていない版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外す。取り消せない。外せる条件は、その版のファイルが 0 件、見出しを読めないファイルが無い、今の版が Ready。本番は FE で、確認の窓と所有者の鍵のタッチ + PIN の署名が要る。台帳の PurgedVersions に署名つきで記録する。別の機で外した版の鍵がこの機に残っていれば、署名を確かめてから外す (新しいタッチは不要)。
+退役した版のうち、使う暗号文が 1 件も残っていない版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外す。取り消せない。外せる条件は、その版のファイルが 0 件、見出しを読めないファイルが無い、今の版が Ready。本番は FE で、確認の窓と所有者の鍵のタッチ + PIN の署名が要る。台帳の PurgedVersions に署名つきで記録する。別の機で外した版の鍵がこの機に残っていれば、署名を確かめてから外す (新しいタッチは不要)。外した版の鍵は解錠の期間のメモリからも消す。
+暗号文をファイルでなくセルや索引に置く組 (nbcell・nbindex) の古い版は、ここでは数えられない。"InlineUsage" で数えた結果を渡されたときだけ外す (10 分以内に数え終わり、その版の数が 0 のとき)。ふつうは SourceVaultNBEncPurgeOldKeys が数えてから呼ぶ。
 → 試し: `<|"Status" -> "DryRun", "Versions" (KeyGroup, KeyVersion, Scheme, Files, KeysOnThisMachine, Purgeable), "Purgeable" (数), "StaleOnThisMachine", "UnreadableHeaders", "Next"|>`。本番: `<|"Status" -> "Purged", "Purged", "StaleRemoved", "Kept", "Next"|>` | Failure
-Options: "DryRun" -> True, "Groups" -> Automatic (Automatic は台帳の全部の組)
+Options: "DryRun" -> True, "Groups" -> Automatic (Automatic は台帳の全部の組), "InlineUsage" -> なし (`<|組 -> <|"Complete" -> True, "Usage" -> <|版 -> 数|>, "CheckedAtUnix" -> 数えた時刻, "Notes" -> {確認の窓に出す文}|>|>`。Inline の組の古い版の使用数)
 例: `SourceVaultAtRestPurgeRetiredKeys["DryRun" -> False]` (2 台目の機でも実行する)
 
 ## 暗号化の読み書き

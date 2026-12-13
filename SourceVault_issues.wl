@@ -4287,11 +4287,13 @@ SourceVault`SourceVaultIssueApplyFix[id_String, opts : OptionsPattern[]] := Modu
   confirmed = Which[
     TrueQ[OptionValue["Confirm"]], True,
     OptionValue["Confirm"] === Automatic && $FrontEnd =!= Null,
-      TrueQ @ Quiet @ Check[ChoiceDialog[
+      (* 窓は autotrigger の共通の窓 (幅 560 で折り返し、長い文はスクロールできる・Esc は「キャンセル」。文書 16 の 11.32.14 節)。
+         ほかの 3 つの確認も同じ *)
+      TrueQ @ Quiet @ Check[SourceVault`Private`iSVChoiceWindow[
         "修正適用の承認\n\nworkflow: " <> slug <>
           "\ndry-run: " <> dryStatus <>
           "\n\nバックアップ+検証+失敗時復元付きで実コードを書き換えます。適用しますか?",
-        {"適用" -> True, "キャンセル" -> False}], False],
+        {"適用" -> True, "キャンセル" -> False}, WindowTitle -> "SourceVault: 修正の適用"], False],
     True, False];
   If[!TrueQ[confirmed],
     Return[If[OptionValue["Confirm"] === Automatic && $FrontEnd === Null,
@@ -4447,13 +4449,13 @@ SourceVault`SourceVaultIssueCommitPackage[id_String, opts : OptionsPattern[]] :=
   confirmed = Which[
     TrueQ[OptionValue["Confirm"]], True,
     OptionValue["Confirm"] === Automatic && $FrontEnd =!= Null,
-      TrueQ @ Quiet @ Check[ChoiceDialog[
+      TrueQ @ Quiet @ Check[SourceVault`Private`iSVChoiceWindow[
         "パッケージ「" <> pkg <> "」のドキュメント更新 (api.md 含む・同期実行) と\n" <>
           "PackageCommit (GitHub への実コミット) を実行します。\n" <>
           With[{l = iSVISCommitReadyLine[rec]},
             If[l =!= "", l <> "\n", ""]] <>
           "数分かかる場合があります。実行しますか?",
-        {"実行" -> True, "キャンセル" -> False}], False],
+        {"実行" -> True, "キャンセル" -> False}, WindowTitle -> "SourceVault: ドキュメント更新とコミット"], False],
     True, False];
   If[!TrueQ[confirmed],
     Return[If[OptionValue["Confirm"] === Automatic && $FrontEnd === Null,
@@ -4693,10 +4695,10 @@ SourceVault`SourceVaultIssueNotifyGitHub[id_String, opts : OptionsPattern[]] :=
   confirmed = Which[
     TrueQ[OptionValue["Confirm"]], True,
     OptionValue["Confirm"] === Automatic && $FrontEnd =!= Null,
-      TrueQ @ Quiet @ Check[ChoiceDialog[
+      TrueQ @ Quiet @ Check[SourceVault`Private`iSVChoiceWindow[
         "GitHub Issue #" <> ToString[number] <> " (" <> pkg <>
           ") へ以下のコメントを投稿します:\n\n" <> body,
-        {"投稿" -> True, "キャンセル" -> False}], False],
+        {"投稿" -> True, "キャンセル" -> False}, WindowTitle -> "SourceVault: GitHub への投稿"], False],
     True, False];
   If[!TrueQ[confirmed],
     Return[If[OptionValue["Confirm"] === Automatic && $FrontEnd === Null,
@@ -4836,9 +4838,9 @@ SourceVault`SourceVaultIssueNotifyGitHubAll[opts : OptionsPattern[]] := Module[
   confirmed = Which[
     TrueQ[OptionValue["Confirm"]], True,
     OptionValue["Confirm"] === Automatic && $FrontEnd =!= Null,
-      TrueQ @ Quiet @ Check[ChoiceDialog[
+      TrueQ @ Quiet @ Check[SourceVault`Private`iSVChoiceWindow[
         "以下を GitHub へ投稿します:\n\n" <> planText,
-        {"投稿" -> True, "キャンセル" -> False}], False],
+        {"投稿" -> True, "キャンセル" -> False}, WindowTitle -> "SourceVault: GitHub への投稿"], False],
     True, False];
   If[!TrueQ[confirmed],
     Return[If[OptionValue["Confirm"] === Automatic && $FrontEnd === Null,

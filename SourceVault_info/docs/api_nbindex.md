@@ -1,7 +1,7 @@
 # SourceVault_nbindex API リファレンス
 
 ## 概要
-ノートブックの暗号化セル (置物セル) の索引。FE に依らない。依存: NBAccess、SourceVault_atrest (鍵の組 nbindex・ByteArray の入口)、SourceVault_nbenc (置物の読み取り)。コンテキストは `SourceVault``。補助ファイルとして UTF-8 で読まれる。
+ノートブックの暗号化セル (置物セル) の索引。FE に依らない。依存: [NBAccess](https://github.com/transreal/NBAccess)、[SourceVault_atrest](https://github.com/transreal/SourceVault_atrest) (鍵の組 nbindex・ByteArray の入口)、[SourceVault_nbenc](https://github.com/transreal/SourceVault_nbenc) (置物の読み取り)。コンテキストは `SourceVault``。補助ファイルとして UTF-8 で読まれる。
 索引は引ける人ごとの段に分かれる。
 - I0 (スキーマの段): 置物セルの場所 (ノートブック・CellUUID)・PL・種類・列名・代入する記号・ラベル。鍵なしで作る平文。この機の LocalState/nbindex/i0.json (ノートブックから作り直せる派生データ)。
 - I3 (セキュリティキーの段): 段 1 のセルの文 (氏名・学籍番号・点数を含む)。鍵の組 nbindex の公開鍵で暗号化 (SVEF v2)。
@@ -19,7 +19,8 @@
 - 検索語はどこにも記録しない (氏名でありうる)。atrest の記録に残るのは用途・鍵の名前・件数だけ。
 - 検索語の規則: 空白区切りの語の全部を含むセルに当たる。全角と半角・大文字と小文字・語の中の空白の違いは無視 (NFKC 正規化)。語は 8 語まで、1 語 100 文字まで (超えると BadQuery)。
 - 失敗は Failure[tag, <|"MessageTemplate" -> ...|>]。主なタグ: BadArguments, BadQuery, NoRoots, NoLocalState, WriteFailed, AtRestModuleAbsent, NBEncModuleAbsent, NotEncryptedCell, BadPlaceholder, NoVault, ScanNotFresh, IndexUnreadable, ReadFailed, DecodeFailed, VerifyFailed。
-- 承認ヘッドに SourceVaultNotebookSearch, SourceVaultNBIndexMerge, SourceVaultCoursePersonLookup を登録。privacy 契約も登録する (Private ヘッド: SourceVaultCoursePersonLookup ほか。Internal: NoteNotebook, WriteShard, Status, Merge, Close, 設定変数)。
+- 承認ヘッドに SourceVaultNotebookSearch, SourceVaultNBIndexMerge, SourceVaultCoursePersonLookup を登録。privacy 契約も登録する (Private ヘッド: SourceVaultCoursePersonLookup ほか。Internal: NoteNotebook, WriteShard, Status, Merge, Close, SearchView, 設定変数)。
+- 検索の View (SourceVaultNotebookSearchView) は結果と検索語をこのカーネルのメモリにだけ置いて Dynamic で描く。検索から 10 分か、索引を閉じたときに消す。View を作る評価は何も読まない。
 
 ## I0 (スキーマの段)
 ### SourceVaultNBIndexNoteNotebook[path, opts] → Association | Failure
@@ -46,9 +47,10 @@ Options: "AccessLevel" -> 0.5, "Limit" -> 50
 ### SourceVaultNBIndexMissing[] / SourceVaultNBIndexMissing[path] → {行..}
 I0 にあり I3 に断片の無い置物セルの一覧。path でそのノートブックの分だけ。キーは要らない。
 
-### SourceVaultNBIndexStatus[] → Association
+### SourceVaultNBIndexStatus[opts] → Association
 索引の数と、メモリに開いている索引の残り時間。パスや中身は返さない。
-→ <|"KeyGroupReady", "Notebooks", "EncryptedCells", "Indexed", "Unindexed", "Shards", "Segments", "StrayFiles", "FilesSeen", "FullScans", "FullScanFresh", "Open", "OpenExpiresInSeconds"|>
+Options: "KeyVersions" -> False (True で断片と区画のファイルを鍵の版ごとに数え "KeyVersions" (版 -> ファイル数) と今の版 "CurrentKeyVersion" を足す。暗号文の見出しだけを読みキーは要らない。確かめに通らないファイルは "Unknown")
+→ <|"KeyGroupReady", "Notebooks", "EncryptedCells", "Indexed", "Unindexed", "Shards", "Segments", "StrayFiles", "FilesSeen", "FullScans", "FullScanFresh", "Open", "OpenExpiresInSeconds"|> (+ "KeyVersions", "CurrentKeyVersion")
 
 ## I3 (セキュリティキーの段)
 ### SourceVaultNBIndexWriteShard[平文のセル, 置物セル, opts] → Association | Failure
@@ -59,11 +61,11 @@ Options: "Value" -> None (値を渡すと、箱でなく値から文を作る), 
 
 ### SourceVaultNBIndexMerge[opts] → Association | Failure
 I3 の断片を区画にまとめる。用途 nbindex-merge で窓 1 回 + PIN + タッチ 1 回 (検索で開いている間なら尋ねない)。新しい区画を書いて確かめてから、まとめた断片と古い区画を消す。物が無ければキーに触れず "NothingToDo"。読めない・復号できないファイルがあれば IndexUnreadable で何も消さない。
-Options: "DropAbsent" -> False (True でどのノートブックにも置物の無い断片を落とす。この機でフォルダ全体の走査が 24 時間以内に済んでいるときだけ。さもなくば ScanNotFresh), "AskAgain" -> False
+Options: "DropAbsent" -> False (True でどのノートブックにも置物の無い断片を落とす。この機でフォルダ全体の走査が 24 時間以内に済んでいるときだけ。さもなくば ScanNotFresh), "AskAgain" -> False, "Rekey" -> False (True で区画が 1 つしか無くても全部を書き直す。鍵の組 nbindex の鍵を新しい版に替えたあと、古い版の区画と断片を今の版で書き直すのに使う。結果に "KeyVersion" が付く)
 → <|"Status" -> "Merged", ..|> | <|"Status" -> "NothingToDo", "Shards", "Segments"|>
 
 ### SourceVaultNBIndexClose[] → <|"Status" -> "Closed"|"NotOpen"|>
-メモリに開いている I3 (復号した文) を捨てる。
+メモリに開いている I3 (復号した文) を捨てる。検索 View の結果と検索語も消す。
 
 ## 検索
 ### SourceVaultNotebookSearch[検索語, opts] → Association | Failure
@@ -73,6 +75,12 @@ Options: "DropAbsent" -> False (True でどのノートブックにも置物の�
 Options: "AccessLevel" -> 0.5, "Limit" -> 50, "AskAgain" -> False, "Merge" -> Automatic (検索で I3 を開いたとき断片数が $SourceVaultNBIndexMergeThreshold 以上なら自動でまとめる)
 → <|"Status", "AccessLevel", "Tiers" -> {"I0"} | {"I0","I3"}, "Results" -> {<|"Tier", "Notebook", "CellUUID", "PrivacyLevel", "Line", "Snippet", "Hits", ..|>..}, "Counts" -> <|"I0", "I3"|>, "Secure", "PrivacyLevel"|>
 例: SourceVaultNotebookSearch["山田 太郎", "AccessLevel" -> 0.98]  (* FE のセルの評価から *)
+
+### SourceVaultNotebookSearchView[opts] → 式
+暗号化したセルを引く検索の View (検索語の欄・段の選択・[検索]・[閉じる]・結果の表・[開く]) を描く式を返す。View を作る評価は何も読まない。
+検索は [検索] ボタン (Method -> "Queued") の評価で SourceVaultNotebookSearch を呼ぶ。中身の段 (0.98・1.0) は最初の検索で窓 1 回 + PIN + タッチ 1 回を求め、続けて検索する間は尋ねない (D7)。
+結果と検索語はこのカーネルのメモリにだけ置き (ノートには保存しない)、検索から 10 分か、[閉じる]・SourceVaultNBIndexClose[]・SourceVaultAtRestLock[] で消える。[開く] はノートを開いてそのセル (置物) を選ぶ。
+Options: "AccessLevel" -> 0.5 (段の初めの選択。0.5 = スキーマだけ・キーなし。中身まで探すときは View の段で 0.98・1.0 を選ぶ), "Limit" -> 50 (段ごとの行の上限)
 
 ### SourceVaultCoursePersonLookup[氏名か学籍番号, opts] → Association | Failure
 学生を名簿 (履修者)・成績簿・ノートブックの暗号化セルから引いて並べる。名簿・成績は SourceVault_course の公開関数 (SourceVaultCourseEnrollments / SourceVaultCourseEnrollment / SourceVaultCourseGradebook) だけで読む。無ければ該当部分は "Unavailable"。空の検索語は BadQuery。検索語は記録しない。

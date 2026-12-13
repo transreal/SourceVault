@@ -1791,6 +1791,87 @@ iKGFirstSentence[t_String, lang_String] := With[{ss = iKGSentences[t, lang]},
     (* v1.60: no doubled full stop when the sentence already ends with one *)
     If[StringEndsQ[s1, "." | "\:3002" | "?" | "!" | "\:ff1f" | "\:ff01"], s1, s1 <> If[lang === "ja", "\:3002", "."]]]]];
 
+(* v1.76 (2026-12-11): \:30b9\:30e9\:30a4\:30c9\:306b\:51fa\:308b\:6587 (\:5c0e\:5165\:6587\:30fb\:7528\:8a9e\:306e\:884c\:30fb\:8981\:7d04\:304b\:3089\:4f5c\:3063\:305f\:8981\:70b9\:30fb\:7528\:8a9e\:30df\:30cb\:8f9e\:66f8\:306e\:610f\:5473) \:306f\:5e38\:4f53\:304b\:4f53\:8a00\:6b62\:3081\:306b\:3059\:308b\:3002
+   \:300c\:3067\:3059\:30fb\:307e\:3059\:300d\:306f\:8aad\:307f\:4e0a\:3052\:308b\:539f\:7a3f (Talk) \:3068\:8981\:7d04 (Summary) \:3060\:3051 (\:5229\:7528\:8005\:306e\:6307\:5b9a\:3002\:3067\:3059\:30fb\:307e\:3059 \:306e\:305b\:3044\:3067\:5c0e\:5165\:6587\:304c 2 \:884c\:306b\:306a\:308b)\:3002
+   \:610f\:5473\:4ed8\:3051\:306e Role \:3084\:53e4\:3044 KG \:306e Lead \:304c\:300c\:3067\:3059\:30fb\:307e\:3059\:300d\:3067\:3082\:3001\:8a9e\:5c3e\:306e\:5f62\:3060\:3051\:3067\:6c7a\:307e\:308b\:3082\:306e\:306f\:5e38\:4f53\:306b\:76f4\:3059
+   (\:300c\:301c\:3067\:3059\:300d\:306f\:4f53\:8a00\:6b62\:3081\:3001\:300c\:301c\:307e\:3059\:300d\:306f\:7d42\:6b62\:5f62\:3001\:300c\:301c\:307e\:3057\:305f\:300d\:306f \:305f\:5f62\:3001\:300c\:301c\:307e\:305b\:3093\:300d\:306f \:306a\:3044\:5f62)\:3002
+   \:6c7a\:307e\:3089\:306a\:3044\:8a9e\:5c3e (\:300c\:306b\:307e\:3059\:300d\:306a\:3069) \:3068\:3001\:898f\:5247\:306b\:7121\:3044\:8a9e\:5c3e\:306f\:305d\:306e\:307e\:307e\:6b8b\:3059\:3002\:898f\:5247\:306f\:4e0a\:304b\:3089\:9806\:306b\:6700\:521d\:306b\:5f53\:305f\:3063\:305f\:3082\:306e\:3002
+   \:4e94\:6bb5\:3068\:4e00\:6bb5\:3067\:5f62\:304c\:5206\:304b\:308c\:308b\:8a9e\:5c3e (\:304d\:307e\:3059 = \:66f8\:304f / \:8d77\:304d\:308b) \:306f\:3001\:4e00\:6bb5\:306e\:8a9e\:3092\:4f8b\:5916\:3068\:3057\:3066\:5148\:306b\:7f6e\:304f *)
+$kgPlainRules = Module[{k = "[\\x{4E00}-\\x{9FFF}\\x{3005}]", kata = "[\\x{30A1}-\\x{30FA}\\x{30FC}]", asc = "[A-Za-z0-9 ]",
+    e = "[\:3048\:3051\:3052\:305b\:305c\:3066\:3067\:306d\:3078\:3079\:3081\:308c]", ri = "(\:501f|\:964d|\:4e0b|\:8db3|\:61f2)", ii = "([\:7528\:5831\:5f37\:7387\:8001])", chi = "([\:843d\:6e80\:673d])", bi = "([\:4f38\:6d74\:5e2f\:5ef6\:6ec5\:7dbb])",
+    ki = "([\:8d77\:751f\:5c3d\:98fd])", mi = "([\:8a66\:9867\:7701])", gi = "(\:904e)", ku = "(\:5c3d|\:7121|\:5931|\:4ea1)",
+    shi = "[\:793a\:8a71\:51fa\:6b8b\:8868\:6307\:79fb\:6e21\:8fd4\:76f4\:5897\:56de\:63a2\:6d88\:6d41\:901a\:5199\:96a0\:623b\:5916\:843d\:8d8a\:5012\:51b7\:8cb8\:5e72\:58ca\:5d29\:8db3\:8a66\:523a\:5dee\:7533\:653e\:96e2\:5192\:72af\:6bba\:8a18\:73fe\:8457\:4fc3\:8a17\:8ab2\:8a33]",
+    hira = "[\\x{3041}-\\x{3060}\\x{3062}-\\x{3089}\\x{308B}-\\x{3096}]"},
+  Map[RegularExpression[First[#] <> "$"] -> Last[#] &, {
+    {"\:3067\:306f\:3042\:308a\:307e\:305b\:3093", "\:3067\:306f\:306a\:3044"}, {"\:3058\:3083\:3042\:308a\:307e\:305b\:3093", "\:3058\:3083\:306a\:3044"},
+    {"\:3067\:3057\:305f", "\:3060\:3063\:305f"}, {"\:3067\:3057\:3087\:3046", "\:3060\:308d\:3046"}, {"(\:306e|\:3093)\:3067\:3059", "\:306e\:3060"}, {"\:3067\:3059", ""},
+    (* \:307e\:305b\:3093 *)
+    {"(\:3066|\:3067)\:3044\:307e\:305b\:3093", "$1\:3044\:306a\:3044"}, {"(\:3066|\:3067)\:307f\:307e\:305b\:3093", "$1\:307f\:306a\:3044"}, {"\:3066\:304d\:307e\:305b\:3093", "\:3066\:3053\:306a\:3044"}, {"\:3067\:304d\:307e\:305b\:3093", "\:3067\:304d\:306a\:3044"},
+    {"\:3042\:308a\:307e\:305b\:3093", "\:306a\:3044"},
+    {ri <> "\:308a\:307e\:305b\:3093", "$1\:308a\:306a\:3044"}, {"\:308a\:307e\:305b\:3093", "\:3089\:306a\:3044"}, {chi <> "\:3061\:307e\:305b\:3093", "$1\:3061\:306a\:3044"}, {"\:3061\:307e\:305b\:3093", "\:305f\:306a\:3044"},
+    {bi <> "\:3073\:307e\:305b\:3093", "$1\:3073\:306a\:3044"}, {"\:3073\:307e\:305b\:3093", "\:3070\:306a\:3044"}, {ki <> "\:304d\:307e\:305b\:3093", "$1\:304d\:306a\:3044"}, {"\:304d\:307e\:305b\:3093", "\:304b\:306a\:3044"},
+    {mi <> "\:307f\:307e\:305b\:3093", "$1\:307f\:306a\:3044"}, {"\:307f\:307e\:305b\:3093", "\:307e\:306a\:3044"}, {gi <> "\:304e\:307e\:305b\:3093", "$1\:304e\:306a\:3044"}, {"\:304e\:307e\:305b\:3093", "\:304c\:306a\:3044"},
+    {"\:3058\:307e\:305b\:3093", "\:3058\:306a\:3044"},
+    {ii <> "\:3044\:307e\:305b\:3093", "$1\:3044\:306a\:3044"}, {"([\:304c\:306f\:3082\:306b\:3066\:3067])\:3044\:307e\:305b\:3093", "$1\:3044\:306a\:3044"}, {"(" <> k <> "|" <> hira <> ")\:3044\:307e\:305b\:3093", "$1\:308f\:306a\:3044"},
+    {"(\:843d)\:3068\:3057\:307e\:305b\:3093", "$1\:3068\:3055\:306a\:3044"}, {ku <> "\:304f\:3057\:307e\:305b\:3093", "$1\:304f\:3055\:306a\:3044"},
+    {"([\:306b\:3068\:3092\:304f\:3061\:308a\:3044\:3046]|" <> kata <> "|" <> asc <> ")\:3057\:307e\:305b\:3093", "$1\:3057\:306a\:3044"}, {"([\:898b\:76ee]" <> k <> ")\:3057\:307e\:305b\:3093", "$1\:3055\:306a\:3044"},
+    {"(" <> k <> k <> ")\:3057\:307e\:305b\:3093", "$1\:3057\:306a\:3044"}, {"(" <> shi <> ")\:3057\:307e\:305b\:3093", "$1\:3055\:306a\:3044"}, {"(" <> k <> ")\:3057\:307e\:305b\:3093", "$1\:3057\:306a\:3044"},
+    {"(" <> hira <> ")\:3057\:307e\:305b\:3093", "$1\:3055\:306a\:3044"}, {"(" <> e <> "|" <> k <> ")\:307e\:305b\:3093", "$1\:306a\:3044"},
+    (* \:307e\:3057\:305f *)
+    {"(\:3066|\:3067)\:3044\:307e\:3057\:305f", "$1\:3044\:305f"}, {"(\:3066|\:3067)\:307f\:307e\:3057\:305f", "$1\:307f\:305f"}, {"\:3066\:3044\:304d\:307e\:3057\:305f", "\:3066\:3044\:3063\:305f"}, {"\:3066\:304d\:307e\:3057\:305f", "\:3066\:304d\:305f"},
+    {"\:3067\:304d\:307e\:3057\:305f", "\:3067\:304d\:305f"}, {"\:3057\:307e\:3057\:305f", "\:3057\:305f"},
+    {ri <> "\:308a\:307e\:3057\:305f", "$1\:308a\:305f"}, {"\:308a\:307e\:3057\:305f", "\:3063\:305f"}, {chi <> "\:3061\:307e\:3057\:305f", "$1\:3061\:305f"}, {"\:3061\:307e\:3057\:305f", "\:3063\:305f"},
+    {bi <> "\:3073\:307e\:3057\:305f", "$1\:3073\:305f"}, {"\:3073\:307e\:3057\:305f", "\:3093\:3060"}, {ki <> "\:304d\:307e\:3057\:305f", "$1\:304d\:305f"}, {"(\:884c)\:304d\:307e\:3057\:305f", "$1\:3063\:305f"}, {"\:304d\:307e\:3057\:305f", "\:3044\:305f"},
+    {mi <> "\:307f\:307e\:3057\:305f", "$1\:307f\:305f"}, {"\:307f\:307e\:3057\:305f", "\:3093\:3060"}, {gi <> "\:304e\:307e\:3057\:305f", "$1\:304e\:305f"}, {"\:304e\:307e\:3057\:305f", "\:3044\:3060"}, {"\:3058\:307e\:3057\:305f", "\:3058\:305f"},
+    {ii <> "\:3044\:307e\:3057\:305f", "$1\:3044\:305f"}, {"([\:304c\:306f\:3082\:306b\:3066\:3067])\:3044\:307e\:3057\:305f", "$1\:3044\:305f"}, {"(" <> k <> "|" <> hira <> ")\:3044\:307e\:3057\:305f", "$1\:3063\:305f"},
+    {"(" <> e <> "|" <> k <> ")\:307e\:3057\:305f", "$1\:305f"},
+    (* \:307e\:3057\:3087\:3046 *)
+    {"\:3066\:3044\:304d\:307e\:3057\:3087\:3046", "\:3066\:3044\:3053\:3046"}, {"\:3057\:307e\:3057\:3087\:3046", "\:3057\:3088\:3046"}, {"(" <> e <> ")\:307e\:3057\:3087\:3046", "$1\:3088\:3046"},
+    (* \:307e\:3059 *)
+    {"(\:3066|\:3067)\:3044\:307e\:3059", "$1\:3044\:308b"}, {"(\:3066|\:3067)\:304a\:308a\:307e\:3059", "$1\:3044\:308b"}, {"(\:3066|\:3067)\:307f\:307e\:3059", "$1\:307f\:308b"}, {"\:3066\:3044\:304d\:307e\:3059", "\:3066\:3044\:304f"},
+    {"\:3066\:304d\:307e\:3059", "\:3066\:304f\:308b"}, {"\:3067\:304d\:307e\:3059", "\:3067\:304d\:308b"},
+    {ri <> "\:308a\:307e\:3059", "$1\:308a\:308b"}, {"\:308a\:307e\:3059", "\:308b"}, {chi <> "\:3061\:307e\:3059", "$1\:3061\:308b"}, {"\:3061\:307e\:3059", "\:3064"}, {bi <> "\:3073\:307e\:3059", "$1\:3073\:308b"}, {"\:3073\:307e\:3059", "\:3076"},
+    {ki <> "\:304d\:307e\:3059", "$1\:304d\:308b"}, {"\:304d\:307e\:3059", "\:304f"}, {mi <> "\:307f\:307e\:3059", "$1\:307f\:308b"}, {"\:307f\:307e\:3059", "\:3080"}, {gi <> "\:304e\:307e\:3059", "$1\:304e\:308b"}, {"\:304e\:307e\:3059", "\:3050"},
+    {"\:3058\:307e\:3059", "\:3058\:308b"},
+    {ii <> "\:3044\:307e\:3059", "$1\:3044\:308b"}, {"([\:304c\:306f\:3082\:306b\:3066\:3067])\:3044\:307e\:3059", "$1\:3044\:308b"}, {"(" <> k <> "|" <> hira <> ")\:3044\:307e\:3059", "$1\:3046"},
+    {"(\:843d)\:3068\:3057\:307e\:3059", "$1\:3068\:3059"}, {ku <> "\:304f\:3057\:307e\:3059", "$1\:304f\:3059"},
+    {"([\:306b\:3068\:3092\:304f\:3061\:308a\:3044\:3046]|" <> kata <> "|" <> asc <> ")\:3057\:307e\:3059", "$1\:3059\:308b"}, {"([\:898b\:76ee]" <> k <> ")\:3057\:307e\:3059", "$1\:3059"},
+    {"(" <> k <> k <> ")\:3057\:307e\:3059", "$1\:3059\:308b"}, {"(" <> shi <> ")\:3057\:307e\:3059", "$1\:3059"}, {"(" <> k <> ")\:3057\:307e\:3059", "$1\:3059\:308b"},
+    {"(" <> hira <> ")\:3057\:307e\:3059", "$1\:3059"},
+    {"(" <> e <> "|" <> k <> ")\:307e\:3059", "$1\:308b"}}]];
+iKGPlainCore[core_String] := With[{r = SelectFirst[$kgPlainRules, StringContainsQ[core, First[#]] &, None]},
+  If[r === None, None, StringReplace[core, r]]];
+(* 1 \:6587 (\:307e\:305f\:306f\:300c\:304c\:3001\:300d\:300c\:306e\:3067\:3001\:300d\:300c\:304b\:3089\:3001\:300d\:306e\:524d\:306e\:7bc0 = sep): \:672b\:5c3e\:306e\:9589\:3058\:62ec\:5f27\:30fb\:5f37\:8abf\:306e\:5370 (**) \:306f\:5916\:3057\:3066\:76f4\:3057\:3001\:623b\:3059\:3002
+   \:300c\:301c\:307e\:3059\:304b\:300d\:306f\:300c\:301c\:308b\:304b\:300d\:306b\:3001\:300c\:301c\:3067\:3059\:304b\:300d\:300c\:301c\:3067\:3057\:3087\:3046\:304b\:300d\:306f\:76f4\:3055\:306a\:3044\:3002\:300c\:301c\:307e\:305b\:3093\:3067\:3057\:305f\:300d\:306f\:300c\:301c\:306a\:304b\:3063\:305f\:300d\:3002
+   \:8a9e\:5c3e\:306e\:76f4\:524d\:306b\:5f37\:8abf\:306e\:5370\:304c\:3042\:308b\:3068\:304d (\:300c\:7121\:610f\:5473\:306b**\:3057\:307e\:3059\:300d) \:306f\:3001\:5370\:3092\:9664\:3044\:3066\:76f4\:3057\:3066\:304b\:3089\:540c\:3058\:4f4d\:7f6e\:306b\:623b\:3059\:3002
+   \:7bc0\:306e\:300c\:3067\:3059\:300d\:306f\:300c\:3060\:300d(\:300c\:301c\:3067\:3059\:304c\:3001\:300d\:2192\:300c\:301c\:3060\:304c\:3001\:300d\:3001\:300c\:301c\:3067\:3059\:306e\:3067\:3001\:300d\:2192\:300c\:301c\:306a\:306e\:3067\:3001\:300d) *)
+iKGPlainSentence[p_String, sep_ : None] := Module[{core = p, tail, q = "", past = False, c, pos, before, after},
+  tail = First[StringCases[core, RegularExpression["[\\s*\:300d\:300f\:ff09)]*$"]], ""];
+  core = StringDrop[core, -StringLength[tail]];
+  If[StringEndsQ[core, "\:3067\:3059\:304b" | "\:3067\:3057\:3087\:3046\:304b"], Return[p, Module]];
+  If[StringEndsQ[core, "\:307e\:3059\:304b" | "\:307e\:305b\:3093\:304b" | "\:307e\:3057\:305f\:304b" | "\:3067\:3057\:305f\:304b"], q = "\:304b"; core = StringDrop[core, -1]];
+  If[StringQ[sep] && StringEndsQ[core, "\:3067\:3059"] && ! StringEndsQ[core, "\:306e\:3067\:3059" | "\:3093\:3067\:3059"],
+    Return[StringDrop[core, -2] <> If[sep === "\:306e\:3067\:3001", "\:306a", "\:3060"] <> q <> tail, Module]];
+  If[StringEndsQ[core, "\:307e\:305b\:3093\:3067\:3057\:305f"], past = True; core = StringDrop[core, -3]];
+  c = iKGPlainCore[core];
+  If[c === None && StringContainsQ[core, "**"],
+    pos = Last[StringPosition[core, "**"]];
+    before = StringTake[core, pos[[1]] - 1]; after = StringDrop[core, pos[[2]]];
+    If[StringLength[after] <= 6 && StringFreeQ[after, "*"],
+      c = iKGPlainCore[before <> after];
+      c = If[StringQ[c] && StringStartsQ[c, before], before <> "**" <> StringDrop[c, StringLength[before]], None]]];
+  If[past, c = If[StringQ[c] && StringEndsQ[c, "\:306a\:3044"], StringDrop[c, -1] <> "\:304b\:3063\:305f", None]];
+  If[c === None, p, c <> q <> tail]];
+iKGPlainStyle[s_String, ___] := Module[{ends = "\:3002" | "\:ff01" | "\:ff1f" | "!" | "?", seps = "\:304c\:3001" | "\:306e\:3067\:3001" | "\:304b\:3089\:3001", parts},
+  If[! StringContainsQ[s, RegularExpression["[\\x{3041}-\\x{3096}]"]], Return[s, Module]];
+  parts = StringSplit[s, x : (ends | seps) :> x];
+  StringJoin[MapIndexed[Function[{part, i},
+    Which[MatchQ[part, ends | seps], part,
+      i[[1]] < Length[parts] && MatchQ[parts[[i[[1]] + 1]], seps],
+        If[StringEndsQ[part, "\:3067\:3059" | "\:307e\:3059" | "\:307e\:3057\:305f" | "\:307e\:305b\:3093" | "\:3067\:3057\:305f"], iKGPlainSentence[part, parts[[i[[1]] + 1]]], part],
+      True, iKGPlainSentence[part]]], parts]]];
+iKGPlainStyle[x_, ___] := x;
+
 (* \:672c\:6587\:4e2d\:306e\:56f3\:8868\:756a\:53f7\:306e\:8a00\:53ca: \:56f32 / \:56f3 2 / Figure 2 / Fig. 2 *)
 iKGFigureRefs[t_String] := DeleteDuplicates[StringCases[t,
   ("\:56f3" | "Figure" | "Fig." | "Fig") ~~ WhitespaceCharacter ... ~~ d : DigitCharacter .. :> ToExpression[d]]];
@@ -1851,12 +1932,13 @@ iKGAssetLines[assets_List, figLines_Integer] :=
 (* \:8868\:306e\:30bb\:30eb\:3084\:8aad\:307f\:4e0a\:3052\:306b\:4f7f\:3046\:5e73\:6587: **\:5f37\:8abf** \:3068 $\[Ellipsis]$ \:306e\:5370\:3092\:5916\:3059 *)
 iKGPlain[s_String] := StringTrim[StringReplace[s, {"**" -> "", "$" -> "", "\\mathrm" -> "", "\\" -> ""}]];
 iKGPlain[_] := "";
-(* \:7528\:8a9e\:30df\:30cb\:8f9e\:66f8\:306e 1 \:884c: \:984c\:76ee | \:610f\:5473 (Lead > \:6700\:521d\:306e\:8981\:70b9 > \:8981\:7d04\:306e 1 \:6587) *)
-iKGGlossRow[n_Association, lang_String] := Module[{m},
+(* \:7528\:8a9e\:30df\:30cb\:8f9e\:66f8\:306e 1 \:884c: \:984c\:76ee | \:610f\:5473 (Lead > \:6700\:521d\:306e\:8981\:70b9 > \:8981\:7d04\:306e 1 \:6587)\:3002
+   v1.76: \:8868\:306e\:610f\:5473\:306f\:5e38\:4f53 (plain True)\:3002\:8aad\:307f\:4e0a\:3052\:308b\:539f\:7a3f\:306b\:306f\:300c\:3067\:3059\:30fb\:307e\:3059\:300d\:306e\:307e\:307e\:4f7f\:3046 (plain False) *)
+iKGGlossRow[n_Association, lang_String, plain_ : True] := Module[{m},
   m = SourceVaultKGText[n, "Lead", lang];
   If[m === "", m = First[Replace[SourceVaultKGText[n, "Points", lang], Except[{__String}] -> {""}]]];
   If[m === "", m = iKGFirstSentence[SourceVaultKGText[n, "Summary", lang], lang]];
-  m = iKGPlain[m];
+  m = If[TrueQ[plain], iKGPlainStyle[iKGPlain[m]], iKGPlain[m]];
   If[StringLength[m] > 46, m = StringTake[m, 45] <> "\[Ellipsis]"];
   {iKGPlain[StringReplace[SourceVaultKGText[n, "Label", lang], RegularExpression["\\s+[\[LongDash]\[Dash]-]\\s+.*$"] -> ""]], m}];
 
@@ -1948,15 +2030,17 @@ iKGOutlineCore[kg_Association, plan_Association, OptionsPattern[SourceVaultKGOut
         lead = With[{gi = SourceVaultKGText[n, "Gist", lang]}, If[gi =!= "", gi, iKGFirstSentence[SourceVaultKGText[n, "Summary", lang], lang]]]];
       (* v1.48: \:610f\:5473\:4ed8\:3051\:306e\:5f79\:5272 (Role = \:3053\:306e\:679a\:304c\:306a\:305c\:3053\:3053\:306b\:3042\:308b\:304b) \:304c\:3042\:308c\:3070\:5c0e\:5165\:6587\:306b\:3059\:308b *)
       With[{ro = SourceVaultKGText[n, "Role", lang]}, If[ro =!= "", lead = ro]];
+      (* v1.76: \:5c0e\:5165\:6587\:306f\:30b9\:30e9\:30a4\:30c9\:306b\:51fa\:308b\:6587\:306a\:306e\:3067\:5e38\:4f53\:306b (Role\:30fbLead\:30fb\:8981\:7d04\:306e 1 \:6587\:304c\:300c\:3067\:3059\:30fb\:307e\:3059\:300d\:3067\:3082) *)
+      lead = iKGPlainStyle[lead, lang];
       If[lead =!= "" && points =!= {} && StringTrim[lead, "\:3002" | "."] === StringTrim[First[points], "\:3002" | "."], lead = ""];
       (* \:8a70\:3081\:8fbc\:3093\:3060\:5b50: \:30e9\:30d9\:30eb + 1 \:884c (Lead \:304c\:3042\:308c\:3070\:305d\:308c\:3001\:7121\:3051\:308c\:3070\:8981\:70b9 2 \:3064\:307e\:3067) *)
       sub = Map[Function[p, With[{m = index[p]},
         <|"NodeId" -> p, "Label" -> SourceVaultKGText[m, "Label", lang],
           "Points" -> With[{ld = SourceVaultKGText[m, "Lead", lang]},
-            If[ld =!= "", {ld}, Take[SourceVaultKGText[m, "Points", lang], UpTo[2]]]]|>]], Lookup[s, "Packed", {}]];
+            If[ld =!= "", {iKGPlainStyle[ld, lang]}, Take[SourceVaultKGText[m, "Points", lang], UpTo[2]]]]|>]], Lookup[s, "Packed", {}]];
       If[points === {} && MemberQ[secIds, s["NodeId"]] && s["NodeId"] =!= rootId, points = Take[children, UpTo[maxP]]];
       If[points === {} && sub === {} && lead === "" && SourceVaultKGText[n, "Summary", lang] =!= "",
-        points = {SourceVaultKGText[n, "Summary", lang]}];
+        points = {iKGPlainStyle[SourceVaultKGText[n, "Summary", lang], lang]}];
       (* v1.42: \:56f3\:3092\:6a2a\:306b\:4e26\:3079\:308b\:679a (FigureLayout "Row") \:306f\:56f3\:3092 4 \:3064\:307e\:3067\:8f09\:305b\:308b *)
       rowQ = Lookup[n, "FigureLayout", None] === "Row";
       maxA1 = If[rowQ, Max[maxA, 4], maxA];
@@ -1996,9 +2080,10 @@ iKGOutlineCore[kg_Association, plan_Association, OptionsPattern[SourceVaultKGOut
         talk = Which[
           s["NodeId"] === rootId, iKGAgendaTalk[points, lang],
           (* v1.48: \:6982\:8981\:306e\:679a\:306f\:5b50\:306e\:984c\:76ee\:3092\:8aad\:307f\:4e0a\:3052\:305a\:3001\:5f79\:5272\:3068\:8981\:7d04\:3067\:8a71\:3059 (\:984c\:76ee\:306e\:8aad\:307f\:4e0a\:3052\:306f\:5217\:6319\:306b\:306a\:308a\:3001\:5f0f\:306e\:984c\:76ee\:306f\:300c\:3053\:306e\:5f0f\:300d\:306b\:306a\:308b) *)
+          (* v1.76: \:5f79\:5272 (Role) \:306f\:5e38\:4f53\:306e\:5c0e\:5165\:6587\:3068\:3057\:3066\:30b9\:30e9\:30a4\:30c9\:306b\:51fa\:308b\:306e\:3067\:3001\:539f\:7a3f\:306f\:300c\:3067\:3059\:30fb\:307e\:3059\:300d\:306e\:8981\:7d04\:3067\:8a71\:3059\:3002\:8981\:7d04\:304c\:7121\:3044\:3068\:304d\:3060\:3051\:5f79\:5272 *)
           ! TrueQ[Lookup[s, "Expanded", False]],
             With[{ro = SourceVaultKGText[n, "Role", lang], s0 = SourceVaultKGText[n, "Summary", lang]},
-              Which[ro =!= "" || s0 =!= "", StringRiffle[Select[{ro, s0}, # =!= "" &], " "],
+              Which[s0 =!= "", s0, ro =!= "", ro,
                 lang === "ja", title <> "\:306e\:8981\:70b9\:3092\:4e00\:679a\:306b\:307e\:3068\:3081\:307e\:3057\:305f\:3002",
                 True, "This slide sums up " <> title <> ". "]],
           True, talk]];
@@ -2021,6 +2106,7 @@ iKGOutlineCore[kg_Association, plan_Association, OptionsPattern[SourceVaultKGOut
             title2 = SourceVaultKGText[m2, "Label", lang];
             lead2 = SourceVaultKGText[m2, "Lead", lang];
             If[lead2 === "", lead2 = iKGFirstSentence[SourceVaultKGText[m2, "Summary", lang], lang]];
+            lead2 = iKGPlainStyle[lead2, lang];
             p2 = Take[Replace[SourceVaultKGText[m2, "Points", lang], Except[_List] -> {}], UpTo[maxP]];
             If[p2 === {}, p2 = First[s2]["Points"]];
             d2 = Replace[SourceVaultKGText[m2, "Details", lang], Except[_List] -> {}];
@@ -2066,10 +2152,11 @@ iKGOutlineCore[kg_Association, plan_Association, OptionsPattern[SourceVaultKGOut
       Do[
         If[Length[run] >= 2 && eligible[First[run]],
           MapIndexed[Function[{chunk, ci},
-            Module[{rows = iKGGlossRow[index[#["NodeId"]], lang] & /@ chunk, secs = Total[Lookup[chunk, "Seconds", 0]], talk},
+            Module[{rows = iKGGlossRow[index[#["NodeId"]], lang] & /@ chunk, said = iKGGlossRow[index[#["NodeId"]], lang, False] & /@ chunk,
+                secs = Total[Lookup[chunk, "Seconds", 0]], talk},
               talk = If[lang === "ja",
-                "\:3053\:3053\:3067\:3001\:3053\:306e\:5148\:306b\:51fa\:3066\:304f\:308b\:8a00\:8449\:3092\:307e\:3068\:3081\:3066\:304a\:304d\:307e\:3059\:3002" <> StringJoin[Map[#[[1]] <> "\:306f\:3001" <> StringTrim[#[[2]], "\:3002" | "\[Ellipsis]"] <> "\:3002" &, rows]],
-                "Here are the terms we will need. " <> StringRiffle[Map[#[[1]] <> ": " <> StringTrim[#[[2]], "." | "\[Ellipsis]"] <> "." &, rows], " "]];
+                "\:3053\:3053\:3067\:3001\:3053\:306e\:5148\:306b\:51fa\:3066\:304f\:308b\:8a00\:8449\:3092\:307e\:3068\:3081\:3066\:304a\:304d\:307e\:3059\:3002" <> StringJoin[Map[#[[1]] <> "\:306f\:3001" <> StringTrim[#[[2]], "\:3002" | "\[Ellipsis]"] <> "\:3002" &, said]],
+                "Here are the terms we will need. " <> StringRiffle[Map[#[[1]] <> ": " <> StringTrim[#[[2]], "." | "\[Ellipsis]"] <> "." &, said], " "]];
               AppendTo[out, <|"NodeId" -> First[chunk]["NodeId"],
                 "Title" -> If[lang === "ja", "\:7528\:8a9e\:30df\:30cb\:8f9e\:66f8", "Glossary"] <> If[First[ci] > 1, contSuffix, ""],
                 "Lead" -> "", "Points" -> {}, "Details" -> {}, "Sub" -> {},
@@ -2200,7 +2287,7 @@ iKGLinkSlides[slides_List, index_Association, cpar_Association, rootId_, entryId
         Do[With[{tm = StringTrim[t["Term"]], df = StringTrim[t["Def"]]},
             If[tm =!= "" && df =!= "" && ! KeyExistsQ[explained, ToLowerCase[tm]] && Length[notes] < 2,
               explained[ToLowerCase[tm]] = True;
-              AppendTo[notes, tm <> ": " <> df];
+              AppendTo[notes, tm <> ": " <> iKGPlainStyle[df, lang]];
               AppendTo[glosses, If[lang === "ja", "\:306a\:304a\:3001" <> tm <> " \:306f\:3001" <> StringTrim[df, "\:3002" | "."] <> "\:3002",
                 "Note: " <> tm <> " is " <> StringTrim[df, "."] <> "."]]]],
           {t, terms}]];

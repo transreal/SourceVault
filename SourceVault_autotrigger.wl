@@ -1280,7 +1280,7 @@ SourceVaultOwnerTicketDialog[spec_Association] := Module[
     TrueQ[hw["Ready"]] && swOK, {"セキュリティキーで承認" -> "HW", "キーが手元に無い (仮の承認)" -> "SW", "取消" -> False},
     TrueQ[hw["Ready"]], {"セキュリティキーで承認" -> "HW", "取消" -> False},
     True, {"承認して ticket を発行" -> True, "取消" -> False}];
-  res = Quiet @ Check[ChoiceDialog[Column[items, Spacings -> 0.8], choices, WindowTitle -> "SourceVault owner ticket"], $Canceled];
+  res = Quiet @ Check[iSVOTChoose[Column[items, Spacings -> 0.8], choices, WindowTitle -> "SourceVault owner ticket"], $Canceled];
   issuing = Which[
     res === "HW" && TrueQ[hw["Ready"]], If[level === "H2", "root-hw", "owner-hw"],
     (res === "SW" || res === True) && swOK, True,
@@ -1290,6 +1290,51 @@ SourceVaultOwnerTicketDialog[spec_Association] := Module[
       "Ticket" -> Missing[]|>, $iSVOTDialogIssuing = issuing},
     SourceVaultOwnerTicketMint[Join[KeyDrop[spec, "Level"], <|"Bind" -> bind, "ExpiresInSeconds" -> ttl|>]]]];
 SourceVaultOwnerTicketDialog[___] := iSVOTBadSpec["spec must be an Association."];
+
+(* 所有者の確認の窓 (2026-12-11、文書 16 の 11.32.13 節)。ChoiceDialog と同じ引数 (中身, {ラベル -> 値, ...}, 設定) をとる。試験はこれを差し替える。
+   - ChoiceDialog は窓の幅を WindowSize -> {350, FitAll} に決め打ちするので、中の幅 560 の Pane が所有者の画面で右で切れ、
+     「この窓を自分で開いたときだけ触れてください」が読めなかった (11.32.12 節)。行ごとにテキストのセル (TextData) にして、
+     幅 560 の窓で折り返す。窓は、評価したセルと設定で DialogInput に渡す (11.32.11 節)。
+   - ChoiceDialog は 2 番目の選択肢を取消のボタン (Esc) にする。キーの登録がある機では、2 番目は「仮の承認」だった。
+     ここでは、Enter は 1 番目 (今までどおり)、Esc と窓を閉じるのは「取消」(値 False) に当てる。 *)
+iSVOTChoose[Column[items_List, ___], choices_List, opts___?OptionQ] := iSVOTChoose[items, choices, opts];
+iSVOTChoose[items_List, choices : {(_Rule | _RuleDelayed) ..}, opts___?OptionQ] :=
+  DialogInput[Evaluate[Append[iSVOTDialogCells[items], iSVOTDialogButtons[choices, False]]],
+    Evaluate[Sequence @@ Join[{opts}, $iSVOTDialogWindow]]];
+$iSVOTDialogWindow = {WindowSize -> {560, All}, WindowElements -> {"VerticalScrollBar"}, WindowFrameElements -> {"CloseBox", "ResizeArea"}};
+iSVOTDialogCells[items_List] := Flatten[iSVOTDialogCell /@ items];
+iSVOTDialogCell[Pane[x_, ___]] := iSVOTDialogCell[x];
+iSVOTDialogCell[Column[xs_List, ___]] := iSVOTDialogCell /@ xs;
+iSVOTDialogCell[r_Row] := TextCell[r, "Text"];
+iSVOTDialogCell[x_] := TextCell[Row[{x}], "Text"];
+(* Enter は 1 番目、Esc は値が cancel の選択肢 (ChoiceDialog と同じボタンの見た目と並べ方) *)
+iSVOTDialogButtons[choices_List, cancel_] := ExpressionCell[Row[Flatten[{Spacer[{2.5, 42, 16}], #} & /@ MapIndexed[
+    Function[{c, pos}, With[{lab = First[c], val = Last[c]}, Which[
+      pos === {1}, DefaultButton[lab, DialogReturn[val]],
+      val === cancel, CancelButton[lab, DialogReturn[val]],
+      True, Button[lab, DialogReturn[val], ImageSize -> Dynamic[CurrentValue["DefaultButtonSize"]]]]]], choices]]],
+  TextAlignment -> Right];
+
+(* ChoiceDialog の代わりの共通の窓 (2026-12-11、文書 16 の 11.32.14 節)。引数は ChoiceDialog と同じ (中身, {ラベル -> 値, ...}, 設定) で、
+   設定 "Cancel" -> 値 を足せる (Esc を押したときの選択肢の値。省くと、値が False か $Canceled の選択肢。無ければ取消のボタンは無い)。
+   窓を閉じたときは $Canceled が返る。
+   - ChoiceDialog の窓は幅 350・高さ FitAll に決め打ちで、スクロールバーが無い。隠れた FE で測ると、長い本文 (GitHub への投稿の下見) は
+     画面の高さで止まって下のボタンに届かず、宛先の長いメールの確認では窓が中身より 108 pt 低く、件名とボタンが隠れた。
+     ChoiceDialog は 2 番目の選択肢を Esc にするので、プロンプトの経路の設定では Esc が「Primary+自動実行」に当たっていた。
+   - 中身は所有者の確認の窓と同じ形にする (行ごとのテキストのセル、幅 560、縦のスクロールバー)。Column は行に分け、Spacer は落とす。
+   - これは SourceVault`Private` にある。ほかの文脈 (nbenc・atrest・issues) からは完全修飾の名前で呼ぶ。このファイルが読まれて
+     いないと評価されずに残るので、呼ぶ側はその値を拒否として扱う (TrueQ か、決まった値だけを受ける)。 *)
+iSVChoiceWindow[content_, choices : {(_Rule | _RuleDelayed) ..}, opts___?OptionQ] := Module[
+  {o = Flatten[{opts}], cancel},
+  cancel = Lookup[o, "Cancel", Automatic];
+  If[cancel === Automatic, cancel = SelectFirst[Last /@ choices, MatchQ[#, False | $Canceled] &, Missing["NoCancel"]]];
+  With[{cells = Append[iSVChoiceCells[content], iSVOTDialogButtons[choices, cancel]],
+      wopts = Join[FilterRules[o, Except["Cancel"]], $iSVOTDialogWindow, {WindowTitle -> None}]},
+    (* DialogInput は HoldAll。セルの並びと設定は Evaluate で渡す (11.32.11 節) *)
+    DialogInput[Evaluate[cells], Evaluate[Sequence @@ wopts]]]];
+iSVChoiceCells[Column[xs_List, ___]] := iSVChoiceCells[xs];
+iSVChoiceCells[xs_List] := Flatten[iSVOTDialogCell /@ DeleteCases[xs, _Spacer | Null]];
+iSVChoiceCells[x_] := iSVChoiceCells[{x}];
 
 (* ---- 仮の承認の一覧と追認 (2026-11-27、文書 13 の 3.2 節・6.1 節の決定 3) ----
    キーを登録した後に SoftwareDialog の ticket で行った判断は provisional.jsonl に並ぶ (iSVOTAfterConsume)。

@@ -664,14 +664,18 @@ SourceVaultOwnerKeyVerifyAssertion[___] := <|"Valid" -> False, "Reason" -> "Malf
    ------------------------------------------------------------ *)
 iSVOKAsk[kind_String, text_String] := Which[
   iSVOKSeamQ[] && $iSVOKPrompt =!= Automatic, TrueQ[$iSVOKPrompt[kind, text]],
-  (* 文面は幅 520 の Pane の中の Style で折り返し、高さ 400 を超える分は縦にスクロールする。
-     TextCell + ImageSizeAction -> "Scrollable" は折り返さず、本物の窓では右端で切れた (2026-11-28 の所有者の画面。
-     式だけの Rasterize では切れて見えないので、CreateDialog の窓を隠れた FE で描いて確かめる) *)
-  TrueQ[$Notebooks], TrueQ[Quiet @ Check[ChoiceDialog[Column[{Style["所有者のセキュリティキー (SourceVault)", Bold, 13, RGBColor[0.75, 0.3, 0.1]],
-      Pane[Style[text, FontSize -> 11, LineSpacing -> {1.15, 0}, LineBreakWithin -> Automatic], {520, UpTo[400]},
-        Scrollbars -> {False, Automatic}, AppearanceElements -> None]}, Spacings -> 0.8],
-    {"進める" -> True, "取消" -> False}, WindowTitle -> "SourceVault owner key"], False]],
+  TrueQ[$Notebooks], TrueQ[Quiet @ Check[DialogInput[Evaluate[iSVOKAskCells[text]], Evaluate[Sequence @@ $iSVOKAskWindow]], False]],
   True, False];
+(* DialogInput は HoldAll。セルの並びと設定を Evaluate で評価してから渡す。DialogNotebook を渡すと窓の既定の WindowSize -> All が
+   先に置かれて効く (iATAsk と同じ。2026-12-11、文書 16 の 11.32.10 節) *)
+(* 文面は窓のテキストのセルにして、窓の幅で折り返す (2026-12-11、文書 16 の 11.32.6 節。iATAsk と同じ形)。
+   11-28 の形 (ChoiceDialog の中の幅 520 の Pane) は、所有者の FE で窓が中身より狭く描かれ、右が切れた *)
+$iSVOKAskWindow = {WindowTitle -> "SourceVault owner key", WindowSize -> {560, All},
+  WindowElements -> {"VerticalScrollBar"}, WindowFrameElements -> {"CloseBox", "ResizeArea"}};
+iSVOKAskCells[text_String] := {
+  TextCell[Style["所有者のセキュリティキー (SourceVault)", Bold, 13, RGBColor[0.75, 0.3, 0.1]], "Text"],
+  TextCell[text, "Text", FontSize -> 11, LineSpacing -> {1.15, 0}],
+  ExpressionCell[ChoiceButtons[{"進める", "取消"}, {DialogReturn[True], DialogReturn[False]}], TextAlignment -> Right]};
 iSVOKNeedFE[fn_String] := If[! iSVOKInteractiveQ[],
   iSVOKBail[iSVOKFail["NoFrontEnd", fn <> " は FE からだけ行えます (Windows の窓で PIN とタッチを求めます)。"]]];
 iSVOKKeyLine[k_Association] := ToString[Lookup[k, "Name", ""]] <> "  [" <> ToString[Lookup[k, "State", ""]] <> "]  指紋 " <> iSVOKShortFp[k["Fingerprint"]];

@@ -27,7 +27,9 @@
      済んでいるときに "DropAbsent" -> True を渡したときだけ。
    - 横断検索 (SourceVaultSummaries・関連リンク) には provider "notebookcells" として I0 の行だけを出す (種別 notebookcell)。
      横断検索は I3 を開かない (セキュリティキーを求めない)。セルの中身で引くのは SourceVaultNotebookSearch だけ。
-   - 検索語はどこにも記録しない (氏名でありうる)。atrest の記録に残るのは、用途・鍵の名前・件数だけ。 *)
+   - 検索語はどこにも記録しない (氏名でありうる)。atrest の記録に残るのは、用途・鍵の名前・件数だけ。
+   - 検索の View (SourceVaultNotebookSearchView、2026-12-10) は、結果と検索語をこのカーネルのメモリにだけ置いて Dynamic で描く。
+     検索から 10 分か、索引を閉じたときに消す。View を作る評価は何も読まない。 *)
 
 BeginPackage["SourceVault`", {"NBAccess`"}];
 
@@ -51,10 +53,14 @@ SourceVaultNBIndexWriteShard::usage =
 SourceVaultNBIndexMissing::usage =
   "SourceVaultNBIndexMissing[] は、索引 I0 にあって索引 I3 に断片の無い置物セルの一覧を返す。SourceVaultNBIndexMissing[path] はそのノートブックの分だけ。キーは要らない。";
 SourceVaultNBIndexStatus::usage =
-  "SourceVaultNBIndexStatus[] は索引の数 (ノートブック・置物セル・断片・区画・未索引・全体を走査したフォルダ) と、メモリに開いている索引の残り時間を返す。パスや中身は返さない。";
+  "SourceVaultNBIndexStatus[] は索引の数 (ノートブック・置物セル・断片・区画・未索引・全体を走査したフォルダ) と、メモリに開いている索引の残り時間を返す。パスや中身は返さない。
+" <>
+  "\"KeyVersions\" -> True は、断片と区画のファイルを鍵の版ごとに数えて \"KeyVersions\" (版 -> ファイルの数) と今の版 \"CurrentKeyVersion\" を足す (暗号文の見出しだけを読む。キーは要らない。確かめに通らないファイルは \"Unknown\")。";
 SourceVaultNBIndexMerge::usage =
   "SourceVaultNBIndexMerge[] は索引 I3 の断片を区画にまとめる (用途 nbindex-merge で窓 1 回 + PIN + タッチ 1 回。検索で開いている間なら尋ねない)。\n" <>
-  "新しい区画を書いて確かめてから、まとめた断片と古い区画を消す。\"DropAbsent\" -> True は、どのノートブックにも置物の無い断片を落とす (この機でフォルダ全体の走査が 24 時間以内に済んでいるときだけ)。";
+  "新しい区画を書いて確かめてから、まとめた断片と古い区画を消す。\"DropAbsent\" -> True は、どのノートブックにも置物の無い断片を落とす (この機でフォルダ全体の走査が 24 時間以内に済んでいるときだけ)。
+" <>
+  "\"Rekey\" -> True は、区画が 1 つしか無くても全部を書き直す: 鍵の組 nbindex の鍵を新しい版に替えたあと、古い版の区画と断片を今の版で書き直すのに使う (2026-12-08)。";
 SourceVaultNBIndexClose::usage =
   "SourceVaultNBIndexClose[] は、メモリに開いている索引 I3 (復号した文) を捨てる。";
 SourceVaultNotebookSearch::usage =
@@ -63,6 +69,11 @@ SourceVaultNotebookSearch::usage =
   "L >= 0.95: セキュリティキーで索引 I3 を復号し (窓 1 回 + PIN + タッチ 1 回)、セルの文を引く。FE のセルの評価か Method -> \"Queued\" の Button から呼ぶ。\n" <>
   "戻り値は <|\"Status\", \"AccessLevel\", \"Tiers\", \"Results\" -> {<|\"Tier\", \"Notebook\", \"CellUUID\", \"PrivacyLevel\", \"Line\", \"Snippet\", \"Hits\", ..|>..}, \"Counts\", \"Secure\", \"PrivacyLevel\"|>。\n" <>
   "検索語は空白で区切った語の全部を含むセルに当たる (全角と半角・大文字と小文字・語の中の空白の違いは無視)。検索語は記録しない。";
+SourceVaultNotebookSearchView::usage =
+  "SourceVaultNotebookSearchView[] は、暗号化したセルを引く検索の View (検索語の欄・段の選択・[検索]・[閉じる]・結果の表・[開く]) を描く。\n" <>
+  "検索は [検索] のボタン (Method -> \"Queued\") の評価で SourceVaultNotebookSearch を呼ぶ。中身の段 (0.98・1.0) は最初の検索で窓 1 回 + PIN + タッチ 1 回を求め、続けて検索する間は尋ねない (D7)。\n" <>
+  "結果と検索語はこのカーネルのメモリにだけ置いて Dynamic で描く (ノートには保存しない)。検索から 10 分か、[閉じる]・SourceVaultNBIndexClose[]・SourceVaultAtRestLock[] で消える。\n" <>
+  "[開く] はノートを開いて、そのセル (置物) を選ぶ。\"AccessLevel\" -> L (既定 0.5 = スキーマだけ・キーなし。中身まで探すときは View の段で 0.98・1.0 を選ぶ) は段の初めの選択、\"Limit\" -> n (既定 50) は段ごとの行の上限。";
 SourceVaultCoursePersonLookup::usage =
   "SourceVaultCoursePersonLookup[氏名か学籍番号, \"AccessLevel\" -> L] は、学生を名簿 (履修者)・成績簿・ノートブックの暗号化したセルから引いて並べる。
 " <>
@@ -550,6 +561,8 @@ iNBXArmSweep[] := If[$iNBXSweepTask === None,
 SourceVaultNBIndexClose[] := Module[{was = AssociationQ[$iNBXOpen]},
   $iNBXOpen = None;
   If[$iNBXSweepTask =!= None, Quiet @ TaskRemove[$iNBXSweepTask]; $iNBXSweepTask = None];
+  (* 検索の View の結果と検索語も消す (2026-12-10。SourceVaultAtRestLock もここを通る) *)
+  iNBXViewForgetAll["索引を閉じたので、結果と検索語をメモリから消しました。"];
   <|"Status" -> If[was, "Closed", "NotOpen"]|>];
 SourceVaultNBIndexClose[___] := iNBXFail["BadArguments", "SourceVaultNBIndexClose[] の形で呼んでください。"];
 
@@ -592,6 +605,10 @@ iNBXOpenIndex[purpose_String, askAgain_] := Module[
   MapThread[Function[{it, res},
       With[{ds = If[ByteArrayQ[res], iNBXParse[it[[1]], it[[2]], res], $Failed]},
         If[ListQ[ds], Scan[Function[d, docs = iNBXAddDoc[docs, d]], ds], unreadable++]]], {items, r["Results"]}];
+  (* 時刻は、ほどいたあと (タッチのあと) で取る (2026-12-11、文書 16 の 11.32 節)。窓を出す前の時刻にすると、窓で PIN とタッチを
+     している間も「使わない 60 秒」に数えられ、学生で引く入口が名簿を読んだあとのセルの検索で索引を開き直し、もう一度尋ねていた
+     (読むときの解錠も、開いた時刻はタッチのあと) *)
+  now = AbsoluteTime[];
   state = <|"Scope" -> scope, "OpenedAt" -> now, "LastUse" -> now, "Docs" -> docs,
     "Shards" -> Cases[items, {"Shard", n_, __} :> n], "Segments" -> Cases[items, {"Segment", n_, __} :> n],
     "Unreadable" -> unreadable, "Method" -> r["Method"]|>;
@@ -667,14 +684,15 @@ iNBXMergeOpen[open_Association, dropAbsent_] := Module[{docs = Values[open["Docs
     $iNBXOpen["Docs"] = Association[iNBXDocKey[#] -> # & /@ keep]; $iNBXOpen["Shards"] = {}; $iNBXOpen["Segments"] = names];
   <|"Segments" -> names, "Docs" -> Length[keep], "Dropped" -> dropped, "RemovedFiles" -> removed|>];
 
-Options[SourceVaultNBIndexMerge] = {"DropAbsent" -> False, "AskAgain" -> False};
-SourceVaultNBIndexMerge[OptionsPattern[]] := Module[{drop = TrueQ[OptionValue["DropAbsent"]], open, m},
+Options[SourceVaultNBIndexMerge] = {"DropAbsent" -> False, "AskAgain" -> False, "Rekey" -> False};
+SourceVaultNBIndexMerge[OptionsPattern[]] := Module[{drop = TrueQ[OptionValue["DropAbsent"]], rekey = TrueQ[OptionValue["Rekey"]], open, m},
   If[drop && ! iNBXFullScanFreshQ[],
     Return[iNBXFail["ScanNotFresh", "どのノートブックにも置物の無い断片を落とすには、この機でフォルダ全体の走査が 24 時間以内に済んでいることが要ります。" <>
       "SourceVaultNBIndexScan[] を \"Complete\" -> True になるまで呼んでから、もう一度評価してください。断片は何も消していません。"]]];
   (* まとめる物が無いときは、キーに触れない *)
   With[{sh = iNBXShardNames[], sg = iNBXSegmentNames[]},
-    If[(sh === {} && sg === {}) || (sh === {} && Length[sg] <= 1 && ! drop),
+    (* "Rekey" -> True (鍵の版の切り替え) は、区画が 1 つでも書き直す *)
+    If[(sh === {} && sg === {}) || (sh === {} && Length[sg] <= 1 && ! drop && ! rekey),
       Return[<|"Status" -> "NothingToDo", "Shards" -> 0, "Segments" -> sg|>]]];
   open = iNBXOpenIndex["nbindex-merge", OptionValue["AskAgain"]];
   If[FailureQ[open], Return[open]];
@@ -685,13 +703,28 @@ SourceVaultNBIndexMerge[OptionsPattern[]] := Module[{drop = TrueQ[OptionValue["D
       " 個あります。まとめると失うおそれがあるので、何も消していません。SourceVaultNBIndexStatus[] で数を確かめてください。"]]];
   m = iNBXMergeOpen[open, drop];
   If[FailureQ[m], Return[m]];
-  Join[<|"Status" -> "Merged"|>, m]];
+  Join[<|"Status" -> "Merged"|>, m, If[rekey, <|"KeyVersion" -> iNBXCurrentKeyVersion[]|>, <||>]]];
 SourceVaultNBIndexMerge[___] := iNBXFail["BadArguments", "SourceVaultNBIndexMerge[] か、\"DropAbsent\" などのオプションを渡してください。"];
 
 (* ------------------------------------------------------------
    数 (中身は返さない)
    ------------------------------------------------------------ *)
-SourceVaultNBIndexStatus[] := Module[{db = iNBXI0Load[], rows = iNBXI0Rows[], shards = iNBXShardNames[], segs = iNBXSegmentNames[], indexed, ready},
+(* 鍵の組 nbindex の今の版 (台帳から。キーは要らない) *)
+iNBXCurrentKeyVersion[] := Module[{s = If[iNBXDefinedQ[SourceVault`SourceVaultAtRestStatus], Quiet @ Check[SourceVault`SourceVaultAtRestStatus[], $Failed], $Failed], v},
+  If[! AssociationQ[s], Return[Missing["NoStatus"]]];
+  v = Lookup[Replace[Lookup[Replace[Lookup[s, "KeyGroups", <||>], Except[_Association] -> <||>], $iNBXGroup, <||>], Except[_Association] -> <||>], "KeyVersion", Missing[]];
+  If[IntegerQ[v], v, Missing["NotInKeyring"]]];
+(* 断片と区画のファイルを、暗号文の見出しの鍵の版ごとに数える (2026-12-08)。見出しは MAC で確かめてから読む。確かめられないものは "Unknown" *)
+iNBXKeyVersionCounts[shards_List, segs_List] := Module[{items, vs},
+  items = Join[{iNBXShardFile[#], $iNBXGroup <> "/shards/" <> #} & /@ shards, {iNBXSegmentFile[#], $iNBXGroup <> "/segments/" <> #} & /@ segs];
+  vs = Function[it, With[{b = iNBXReadBytes[it[[1]]]},
+      With[{v = If[ByteArrayQ[b] && iNBXDefinedQ[SourceVault`SourceVaultAtRestVerifyBytes], Quiet @ Check[SourceVault`SourceVaultAtRestVerifyBytes[b, it[[2]]], $Failed], $Failed]},
+        If[AssociationQ[v] && Lookup[v, "Status", None] === "Verified" && IntegerQ[Lookup[v, "KeyVersion", None]],
+          IntegerString[v["KeyVersion"]], "Unknown"]]]] /@ items;
+  KeySort[Counts[vs]]];
+
+Options[SourceVaultNBIndexStatus] = {"KeyVersions" -> False};
+SourceVaultNBIndexStatus[OptionsPattern[]] := Module[{db = iNBXI0Load[], rows = iNBXI0Rows[], shards = iNBXShardNames[], segs = iNBXSegmentNames[], indexed, ready},
   indexed = AssociationMap[True &, Union[shards, Join @@ (iNBXManifestMembers /@ segs)]];
   ready = If[iNBXDefinedQ[SourceVault`SourceVaultAtRestReadyQ], TrueQ[Quiet @ Check[SourceVault`SourceVaultAtRestReadyQ[$iNBXGroup], False]], False];
   iNBXSweep[];
@@ -702,8 +735,10 @@ SourceVaultNBIndexStatus[] := Module[{db = iNBXI0Load[], rows = iNBXI0Rows[], sh
     "FilesSeen" -> Length[db["Seen"]], "FullScans" -> Length[db["FullScans"]], "FullScanFresh" -> TrueQ[iNBXFullScanFreshQ[]],
     "Open" -> AssociationQ[$iNBXOpen],
     "OpenExpiresInSeconds" -> If[AssociationQ[$iNBXOpen],
-      Max[0, Round[Min[$iNBXOpen["LastUse"] + $iNBXCaps["IdleSeconds"], $iNBXOpen["OpenedAt"] + $iNBXCaps["MaxSeconds"]] - AbsoluteTime[]]], 0]|>];
-SourceVaultNBIndexStatus[___] := iNBXFail["BadArguments", "SourceVaultNBIndexStatus[] の形で呼んでください。"];
+      Max[0, Round[Min[$iNBXOpen["LastUse"] + $iNBXCaps["IdleSeconds"], $iNBXOpen["OpenedAt"] + $iNBXCaps["MaxSeconds"]] - AbsoluteTime[]]], 0],
+    Sequence @@ If[TrueQ[OptionValue["KeyVersions"]],
+      {"KeyVersions" -> iNBXKeyVersionCounts[shards, segs], "CurrentKeyVersion" -> iNBXCurrentKeyVersion[]}, {}]|>];
+SourceVaultNBIndexStatus[___] := iNBXFail["BadArguments", "SourceVaultNBIndexStatus[] か SourceVaultNBIndexStatus[\"KeyVersions\" -> True] の形で呼んでください。"];
 
 (* ------------------------------------------------------------
    検索
@@ -937,6 +972,194 @@ SourceVaultCoursePersonLookup[query_String, OptionsPattern[]] := Module[
 SourceVaultCoursePersonLookup[___] := iNBXFail["BadArguments", "SourceVaultCoursePersonLookup[氏名か学籍番号, \"AccessLevel\" -> 数] の形で渡してください。"];
 
 (* ------------------------------------------------------------
+   検索の View (2026-12-10。11.4.5 節の表の 5)
+   SourceVaultNotebookSearchView[] は、検索語の欄・段の選択・ボタン・結果の表を描く。View を作る評価は何も読まない
+   (評価に PL を記録しない。だから、評価の終わりに View の出力が置物に替えられることもない)。
+   - 検索は Method -> "Queued" のボタンの評価で SourceVaultNotebookSearch を呼ぶ。Queued のボタンは尋ねてよい評価で、
+     In の番号を進めないので、続けて押す間は同じ評価とみなされ、開いた索引を使い回す (D7。6.4 節)。
+     読んだ PL は SourceVaultNotebookSearch がいつもどおり評価に記録する (印は、ボタンのあるセル = View の出力セルに付く)。
+   - 結果と検索語は、このカーネルのメモリ ($iNBXViews) にだけ置き、Dynamic が描く。出力セル・保存したファイルに入るのは、
+     View の名前 (nbsv-…) と描く関数の式だけ (DynamicBox の表示は保存されない。Inc3 の置物の表示と同じ)。
+   - メモリの結果と検索語は、検索から 10 分 (D7 の最長と同じ) で消す (15 秒ごとのタスク。描く側も 10 分を過ぎた結果は描かない)。
+     索引を閉じたとき (SourceVaultNBIndexClose・SourceVaultAtRestLock・View の [閉じる]) も、全部の View の結果と検索語を消す。
+   - 描く関数は計算しない (メモリの表を描くだけ。FE の Dynamic の打ち切りに掛からない)。描く行は検索の "Limit" まで。
+   - [開く] は、ノートを開いて (開いていれば前に出して) CellUUID の置物を選ぶ。ノートの中身はカーネルに読まない
+     (置物の目印の CellTags と、TaggingRules の CellUUID を見るだけ)。
+   ------------------------------------------------------------ *)
+If[! AssociationQ[$iNBXViews], $iNBXViews = <||>];
+If[! IntegerQ[$iNBXViewTick], $iNBXViewTick = 0];
+If[! ValueQ[$iNBXViewSweepTask], $iNBXViewSweepTask = None];
+$iNBXViewKeepSeconds = 600;
+$iNBXViewMaxViews = 30;
+$iNBXViewLevels = {0.5 -> "スキーマだけ (キーなし)", 0.98 -> "中身も 0.98 (キー)", 1. -> "中身も 1.0 (キー・Private のノートも)"};
+$iNBXViewRed = RGBColor[0.75, 0.1, 0.1];
+$iNBXViewSecureText = <|"Locked" -> "施錠中", "Declined" -> "断りました", "NotReady" -> "鍵の組 nbindex の準備ができていません", "Failed" -> "失敗しました"|>;
+
+iNBXViewEntry[al_, lim_] := <|"Query" -> "", "AccessLevel" -> N[al], "Limit" -> lim, "Result" -> None, "SearchedAt" -> None,
+  "SearchedQuery" -> None, "Message" -> None|>;
+iNBXViewNew[al_, lim_] := Module[{vid = "nbsv-" <> IntegerString[RandomInteger[{0, 36^10 - 1}], 36, 10], old},
+  (* View の名前を溜めない (結果の無いものの古い順に捨てる) *)
+  If[Length[$iNBXViews] >= $iNBXViewMaxViews,
+    old = Take[Keys[Select[$iNBXViews, ! AssociationQ[#["Result"]] &]], UpTo[Length[$iNBXViews] - $iNBXViewMaxViews + 1]];
+    $iNBXViews = KeyDrop[$iNBXViews, old]];
+  $iNBXViews[vid] = iNBXViewEntry[al, lim];
+  vid];
+iNBXViewGet[vid_String, k_String, def_] := Lookup[Lookup[$iNBXViews, vid, <||>], k, def];
+iNBXViewSet[vid_String, k_String, v_] := (If[KeyExistsQ[$iNBXViews, vid], $iNBXViews[vid] = Append[$iNBXViews[vid], k -> v]]; v);
+
+(* ---- 消す ---- *)
+iNBXViewExpiredQ[e_Association] := ! NumericQ[e["SearchedAt"]] || AbsoluteTime[] - e["SearchedAt"] > $iNBXViewKeepSeconds;
+(* 結果のある View のうち pred を満たすものの結果を消す。検索語は、検索したときのままなら一緒に消す (打ち直した語は残す) *)
+iNBXViewPurge[pred_, msg_String] := Module[{n = 0},
+  Scan[Function[vid, With[{e = $iNBXViews[vid]},
+      If[AssociationQ[e["Result"]] && TrueQ[pred[e]],
+        $iNBXViews[vid] = Join[e, <|"Result" -> None, "SearchedAt" -> None, "SearchedQuery" -> None, "Message" -> msg,
+          "Query" -> If[e["Query"] === e["SearchedQuery"], "", e["Query"]]|>];
+        n++]]], Keys[$iNBXViews]];
+  If[n > 0, $iNBXViewTick++];
+  n];
+iNBXViewAnyResultQ[] := AnyTrue[Values[$iNBXViews], AssociationQ[#["Result"]] &];
+iNBXViewStopSweep[] := If[$iNBXViewSweepTask =!= None, Quiet @ TaskRemove[$iNBXViewSweepTask]; $iNBXViewSweepTask = None];
+iNBXViewSweep[] := (
+  iNBXViewPurge[iNBXViewExpiredQ, "検索から 10 分たったので、結果と検索語をメモリから消しました。"];
+  If[! iNBXViewAnyResultQ[], iNBXViewStopSweep[]]);
+iNBXViewArmSweep[] := If[$iNBXViewSweepTask === None,
+  $iNBXViewSweepTask = Quiet @ Check[SessionSubmit[ScheduledTask[iNBXViewSweep[], 15]], None]];
+iNBXViewForgetAll[msg_String] := With[{n = iNBXViewPurge[True &, msg]}, iNBXViewStopSweep[]; n];
+
+(* ---- ボタンの本体 (Method -> "Queued" の評価) ---- *)
+iNBXViewDoSearch[vid_String] := Module[{e = Lookup[$iNBXViews, vid, None], q, r, msg},
+  If[! AssociationQ[e], $iNBXViewTick++; Return[Null]];
+  q = Replace[e["Query"], Except[_String] -> ""];
+  r = SourceVaultNotebookSearch[q, "AccessLevel" -> e["AccessLevel"], "Limit" -> e["Limit"]];
+  msg = Which[AssociationQ[r], None,
+    FailureQ[r], With[{t = iNBXFailText[r]}, If[t =!= "", t, "検索できませんでした (" <> ToString[First[r]] <> ")。"]],
+    True, "検索できませんでした。"];
+  If[KeyExistsQ[$iNBXViews, vid],
+    $iNBXViews[vid] = Join[$iNBXViews[vid], If[AssociationQ[r],
+      <|"Result" -> r, "SearchedAt" -> AbsoluteTime[], "SearchedQuery" -> q, "Message" -> None|>,
+      <|"Message" -> msg|>]]];
+  If[AssociationQ[r], iNBXViewArmSweep[]];
+  $iNBXViewTick++;
+  Null];
+iNBXViewDoClose[vid_String] := (
+  SourceVaultNBIndexClose[];   (* 全部の View の結果と検索語も消す *)
+  If[KeyExistsQ[$iNBXViews, vid], $iNBXViews[vid] = Join[$iNBXViews[vid], <|"Query" -> "", "Message" -> "索引と結果を捨てました。"|>]];
+  $iNBXViewTick++;
+  Null);
+iNBXViewRevive[vid_String] := (If[! KeyExistsQ[$iNBXViews, vid], $iNBXViews[vid] = iNBXViewEntry[0.98, 50]]; $iNBXViewTick++; Null);
+(* [開く]: ノートを開いて、CellUUID の置物を選ぶ (見つかる所まで窓を動かす) *)
+iNBXViewOpenCell[vid_String, path_String, uuid_String] := Module[{nb, rows, msg = None},
+  If[! FileExistsQ[path],
+    msg = "ノートのファイルが見つかりません (動かしたか消したかもしれません): " <> FileNameTake[path],
+    nb = Quiet @ Check[NotebookOpen[path], $Failed]; (* :PolicyWaiver: PRIV-NB-READ 利用者の [開く] で保存済みのノートを表示するだけで、中身はカーネルに読まない (置物の目印と CellUUID を見て選ぶだけ) *)
+    If[Head[nb] =!= NotebookObject,
+      msg = "ノートを開けませんでした: " <> FileNameTake[path],
+      rows = If[iNBXDefinedQ[SourceVault`NBEncPrivate`iNBEFindPlaceholder],
+        Quiet @ Check[SourceVault`NBEncPrivate`iNBEFindPlaceholder[nb, uuid], $Failed], $Failed];
+      If[ListQ[rows] && rows =!= {},
+        Quiet @ Check[NBAccess`NBSelectCell[nb, rows[[1, 1]], AutoScroll -> True], Null],
+        msg = "ノートは開きましたが、このセルの置物が見つかりませんでした (編集で暗号文が変わったか、セルが消されました。SourceVaultNBIndexScan で索引を読み直せます)。"]]];
+  iNBXViewSet[vid, "Message", msg];
+  $iNBXViewTick++;
+  Null];
+
+(* ---- 描く (メモリの表から。計算しない) ---- *)
+SetAttributes[iNBXViewBtn, HoldRest];
+iNBXViewBtn[label_, action_, opts___] := Button[Style[label, 11], action, opts, Appearance -> "Palette", Method -> "Queued"];
+iNBXViewClip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n - 1] <> "\[Ellipsis]", s];
+iNBXViewClip[x_, n_Integer] := iNBXViewClip[ToString[x], n];
+iNBXViewPL[x_?NumericQ] := ToString[NumberForm[N[x], {3, 2}]];
+iNBXViewPL[_] := "-";
+iNBXViewSecs[s_?NumericQ] := With[{t = Max[0, Round[s]]},
+  If[t >= 60, ToString[Quotient[t, 60]] <> " 分 " <> ToString[Mod[t, 60]] <> " 秒", ToString[t] <> " 秒"]];
+iNBXViewLevelChoices[al_] := If[MemberQ[Keys[$iNBXViewLevels], al], $iNBXViewLevels,
+  Append[$iNBXViewLevels, al -> "アクセスレベル " <> iNBXViewPL[al]]];
+
+iNBXViewControls[vid_String] := With[{v = vid}, Column[{
+    Row[{Style["検索語 ", 11, GrayLevel[0.3]],
+      InputField[Dynamic[iNBXViewGet[v, "Query", ""], iNBXViewSet[v, "Query", If[StringQ[#], #, ""]] &], String,
+        ContinuousAction -> True, FieldSize -> {36, 1}, BaseStyle -> {FontSize -> 11}],
+      "  ", iNBXViewBtn["検索", iNBXViewDoSearch[v]], " ", iNBXViewBtn["閉じる (結果と索引を捨てる)", iNBXViewDoClose[v]]}],
+    Row[{Style["段 ", 11, GrayLevel[0.3]],
+      SetterBar[Dynamic[iNBXViewGet[v, "AccessLevel", 0.98], iNBXViewSet[v, "AccessLevel", #] &],
+        iNBXViewLevelChoices[iNBXViewGet[v, "AccessLevel", 0.98]], BaseStyle -> {FontSize -> 11}]}]}, Spacings -> 0.4]];
+
+iNBXViewStatusLine[vid_String] := Module[{e = Lookup[$iNBXViews, vid, None], idx, res},
+  If[! AssociationQ[e], Return[""]];
+  idx = If[AssociationQ[$iNBXOpen] && ! iNBXOpenExpiredQ[],
+    "索引の中身 (I3): メモリに開いています。あと " <>
+      iNBXViewSecs[Min[$iNBXOpen["LastUse"] + $iNBXCaps["IdleSeconds"], $iNBXOpen["OpenedAt"] + $iNBXCaps["MaxSeconds"]] - AbsoluteTime[]] <>
+      " で捨てます (使うと延びます。最長 10 分)。",
+    "索引の中身 (I3): 開いていません。"];
+  res = If[NumericQ[e["SearchedAt"]] && AssociationQ[e["Result"]],
+    "結果と検索語は、あと " <> iNBXViewSecs[e["SearchedAt"] + $iNBXViewKeepSeconds - AbsoluteTime[]] <> " でメモリから消します。", None];
+  Column[{Style[idx, 10, GrayLevel[0.4]], If[StringQ[res], Style[res, 10, GrayLevel[0.4]], Nothing]}, Spacings -> 0.1]];
+
+iNBXViewSummary[r_Association] := Module[{c = Lookup[r, "Counts", <||>], sec = Lookup[r, "Secure", <||>], st, line, hint},
+  st = Lookup[sec, "Status", None];
+  line = Switch[st,
+    "Searched", "中身で当たり " <> ToString[Lookup[c, "I3", 0]] <> " 件・スキーマで当たり " <> ToString[Lookup[c, "I0", 0]] <> " 件" <>
+      If[TrueQ[Lookup[sec, "Cached", False]], " (開いていた索引を使いました)", ""],
+    "NotRequested", "スキーマで当たり " <> ToString[Lookup[c, "I0", 0]] <> " 件 (セルの中身は引いていません)",
+    "EmptyQuery", "検索語が空なので、スキーマの段の行だけです (" <> ToString[Lookup[c, "I0", 0]] <> " 件)",
+    _, "スキーマで当たり " <> ToString[Lookup[c, "I0", 0]] <> " 件。セルの中身は引けませんでした (" <> Lookup[$iNBXViewSecureText, st, ToString[st]] <> ")"];
+  hint = Which[
+    st === "NotRequested" && IntegerQ[Lookup[sec, "EncryptedCells", None]] && sec["EncryptedCells"] > 0,
+      "上の段 (セキュリティキー) に、引いていない索引があります: 暗号化セル " <> ToString[sec["EncryptedCells"]] <> " 個。段を「中身も」にして検索すると引けます。",
+    st === "NotRequested", None,
+    True, Lookup[sec, "Hint", None]];
+  Column[{Style[line, 11, Bold], If[StringQ[hint] && hint =!= "", Pane[Style[hint, 10, GrayLevel[0.35]], ImageSize -> {720, Automatic}], Nothing]},
+    Spacings -> 0.2]];
+
+iNBXViewRow[vid_String, row_Association] := With[{v = vid, p = Lookup[row, "Notebook", None], u = Lookup[row, "CellUUID", None],
+    i3 = Lookup[row, "Tier", ""] === "I3", label = Lookup[row, "Label", Null], line = Lookup[row, "Line", ""]},
+  {If[StringQ[p] && StringQ[u], iNBXViewBtn["開く", iNBXViewOpenCell[v, p, u]], ""],
+   Style[If[i3, "中身", "スキーマ"], 10, If[i3, $iNBXViewRed, GrayLevel[0.35]]],
+   If[StringQ[p], Tooltip[Style[iNBXViewClip[FileBaseName[p], 28], 11], p], ""],
+   Style[iNBXViewClip[If[StringQ[label] && label =!= "", label <> " \[CenterDot] ", ""] <> If[StringQ[line], line, ""], 48], 10],
+   Style[iNBXViewPL[Lookup[row, "PrivacyLevel", None]], 10],
+   If[i3, Style[ToString[Lookup[row, "Hits", ""]], 10], ""],
+   If[i3, Pane[Style[Replace[Lookup[row, "Snippet", ""], Except[_String] -> ""], 10], ImageSize -> {380, Automatic}], ""]}];
+
+iNBXViewShow[vid_String] := Module[{e = Lookup[$iNBXViews, vid, None], r, rows},
+  If[! AssociationQ[e],
+    Return[With[{v = vid}, Column[{
+      Style["この検索の View は、このカーネルのメモリにありません (カーネルを起動し直した後など)。", 11, Gray],
+      iNBXViewBtn["この View をもう一度使う", iNBXViewRevive[v]]}, Spacings -> 0.4]]]];
+  r = If[AssociationQ[e["Result"]] && ! iNBXViewExpiredQ[e], e["Result"], None];
+  rows = If[AssociationQ[r], Select[Replace[Lookup[r, "Results", {}], Except[_List] -> {}], AssociationQ], {}];
+  Column[{
+    iNBXViewControls[vid],
+    With[{v = vid}, Dynamic[iNBXViewStatusLine[v], UpdateInterval -> 5, TrackedSymbols :> {}]],
+    With[{m = e["Message"]}, If[StringQ[m] && m =!= "", Pane[Style[m, 11, $iNBXViewRed], ImageSize -> {720, Automatic}], Nothing]],
+    If[AssociationQ[r], iNBXViewSummary[r], Nothing],
+    If[rows =!= {},
+      Pane[Grid[Prepend[iNBXViewRow[vid, #] & /@ rows, Style[#, Bold, 10, GrayLevel[0.3]] & /@ {"", "段", "ノート", "セル", "PL", "当たり", "抜粋"}],
+          Alignment -> {Left, Top}, Spacings -> {1, 0.5}, Dividers -> {None, {False, GrayLevel[0.6], {GrayLevel[0.9]}, False}}],
+        ImageSize -> {Full, UpTo[560]}, Scrollbars -> Automatic],
+      Nothing]}, Spacings -> 0.6]];
+
+(* 枠は自分で描く (SourceVaultPrivateView は評価に PL を記録するので使わない。View を作る評価は何も読まない) *)
+iNBXViewFrame[body_] := Framed[Column[{
+    Row[{Style["\[WarningSign] ", 13, $iNBXViewRed], Style["暗号化したセルの検索", Bold, 13], Style["   文書 16 の 6.4 節", 10, Gray]}],
+    Pane[Style["結果と検索語は、このカーネルのメモリにだけ置きます (ノートには保存しません)。検索から 10 分か、[閉じる] で消えます。" <>
+        "中身で引くときは、最初の検索で窓 1 回 + PIN + タッチ 1 回を求めます。続けて検索する間は尋ねません " <>
+        "(使わない 60 秒・最長 10 分。ほかのセルを評価すると、次の検索でもう一度尋ねます)。", 10, GrayLevel[0.4]], ImageSize -> {720, Automatic}],
+    body}, Spacings -> 0.6],
+  Background -> RGBColor[1, 0.97, 0.97], FrameStyle -> $iNBXViewRed, FrameMargins -> 8, RoundingRadius -> 4];
+
+(* 段の既定はほかの検索と同じ 0.5 (キーなし)。中身まで探すときは、所有者がその場で View の段を 0.98・1.0 に替える (使う時点で尋ねる) *)
+Options[SourceVaultNotebookSearchView] = {"AccessLevel" -> 0.5, "Limit" -> 50};
+SourceVaultNotebookSearchView[OptionsPattern[]] := Module[{al = OptionValue["AccessLevel"], lim = OptionValue["Limit"], vid},
+  If[! iNBXALOK[al], Return[iNBXFail["BadArguments", "\"AccessLevel\" は 0〜1 の数です。"]]];
+  If[! (IntegerQ[lim] && 1 <= lim <= 500), Return[iNBXFail["BadArguments", "\"Limit\" は 1〜500 の整数です。"]]];
+  vid = iNBXViewNew[al, lim];
+  With[{v = vid}, iNBXViewFrame[Dynamic[$iNBXViewTick; iNBXViewShow[v], TrackedSymbols :> {$iNBXViewTick}, DynamicEvaluationTimeout -> 30]]]];
+SourceVaultNotebookSearchView[___] := iNBXFail["BadArguments",
+  "SourceVaultNotebookSearchView[] か SourceVaultNotebookSearchView[\"AccessLevel\" -> 0.98] の形で呼んでください。"];
+
+(* ------------------------------------------------------------
    承認ヘッド・機密ヘッド・privacy の契約
    ------------------------------------------------------------ *)
 $iNBXPrivateHeads = {
@@ -967,6 +1190,7 @@ iNBXRegisterPrivacyContracts[] := Quiet @ Check[
        {"SourceVaultNBIndexStatus", "索引の数と、メモリに開いている索引の残り時間だけを返す。ノートブックやフォルダのパス・セルの中身は返さない。"},
        {"SourceVaultNBIndexMerge", "索引 I3 を復号して区画に書き直す。返すのは区画の名前と数だけで、復号した文は返さない。"},
        {"SourceVaultNBIndexClose", "メモリに開いている索引を捨てる。データは返さない。"},
+       {"SourceVaultNotebookSearchView", "View の式 (View の名前と描く関数) だけを返す。作る評価は何も読まない。検索はボタンの評価で SourceVaultNotebookSearch を呼び (PL はそこで記録される)、結果と検索語はこのカーネルのメモリにだけ置いて Dynamic で描く (出力セル・保存したファイルには入らない)。"},
        {"$SourceVaultNBIndexMaxChars", "設定値。断片 1 個に入れる文の上限の文字数。"},
        {"$SourceVaultNBIndexMergeThreshold", "設定値。自動でまとめる断片の数。"}}]],
   Null];

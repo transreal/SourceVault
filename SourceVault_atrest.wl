@@ -131,7 +131,7 @@ SourceVaultAtRestWithReadScope::usage =
 SourceVaultAtRestReencryptStore::usage =
   "SourceVaultAtRestReencryptStore[opts] は、暗号化したファイルのうち今の版でないものを今の版で書き直す (鍵の交代の後)。既定は試し (\"DryRun\" -> True) で、組と版ごとの件数だけを返す。本番は \"MaxFiles\" (既定 500) ずつ。古い版 (SVEF v1) を読むのはこの機の鍵ストアの古い鍵で、新しい版 (v2) を書くのは公開鍵なので、解錠は要らない。作業中は MAINTENANCE.json で他のカーネルの書き込みを止める。やり直せる。";
 SourceVaultAtRestPurgeRetiredKeys::usage =
-  "SourceVaultAtRestPurgeRetiredKeys[opts] は、退役した版のうち使う暗号文が 1 件も残っていない版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外す。取り消せない。既定は試し (\"DryRun\" -> True) で、版ごとの残りの件数と外せるかだけを返す。本番は FE で、確認の窓と、所有者の鍵のタッチ + PIN の署名が要る。別の機で外した版の鍵がこの機に残っていれば、その署名を確かめてから外す (新しいタッチは要らない)。";
+  "SourceVaultAtRestPurgeRetiredKeys[opts] は、退役した版のうち使う暗号文が 1 件も残っていない版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外す。取り消せない。既定は試し (\"DryRun\" -> True) で、版ごとの残りの件数と外せるかだけを返す。本番は FE で、確認の窓と、所有者の鍵のタッチ + PIN の署名が要る。別の機で外した版の鍵がこの機に残っていれば、その署名を確かめてから外す (新しいタッチは要らない)。暗号文をファイルでなくセルや索引に置く組 (nbcell・nbindex) の古い版は、ここでは数えられないので、\"InlineUsage\" -> <|組 -> <|\"Complete\" -> True, \"Usage\" -> <|版 -> 数|>, \"CheckedAtUnix\" -> 数えた時刻, \"Notes\" -> {確認の窓に出す文}|>|> で数えた結果を渡されたときだけ外す (10 分以内に数え終わり、その版の数が 0 のとき)。ふつうは SourceVaultNBEncPurgeOldKeys が数えてから呼ぶ。外した版の鍵は、解錠の期間のメモリからも消す。";
 
 (* ---- ファイルを持たない暗号文 (2026-12-04、文書 16 の Inc1: ノートブックのセルと索引の断片) ---- *)
 SourceVaultAtRestEncodeBytes::usage =
@@ -191,7 +191,11 @@ If[AssociationQ[$SourceVaultClassPrivacyRegistry] &&
 Scan[Function[kv, If[AssociationQ[$SourceVaultKeyGroups] && ! KeyExistsQ[$SourceVaultKeyGroups, First[kv]],
     $SourceVaultKeyGroups = Append[$SourceVaultKeyGroups, kv]]],
   {"nbcell" -> <|"Tier" -> 1, "Category" -> "ノートブックのセル", "PRFOnly" -> True, "Inline" -> True|>,
-   "nbindex" -> <|"Tier" -> 1, "Category" -> "ノートブックの索引", "PRFOnly" -> True, "Inline" -> True|>}];
+   "nbindex" -> <|"Tier" -> 1, "Category" -> "ノートブックの索引", "PRFOnly" -> True, "Inline" -> True|>,
+   (* 2026-12-12 追加 (文書 16 の 11.40 節、所有者の決定「OS の鍵で暗号化まで作る」): 段 2 のノートブックのセル。
+      共通鍵の版 (SVEF v1) で、鍵は OS の鍵ストアに置く (読むときにセキュリティキーは要らない)。
+      SourceVaultEnsureClassKey["nbcell2"] (か SourceVaultAtRestSetup[]) で作り、紙の回復の訓練に合格すると使える *)
+   "nbcell2" -> <|"Tier" -> 2, "Category" -> "ノートブックのセル (秘匿 2)", "Inline" -> True|>}];
 iATPRFOnlyQ[g_] := TrueQ[Lookup[Lookup[$SourceVaultKeyGroups, g, <||>], "PRFOnly", False]];
 iATInlineGroupQ[g_] := TrueQ[Lookup[Lookup[$SourceVaultKeyGroups, g, <||>], "Inline", False]];
 
@@ -615,7 +619,8 @@ SourceVaultCreateRecoveryKey[OptionsPattern[]] := Module[
     Return[iATFail["RecoveryKeyExists", "紙の回復キーは既にあります (鍵 ID " <> oldRec["KeyId"] <> ")。作り直すときは \"Replace\" -> True を付けてください。古い紙は使えなくなります。"]]];
   If[AssociationQ[oldRec],
     If[TrueQ[OptionValue["OldPaperLost"]],
-      If[! useSink && ! TrueQ[ChoiceDialog[
+      (* 窓は autotrigger の共通の窓 (幅 560 で折り返す・Esc は「やめる」。文書 16 の 11.32.14 節) *)
+      If[! useSink && ! TrueQ[SourceVault`Private`iSVChoiceWindow[
           "古い紙の回復キー (鍵 ID " <> oldRec["KeyId"] <> ") なしで作り直します。古い紙を他の人が持っているおそれがあるときは、作り直した後に全部の鍵の組を交代させてください (SourceVaultRotateClassKey)。続けますか？",
           {"作り直す" -> True, "やめる" -> False}, WindowTitle -> "SourceVault 回復キーの作り直し"]],
         Return[iATFail["RecoveryReplaceCancelled", "作り直しを取り消しました。"]]];
@@ -762,11 +767,14 @@ SourceVaultRecoverKeys[OptionsPattern[]] := Module[{rd, ring, pk, wrapped, res, 
   ClearAll[pk];
   If[! AssociationQ[res], Return[iATFail["RecoverFailed", "鍵を戻せませんでした。"]]];
   conflicts = Keys[Select[res, MemberQ[{"Conflict", "FingerprintMismatch", "DecryptFailed", "ImportFailed"}, #Status] &]];
-  (* 台帳の MAC 鍵が戻ったので、検証できる形で書き直し、この機を OSCredential の受取人に加える *)
+  (* 台帳の MAC 鍵が戻ったので、検証できる形で書き直し、この機を OSCredential の受取人に加える。
+     2026-12-12: OSCredential の受取人を持つ組 (共通鍵の版) だけ。セキュリティキーで守る組 (SVEF v2。受取人は PRF と Recovery) には
+     OSCredential を足さない (前は、その組で Set::kval が出て代入が外れていた。結果は同じで、メッセージだけが出ていた) *)
   If[conflicts === {},
     KeyValueMap[Function[{g, e},
-        ring["KeyGroups", g, "Recipients", "OSCredential", "Machines"] =
-          Union[Lookup[Lookup[Lookup[e, "Recipients", <||>], "OSCredential", <||>], "Machines", {}], {iATMachine[]}]],
+        If[AssociationQ[e] && AssociationQ[Lookup[Lookup[e, "Recipients", <||>], "OSCredential", None]],
+          ring["KeyGroups", g, "Recipients", "OSCredential", "Machines"] =
+            Union[Lookup[e["Recipients"]["OSCredential"], "Machines", {}], {iATMachine[]}]]],
       Lookup[ring, "KeyGroups", <||>]];
     ring = iATWriteKeyring[ring];
     If[FailureQ[ring], Return[ring]]];
@@ -968,14 +976,25 @@ iATNonce[] := StringTake[ToLowerCase[Hash[iATRandom32[], "SHA256", "HexString"]]
 If[! ValueQ[$iATPrompt], $iATPrompt = Automatic];
 iATAsk[kind_String, text_String] := Which[
   NBAccess`$NBCredentialBackend === "Memory" && $iATPrompt =!= Automatic, TrueQ[$iATPrompt[kind, text]],
-  (* 文面は幅 520 の Pane の中の Style で折り返し、高さ 400 を超える分は縦にスクロールする。
-     TextCell + ImageSizeAction -> "Scrollable" は折り返さず、本物の窓では右端で切れた (2026-11-28 の所有者の画面。
-     式だけの Rasterize では切れて見えないので、CreateDialog の窓を隠れた FE で描いて確かめる) *)
-  TrueQ[$Notebooks], TrueQ[Quiet @ Check[ChoiceDialog[Column[{Style["保存時の暗号化 (SourceVault)", Bold, 13, RGBColor[0.75, 0.3, 0.1]],
-      Pane[Style[text, FontSize -> 11, LineSpacing -> {1.15, 0}, LineBreakWithin -> Automatic], {520, UpTo[400]},
-        Scrollbars -> {False, Automatic}, AppearanceElements -> None]}, Spacings -> 0.8],
-      {"進める" -> True, "取消" -> False}, WindowTitle -> "SourceVault at-rest"], False]],
+  TrueQ[$Notebooks], TrueQ[Quiet @ Check[DialogInput[Evaluate[iATAskCells[text]], Evaluate[Sequence @@ $iATAskWindow]], False]],
   True, False];
+(* DialogInput は HoldAll で、DialogInput[{変数}, 中身] の形もとる。引数は Evaluate で評価してから渡す (2026-12-11、文書 16 の 11.32.10 節)。
+   - DialogInput[iATAskCells[text], Sequence @@ 設定] は、評価前の 2 つを変数と中身として受け取り、式がそのまま描かれて止まった。
+   - DialogInput[DialogNotebook[セル, 設定]] は、CreateDialog が窓の既定の WindowSize -> All を こちらの設定より前に置き
+     (前のほうが効く)、セルの既定 (ShowStringCharacters -> False など) も付けないので、窓が画面の幅まで広がり、題に引用符が付き、
+     ボタンが見えないまま止まった。
+   - セルの並びと設定を渡すと、DialogInput は CreateDialog[セル, 設定, Evaluator -> …] を呼び、こちらの設定が先に置かれる
+     (ChoiceDialog と同じ道) *)
+(* 文面は窓のテキストのセルにして、窓の幅で折り返す (2026-12-11、文書 16 の 11.32.6 節)。
+   11-28 の形 (ChoiceDialog の中の幅 520 の Pane) は Pane の中では折り返したが、所有者の FE (strixhalo128) では窓が中身より狭く描かれ、
+   右の 3 割ほどが切れた (折り返しの位置は隠れた FE と同じで、窓だけが狭い)。テキストのセルは実際の窓の幅で折り返すので、窓の大きさの
+   見積もりがずれても切れない。縦に長いときは窓のスクロールバーで読む。取消・窓を閉じる・Esc は False *)
+$iATAskWindow = {WindowTitle -> "SourceVault at-rest", WindowSize -> {560, All},
+  WindowElements -> {"VerticalScrollBar"}, WindowFrameElements -> {"CloseBox", "ResizeArea"}};
+iATAskCells[text_String] := {
+  TextCell[Style["保存時の暗号化 (SourceVault)", Bold, 13, RGBColor[0.75, 0.3, 0.1]], "Text"],
+  TextCell[text, "Text", FontSize -> 11, LineSpacing -> {1.15, 0}],
+  ExpressionCell[ChoiceButtons[{"進める", "取消"}, {DialogReturn[True], DialogReturn[False]}], TextAlignment -> Right]};
 
 (* 秘密 S から導く鍵と、受取人ごとの KEK *)
 iATSecretKeys[s_ByteArray] := <|"PrivEnc" -> iATHmac[s, "SVAR2 priv enc"], "PrivMac" -> iATHmac[s, "SVAR2 priv mac"],
@@ -1707,8 +1726,9 @@ $iATInlineStore = "Inline";
 (* 署名の文には "atrest-batch/<用途>" として入る (解錠 atrest-unlock・読むときの問い合わせ atrest-read・公開鍵の裏付け
    atrest-groupkeys の文と混ざらない) *)
 $iATBatchPurposes = <|
-  "nbcell-read" -> <|"Text" -> "ノートブックの暗号化したセルを表示する", "Groups" -> {"nbcell"}|>,
-  "nbcell-edit" -> <|"Text" -> "ノートブックの暗号化したセルを編集する", "Groups" -> {"nbcell"}|>,
+  (* 2026-12-12: 段 2 のセル (nbcell2、共通鍵の版) も同じ用途で読む。共通鍵の版はセキュリティキーを尋ねずに読む *)
+  "nbcell-read" -> <|"Text" -> "ノートブックの暗号化したセルを表示する", "Groups" -> {"nbcell", "nbcell2"}|>,
+  "nbcell-edit" -> <|"Text" -> "ノートブックの暗号化したセルを編集する", "Groups" -> {"nbcell", "nbcell2"}|>,
   "nbindex-search" -> <|"Text" -> "ノートブックの索引 (セキュリティキーの段) を検索する", "Groups" -> {"nbindex"}|>,
   "nbindex-merge" -> <|"Text" -> "ノートブックの索引の断片をまとめる", "Groups" -> {"nbindex"}|>,
   (* 2026-12-05 (案 (a)): 学生で引く入口 (SourceVaultCoursePersonLookup) が、名簿を読む前に索引を開く用途。
@@ -2368,9 +2388,39 @@ iATPurgeRecordValidQ[p_Association] := Length[DownValues[SourceVault`SourceVault
     "RequireUV" -> True, "AllowStates" -> {"Active", "Retired"}]["Valid"], False]];
 iATRefsLocalQ[refs_Association] := AnyTrue[Select[Values[refs], StringQ], NBAccess`NBKeyMaterialExistsQ];
 
-Options[SourceVaultAtRestPurgeRetiredKeys] = {"DryRun" -> True, "Groups" -> Automatic};
+(* ファイルを持たない暗号文の組 (nbcell・nbindex) の古い版を外す裏付け (2026-12-09 所有者の決定「外す道を作る」。文書 16 の 11.17 節)。
+   その版で書いた暗号文はノートブックのセルや索引の断片にあり、ここ (保管先のファイルの見出し) では数えられない。そこで呼び出し側
+   (SourceVaultNBEncPurgeOldKeys) が 2 つのフォルダのノートブックと索引のファイルを版ごとに数えて "InlineUsage" で渡す:
+     <|組 -> <|"Complete" -> True, "Usage" -> <|版 (整数か数字の文字列) -> 数|>, "CheckedAtUnix" -> 数えた時刻, "Notes" -> {確認の窓に出す文}|>|>
+   外してよいのは、数え終わっていて (Complete。読めない印 "Unknown" も無い)、数えてから $iATInlineUsageMaxAge 秒以内で、その版の数が 0 のときだけ。
+   渡されなければ、今までどおり外さない *)
+If[! NumericQ[$iATInlineUsageMaxAge], $iATInlineUsageMaxAge = 600];
+iATInlineUses[u_Association, v_Integer] := Lookup[u, v, Lookup[u, IntegerString[v], 0]];
+iATInlineVerdict[g_String, v_Integer, inl_] := Module[{e = If[AssociationQ[inl], Lookup[inl, g, None], None], t, n},
+  t = If[AssociationQ[e], Lookup[e, "CheckedAtUnix", None], None];
+  Which[
+    ! AssociationQ[e], <|"InlineUses" -> Missing["NotCounted"], "InlineReason" -> "NotCounted"|>,
+    ! TrueQ[Lookup[e, "Complete", False]] || ! AssociationQ[Lookup[e, "Usage", None]] || Lookup[e["Usage"], "Unknown", 0] =!= 0,
+      <|"InlineUses" -> Missing["Incomplete"], "InlineReason" -> "Incomplete"|>,
+    ! (NumericQ[t] && 0 <= UnixTime[] - t <= $iATInlineUsageMaxAge), <|"InlineUses" -> Missing["Stale"], "InlineReason" -> "Stale"|>,
+    True,
+      n = iATInlineUses[e["Usage"], v];
+      Which[
+        ! (IntegerQ[n] && n >= 0), <|"InlineUses" -> Missing["Incomplete"], "InlineReason" -> "Incomplete"|>,
+        n === 0, <|"InlineUses" -> 0, "InlineReason" -> "NotUsed"|>,
+        True, <|"InlineUses" -> n, "InlineReason" -> "InUse"|>]]];
+iATInlineNotes[inl_, gs_List] := If[! AssociationQ[inl], {},
+  Join @@ (Replace[Lookup[Replace[Lookup[inl, #, <||>], Except[_Association] -> <||>], "Notes", {}], Except[{___String}] -> {}] & /@ gs)];
+(* 外した版の鍵を、解錠の期間 (SourceVaultAtRestUnlock) と読むときの解錠のメモリからも消す。今の版の鍵はそのまま *)
+iATForgetPurged[pairs_List] := (
+  If[AssociationQ[$iATLease] && AssociationQ[Lookup[$iATLease, "Keys", None]], $iATLease["Keys"] = KeyDrop[$iATLease["Keys"], pairs]];
+  Scan[Function[g, If[AssociationQ[Lookup[$iATReadUnlocks, g, None]] && AssociationQ[Lookup[$iATReadUnlocks[g], "Keys", None]],
+      $iATReadUnlocks[g, "Keys"] = KeyDrop[$iATReadUnlocks[g]["Keys"], pairs]]], Union[First /@ pairs]];);
+
+Options[SourceVaultAtRestPurgeRetiredKeys] = {"DryRun" -> True, "Groups" -> Automatic, "InlineUsage" -> None};
 SourceVaultAtRestPurgeRetiredKeys[OptionsPattern[]] := Module[
-  {dry = TrueQ[OptionValue["DryRun"]], rd, ring, groups, use, plan, purgeable, stale, payload, sig, newRing, done = {}, staleDone = {}},
+  {dry = TrueQ[OptionValue["DryRun"]], inl = OptionValue["InlineUsage"], rd, ring, groups, use, plan, purgeable, stale, payload, sig, newRing,
+   done = {}, staleDone = {}, inlineKept, notes},
   rd = iATReadKeyring[]; If[FailureQ[rd], Return[rd]];
   If[rd["Status"] =!= "OK", Return[iATFail["KeyringUnverified", "鍵の台帳を検証できません。"]]];
   ring = rd["Ring"];
@@ -2379,26 +2429,31 @@ SourceVaultAtRestPurgeRetiredKeys[OptionsPattern[]] := Module[
   use = iATVersionUsage[];
   plan = Flatten[Function[g, Module[{e = ring["KeyGroups", g], cur},
       cur = iATGroupState[g];
-      Function[ks, With[{nfiles = Lookup[use["Usage"], Key[{g, ks["Version"]}], 0]},
-          <|"KeyGroup" -> g, "KeyVersion" -> ks["Version"], "Scheme" -> ks["Scheme"], "Files" -> nfiles,
-            "KeysOnThisMachine" -> iATRefsLocalQ[ks["Refs"]], "Refs" -> ks["Refs"],
-            (* 2026-12-04: ファイルを持たない暗号文の組 (nbcell・nbindex) は、暗号文がノートブックのセルや索引の断片にあり、
-               上の数 (保管先のファイル) に入らない。0 件に見えても、その版で書いたセルが残っていうるので、ここでは外さない *)
-            "Inline" -> iATInlineGroupQ[g],
-            (* 外してよいのは: 使う暗号文が 0 件、見出しを読めないファイルが無い、今の版の準備が済んでいる *)
-            "Purgeable" -> (! iATInlineGroupQ[g] && nfiles === 0 && use["Unreadable"] === 0 && TrueQ[cur["Ready"]])|>]] /@ Rest[iATEntryKeySets[e]]]] /@
+      Function[ks, With[{nfiles = Lookup[use["Usage"], Key[{g, ks["Version"]}], 0], iq = iATInlineGroupQ[g]},
+          With[{iv = If[iq, iATInlineVerdict[g, ks["Version"], inl], <||>]},
+            Join[<|"KeyGroup" -> g, "KeyVersion" -> ks["Version"], "Scheme" -> ks["Scheme"], "Files" -> nfiles,
+              "KeysOnThisMachine" -> iATRefsLocalQ[ks["Refs"]], "Refs" -> ks["Refs"],
+              (* 2026-12-04: ファイルを持たない暗号文の組 (nbcell・nbindex) は、暗号文がノートブックのセルや索引の断片にあり、
+                 上の数 (保管先のファイル) に入らない。0 件に見えても、その版で書いたセルが残っていうる。
+                 2026-12-09: 呼び出し側が数えた結果 ("InlineUsage") で、その版の数が 0 と分かったときだけ外す *)
+              "Inline" -> iq,
+              (* 外してよいのは: 使う暗号文が 0 件 (ファイルを持たない組は、数えた結果で 0)、見出しを読めないファイルが無い (ファイルの組)、今の版の準備が済んでいる *)
+              "Purgeable" -> (If[iq, iv["InlineReason"] === "NotUsed", nfiles === 0 && use["Unreadable"] === 0] && TrueQ[cur["Ready"]])|>, iv]]]] /@
+        Rest[iATEntryKeySets[e]]]] /@
     Select[groups, AssociationQ[Lookup[Lookup[ring, "KeyGroups", <||>], #, None]] &], 1];
   purgeable = Select[plan, #Purgeable &];
+  inlineKept = Count[plan, KeyValuePattern[{"Inline" -> True, "Purgeable" -> False}]];
   (* 別の機で外した版で、この機の鍵ストアに鍵が残っているもの *)
   stale = Select[Lookup[ring, "PurgedVersions", {}], AssociationQ[#] && AssociationQ[Lookup[#, "Refs", Null]] && iATRefsLocalQ[#["Refs"]] &];
   If[dry,
     Return[<|"Status" -> "DryRun", "Versions" -> (KeyDrop[#, "Refs"] & /@ plan), "Purgeable" -> Length[purgeable],
       "StaleOnThisMachine" -> Length[stale], "UnreadableHeaders" -> use["Unreadable"],
-      "InlineKept" -> Count[plan, KeyValuePattern["Inline" -> True]],
+      "InlineKept" -> inlineKept,
       "Next" -> If[purgeable === {} && stale === {}, "外せる版はありません (まだ使う暗号文があるか、今の版の準備が済んでいません)。",
         "\"DryRun\" -> False で外します。取り消せません (確認の窓と、セキュリティキーのタッチ + PIN)。"] <>
-        If[Count[plan, KeyValuePattern["Inline" -> True]] > 0,
-          " ノートブックのセル・索引の組 (nbcell・nbindex) の古い版は、その版で書いたセルがノートブックに残っていうるので外しません。", ""]|>]];
+        If[inlineKept > 0,
+          " ノートブックのセル・索引の組 (nbcell・nbindex) の古い版は、その版で書いたセルや索引がどこにも残っていないと数えてからでないと外せません。" <>
+            "SourceVaultNBEncPurgeOldKeys[] (2 つのフォルダのノートブックと索引を版ごとに数え、バックアップを確かめてから外す) を使います。", ""]|>]];
   If[! iATInteractiveQ[], Return[iATFail["NoFrontEnd", "鍵の破棄は FE のノートブックで評価してください。"]]];
   (* この機に残る、別の機で外した版の鍵: 記録の署名を確かめてから外す *)
   Scan[Function[p, If[iATPurgeRecordValidQ[p],
@@ -2407,9 +2462,13 @@ SourceVaultAtRestPurgeRetiredKeys[OptionsPattern[]] := Module[
   If[purgeable =!= {},
     If[! iATOwnerKeyQ[] || Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKSignProof]] === 0,
       Return[iATFail["OwnerKeyModuleAbsent", "SourceVault_ownerkey.wl が読み込まれていません。"]]];
+    (* ファイルを持たない組の版を外すときは、数えた側の説明 (どこを数えたか・外すと何が読めなくなるか) も窓に出す *)
+    notes = iATInlineNotes[inl, Union[Lookup[Select[purgeable, #Inline &], "KeyGroup", {}]]];
     If[! iATAsk["Purge", "次の古い版の鍵を、この機の鍵ストアと台帳 (紙の回復の包みを含む) から外します。取り消せません。\n\n" <>
         StringRiffle[(#KeyGroup <> " 版 " <> ToString[#KeyVersion] <> " (" <> #Scheme <> ")") & /@ purgeable, "\n"] <>
-        "\n\nこれらの版の暗号文は、保管先に 1 件も残っていません。Dropbox の版の履歴と D: のバックアップにある古い暗号文は、外した後は読めなくなります。\n\n「進める」を押し、PIN を入れてキーに触れてください。"],
+        "\n\nこれらの版の暗号文は、保管先に 1 件も残っていません。Dropbox の版の履歴と D: のバックアップにある古い暗号文は、外した後は読めなくなります。" <>
+        If[notes === {}, "", "\n\n" <> StringRiffle[notes, "\n\n"]] <>
+        "\n\n「進める」を押し、PIN を入れてキーに触れてください。"],
       Return[iATFail["OwnerCancelled", "取り消しました。何も外していません。"]]];
     payload = $iATProofPrefix <> StringRiffle[Join[{"atrest-purge", iATMachine[], iATNonce[]}, iATPurgeLine[#KeyGroup, #KeyVersion] & /@ purgeable], "\n"];
     sig = SourceVault`OwnerKeyPrivate`iSVOKSignProof[payload, "required"];
@@ -2425,9 +2484,11 @@ SourceVaultAtRestPurgeRetiredKeys[OptionsPattern[]] := Module[
     If[FailureQ[newRing], Return[newRing]];
     (* 台帳から外せたら、この機の鍵ストアからも外す *)
     Scan[Function[pv, Scan[Quiet @ NBAccess`NBDeleteCredentialKey[#] &, Select[Values[pv["Refs"]], StringQ]];
-        AppendTo[done, <|"KeyGroup" -> pv["KeyGroup"], "KeyVersion" -> pv["KeyVersion"]|>]], purgeable]];
+        AppendTo[done, <|"KeyGroup" -> pv["KeyGroup"], "KeyVersion" -> pv["KeyVersion"]|>]], purgeable];
+    (* 解錠の期間のメモリに残る、外した版の秘密鍵も消す (2026-12-09) *)
+    iATForgetPurged[{#KeyGroup, #KeyVersion} & /@ done]];
   <|"Status" -> "Purged", "Purged" -> done, "StaleRemoved" -> staleDone,
-    "Kept" -> (KeyTake[#, {"KeyGroup", "KeyVersion", "Files"}] & /@ Select[plan, ! #Purgeable &]),
+    "Kept" -> (KeyTake[#, {"KeyGroup", "KeyVersion", "Files", "InlineUses", "InlineReason"}] & /@ Select[plan, ! #Purgeable &]),
     "Next" -> "もう 1 台の機でも SourceVaultAtRestPurgeRetiredKeys[\"DryRun\" -> False] を評価してください (その機に残る鍵を外します。タッチは要りません)。Dropbox の版の履歴と D: のバックアップには古い暗号文と古い台帳が残ります。"|>];
 SourceVaultAtRestPurgeRetiredKeys[___] := iATFail["BadArguments", "SourceVaultAtRestPurgeRetiredKeys[] か、\"DryRun\" などのオプションを渡してください。"];
 
@@ -2558,7 +2619,7 @@ iATRegisterPrivacyContracts[] := Quiet @ Check[
        {"SourceVaultAtRestCanAskQ", "今の評価が問い合わせの窓を出せる種類かどうかの真偽だけを返す。保管先は読まない。"},
        {"SourceVaultAtRestWithReadScope", "渡された式を評価して、その値をそのまま返す囲い。自分では保管先を読まない。値の PL は、式の中で呼ばれた関数の契約 (Private + Head) と評価の透かしが決める。この関数が足すのは、中で解錠した組・取り消した組の名前だけ。読むときの解錠の範囲を狭めるだけで、広げない。"},
        {"SourceVaultAtRestReencryptStore", "暗号文を復号して今の版で書き直す。返すのは件数・組と版ごとの件数・理由のコードだけで、復号した中身・パス・ファイル名は戻り値に出ない (パスは LocalState の日誌だけ)。"},
-       {"SourceVaultAtRestPurgeRetiredKeys", "使われていない古い版の鍵を鍵ストアと台帳から外し、組の名前・版の番号・件数・理由だけを返す。鍵は戻り値に出ない。保管先のファイルは見出し (組・版) だけを読む。"},
+       {"SourceVaultAtRestPurgeRetiredKeys", "使われていない古い版の鍵を鍵ストアと台帳から外し、組の名前・版の番号・件数・理由だけを返す。鍵は戻り値に出ない。保管先のファイルは見出し (組・版) だけを読む。ノートブックのセル・索引の組は、呼び出し側が渡した版ごとの数 (\"InlineUsage\") で決め、その説明の文を確認の窓に出すだけ。"},
        {"SourceVaultAtRestSetup", "台帳の MAC 鍵・紙の回復キー・鍵の組の鍵を用意する。返すのは状態、作った鍵の組の名前、準備の真偽だけ。回復キーは保存しない FE の窓 (Memory の鍵ストアの試験では受け口) にだけ出る。"},
        {"SourceVaultCreateRecoveryKey", "紙の回復キーは保存しない FE の窓 (Memory の鍵ストアの試験では受け口) にだけ出し、ファイルにも戻り値にも書かない。返すのは状態・鍵 ID・台帳の世代だけ。"},
        {"SourceVaultRecoveryDrill", "紙の回復キーは伏せ字の窓で受け取り、鍵の指紋の照合にだけ使う。返すのは合否・鍵 ID・確かめた鍵の数・日時 (失敗のときは鍵の名前ごとの状態) だけ。"},

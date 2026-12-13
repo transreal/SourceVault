@@ -3315,7 +3315,9 @@ iSVRepoMarkHandUpdated[row_Association] :=
               Style[iSVDocL["ソースの変更より前のままです。変更点を書き足してから記録してください。",
                 "Not edited since the source changed. Add the changes before recording."], RGBColor[0.8, 0.35, 0.]]]},
             Spacings -> 0.2]]]] /@ big;
-    choice = ChoiceDialog[Column[Join[{
+    (* 窓は autotrigger の共通の窓 iSVChoiceWindow (幅 560 で折り返す。文書 16 の 11.32.14 節)。ChoiceDialog では 2 番目の
+       「ファイルを開く」が Esc だった。いまは Esc が「やめる」。autotrigger が無ければ評価されずに残り、Switch の _ に落ちる *)
+    choice = iSVChoiceWindow[Column[Join[{
         Style[pkg <> iSVDocL[" のドキュメントは大きすぎて自動では更新できません", ": the documentation is too large to regenerate"], Bold],
         iSVDocL["上限 ", "Limit "] <> If[NumericQ[max], ToString[Round[max/1000.]] <> " KB", "-"] <>
           iSVDocL[" ($ClaudeDocApiMaxBytes) を超えるため LLM の 1 回の応答で書き直せません。変更点を手で書き足してください。",
@@ -3354,7 +3356,7 @@ iSVRepoDocUpdate[row_Association] :=
     targets = Complement[row["StaleDocs"], big];
     If[row["StaleDocs"] =!= {} && targets === {},
       Return[iSVRepoMarkHandUpdated[row], Module]];
-    ok = ChoiceDialog[Column[{
+    ok = iSVChoiceWindow[Column[{
         Style[pkg <> iSVDocL[" のドキュメントを更新します", ": update the documentation"], Bold],
         iSVDocL["対象: ", "Target: "] <> If[targets === {}, iSVDocL["自動判定 (前回の更新からの変更)", "automatic (changes since the last update)"],
           StringRiffle[targets, ", "]],
@@ -3426,10 +3428,11 @@ iSVRepoCommit[row_Association] :=
               ack = Replace[Lookup[plan, "AckLossFiles", {}], Except[_List] -> {}]},
           Which[
             stale =!= {},
-              If[TrueQ[ChoiceDialog[
+              If[TrueQ[iSVChoiceWindow[
                   pkg <> iSVDocL[" はドキュメントが古いのでコミットできません: ", ": stale documentation blocks the commit: "] <>
                     StringRiffle[stale, ", "] <> iSVDocL["\n先にドキュメントを更新しますか。", "\nUpdate the documentation first?"],
-                  {iSVDocL["ドキュメント更新へ", "Update docs"] -> True, iSVDocL["やめる", "Cancel"] -> False}]],
+                  {iSVDocL["ドキュメント更新へ", "Update docs"] -> True, iSVDocL["やめる", "Cancel"] -> False},
+                  WindowTitle -> iSVDocL["コミット", "Commit"]]],
                 iSVRepoDocUpdate[Join[row, <|"StaleDocs" -> stale|>]],
                 iSVDocL["コミットを止めました (ドキュメントが古い)。", "Commit stopped (stale documentation)."]],
             ack =!= {},

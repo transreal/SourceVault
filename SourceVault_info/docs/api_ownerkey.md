@@ -33,7 +33,7 @@
 ### 記録ファイル (<LocalState>/owner-keys/)
 `sign-log.jsonl` (署名の用途・UV・結果・鍵の名前・回数)、`counters.json` (鍵ごとの最大の署名回数)、`counter-anomalies.jsonl` (回数が前の値以下の署名。複製の疑い)、`bin/` (コンパイルした svfido)。
 ### 補助 svfido
-ソースは `SourceVault_info/resources/svfido/svfido.cs` (パッケージのディレクトリか ``Global`$packageDirectory`` の下)。SHA-256 をパッケージに固定しており、合わなければコンパイルしない。.NET Framework 付属の `csc.exe` (Framework64 v4.0.30319) で LocalState にコンパイルする。無いか変わっていれば、署名時に自動でコンパイルし直す。
+ソースは `SourceVault_info/resources/svfido/svfido.cs` (パッケージのディレクトリか ``Global`$packageDirectory`` の下)。SHA-256 をパッケージに固定しており (svfido 1.1、prfsign を含む)、合わなければコンパイルしない。.NET Framework 付属の `csc.exe` (Framework64 v4.0.30319) で LocalState にコンパイルする。無いか変わっていれば、署名時に自動でコンパイルし直す。
 状態: `"Ready"` | `"NotBuilt"` | `"ExeChanged"` | `"SourceMissing"` | `"SourceMismatch"` | `"NotWindows"` | `"NoLocalState"`
 ### 守れないこと
 同じ Windows 利用者で動くコードは pin と登録簿の両方を書き換えられる。その場合は所有者の鍵が登録簿に無くなるので、次の署名が `UnknownSigner` で落ちる。指紋は `SourceVaultOwnerKeyStatus[]` に出るので、紙に控えた値と見比べる。
@@ -90,7 +90,7 @@ Options: "UserVerification" -> False (True で PIN つき)
 
 ## 検証
 ### SourceVaultOwnerKeyVerifyAssertion[payload, signature, opts]
-WebAuthn (ES256) の署名を、この機が確かめた登録簿の公開鍵で検証する。読むだけで service でも動く。payload は署名対象の文字列そのもの (challenge は payload の UTF-8 の SHA-256)。signature は `<|"AuthData", "ClientDataJSON", "Sig", "CredentialId"|>` (すべて Base64 文字列)。payload の用途の前置きは検査しないので、呼び出し側で確かめる。
+WebAuthn (ES256) の署名を、この機が確かめた登録簿の公開鍵で検証する。読むだけで service でも動く。payload は署名対象の文字列そのもの (challenge は payload の UTF-8 の SHA-256)。signature は `<|"AuthData", "ClientDataJSON", "Sig", "CredentialId"|>` (すべて Base64 文字列)。payload の用途の前置きは検査しないので、呼び出し側で確かめる。引数の形が誤っていると `<|"Valid" -> False, "Reason" -> "Malformed"|>` を返す。
 → `<|"Valid", "Reason", "UP", "UV", "Flags", "Counter", "Fingerprint", "KeyName", "State", "ClosedAtUTC"|>`。署名自体の検証に失敗した場合は `<|"Valid" -> False, "Reason"|>` のみ (登録簿が使えない場合は `"RegistryStatus"` も付く)。`"ClosedAtUTC"` は使用中の鍵では None。
 Options: "RequireUV" -> False (True で PIN の印を要求), "AllowStates" -> {"Active"} (受け付ける鍵の状態。リストでなければ {"Active"})
 Reason: `"OK"`, `"RegistryUntrusted"`, `"Malformed"`, `"UnknownSigner"`, `"TypeMismatch"`, `"ChallengeMismatch"`, `"OriginMismatch"`, `"RpIdMismatch"`, `"BadPublicKey"`, `"BadSignature"`, `"SignerRetired"`, `"SignerRevoked"`, `"PresenceMissing"`, `"VerificationMissing"`
@@ -107,4 +107,4 @@ ticket をキーで発行できるかを返す。キーに触れない。
 ### iSVOKUnlockPrf[payload, salt, fps:All] → Association | Failure
 1 回のタッチ + PIN で Proof 文への署名と PRF (hmac-secret) の値を得る。salt は 32 バイトの ByteArray。fps は All か指紋のリスト。戻り値は署名の結果に `"PRF"` (32 バイトの ByteArray、秘密。ファイルにも記録にも書かない) を加えたもの。取り出せなければ `OwnerKeyNoPrf`。
 ### iSVOKSignProof[payload, uv:"required"] → Association | Failure
-Proof 文への署名 (PRF なし。atrest の古い版の鍵の破棄の承認用)。
+Proof 文への署名 (PRF なし。atrest の古い版の鍵の破棄の承認用)。uv は `"required"` | `"discouraged"`。

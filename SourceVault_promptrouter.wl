@@ -4567,9 +4567,13 @@ iSVPRToInputClick[rid_, ie_, rc_] :=
     (* 起動回数を加算 (書き込めなかった場合はエラー扱い) *)
     iSVPRBumpLaunchId[ToString[rid], ! wrote]];
 
+(* \:7a93\:306f autotrigger \:306e\:5171\:901a\:306e\:7a93 iSVChoiceWindow (\:6587\:66f8 16 \:306e 11.32.14 \:7bc0)\:3002
+   ChoiceDialog \:306f 2 \:756a\:76ee\:306e\:9078\:629e\:80a2\:3092 Esc \:306b\:3059\:308b\:306e\:3067\:3001
+   \:81ea\:52d5\:5b9f\:884c\:3067\:304d\:308b\:5f0f\:3067\:306f Esc \:304c\:300cPrimary+\:81ea\:52d5\:5b9f\:884c\:300d\:306b\:5f53\:305f\:3063\:3066\:3044\:305f\:3002
+   \:3044\:307e\:306f Esc \:3068\:7a93\:3092\:9589\:3058\:308b\:306e\:304c\:30ad\:30e3\:30f3\:30bb\:30eb\:3002\:6c7a\:307e\:3063\:305f\:5024\:3060\:3051\:3092\:53d7\:3051\:308b *)
 iSVPRPrimaryClick[rid_String, safe_] :=
   Module[{choice},
-    choice = ChoiceDialog[
+    choice = iSVChoiceWindow[
       Column[{
         Style["\:30d7\:30e9\:30a4\:30de\:30ea\:8a2d\:5b9a: " <> rid, Bold],
         If[safe === "EnvironmentIndependent",
@@ -4582,8 +4586,9 @@ iSVPRPrimaryClick[rid_String, safe_] :=
         "Primary\:306e\:307f" -> "PrimaryOnly",
         If[safe === "EnvironmentIndependent",
           {"Primary+\:81ea\:52d5\:5b9f\:884c" -> "PrimaryAuto"}, {}],
-        "\:30ad\:30e3\:30f3\:30bb\:30eb" -> $Canceled}]];
-    If[choice =!= $Canceled,
+        "\:30ad\:30e3\:30f3\:30bb\:30eb" -> $Canceled}],
+      WindowTitle -> "SourceVault: Primary \:8a2d\:5b9a"];
+    If[MemberQ[{"PrimaryOnly", "PrimaryAuto"}, choice],
       MessageDialog[Column[{
         Style["Primary\:8a2d\:5b9a\:5b8c\:4e86", Bold],
         SourceVaultSetPrimaryPromptRoute[rid,
@@ -4594,9 +4599,11 @@ iSVPRPrimaryClick[___] := Null;
 
 iSVPRDeleteClick[rid_String] :=
   Module[{ok},
-    ok = ChoiceDialog[
+    ok = iSVChoiceWindow[
       Style["\:524a\:9664\:3057\:307e\:3059\:304b: " <> rid,
-        RGBColor[0.7, 0.15, 0.15]]];
+        RGBColor[0.7, 0.15, 0.15]],
+      {"\:524a\:9664\:3059\:308b" -> True, "\:30ad\:30e3\:30f3\:30bb\:30eb" -> False},
+      WindowTitle -> "SourceVault: \:7d4c\:8def\:306e\:524a\:9664"];
     If[TrueQ[ok],
       MessageDialog[Column[{
         Style["\:524a\:9664\:5b8c\:4e86", Bold],

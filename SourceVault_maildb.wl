@@ -3995,7 +3995,9 @@ iSVUISendConfirm[spec_Association] :=
   Module[{to = ToString@Lookup[spec, "To", ""], subj = ToString@Lookup[spec, "Subject", ""],
       cc = StringTrim@ToString@Lookup[spec, "Cc", ""],
       natt = Length@Select[Lookup[spec, "Attachments", {}], StringQ]},
-    ChoiceDialog[
+    (* \:7a93\:306f autotrigger \:306e\:5171\:901a\:306e\:7a93 iSVChoiceWindow (\:6587\:66f8 16 \:306e 11.32.14 \:7bc0)\:3002
+       ChoiceDialog \:3067\:306f\:5b9b\:5148\:304c\:9577\:3044\:3068\:7a93\:304c\:4e2d\:8eab\:3088\:308a\:4f4e\:304f\:3001\:4ef6\:540d\:3068\:30dc\:30bf\:30f3\:304c\:96a0\:308c\:305f *)
+    iSVChoiceWindow[
       Column[{
         Style["\:3053\:306e\:30e1\:30fc\:30eb\:3092\:9001\:4fe1\:3057\:307e\:3059\:304b\:ff1f", "Subsection"],
         Row[{Style["To: ", Bold], to}],

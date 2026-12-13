@@ -26,6 +26,14 @@
      (SourceVaultNBEncInventoryView / Selection)。選ぶのは所有者、既定は何も選ばない。
      Doctor の検出 (SourceVaultNBEncDoctorScan / ScanStart / Status / Report と SystemDoctor の検査 "NBEnc"): 同期フォルダの段 1 の平文セル・
      確かめに通らない置物・保留のまま残った置物を数える。走査は別のカーネルで、変わったファイルだけ読む。検査は手元の要約を読むだけ。
+   Inc5 (2026-12-09): 編集の窓・反映・新しい機密セル・置物の実行 (5.8 節・5.9 節・5.10 節)。
+     - [編集] (解錠した置物の表示) で、ファイルを持たない作業用のノート (保存できない・閉じるときに尋ねない) を開き、復号したセルを置く
+       (SourceVaultNBEncEdit)。Ctrl+S と窓の上の [反映] で、置物を同じ CellUUID の新しい置物に替える (SourceVaultNBEncReflect)。
+       元のノートが閉じていれば、同じファイルを開き直したノートへ、どこにも開いていなければ閉じたファイルへ (NBAccess`NBFileMapCells) 書く。
+     - バーの「機密セルを作る」で、空の編集の窓を開く (SourceVaultNBEncNewCell)。反映すると、元のノートのカーソルの位置に置物が入る。
+     - [破棄] (SourceVaultNBEncDiscard)・[元のセルを削除] (SourceVaultNBEncDeleteCell、確認つき)。
+     - Input の置物は評価すると SourceVaultNBEncRun["<CellUUID>"] になり、メモリの中身 (施錠中なら解錠を尋ねる) を評価する。
+     - セルの書き換えは NBAccess の口 (NBCellReplaceEncrypted / NBCellInsertEncrypted / NBCellDeleteEncrypted) だけ。主リンクの評価からだけ。
 
    原則 (文書 16 の 4 章)
      N1  ファイルを持つノートブックの式に、段 1 の平文を置かない。置くのは置物 (暗号文とスキーマ) だけ。
@@ -33,6 +41,9 @@
 
    置物セル (5.2 節)
      Cell[BoxData[TemplateBox[{uuid, 見出し, 表示の手がかり}, "SourceVaultEncryptedCell", DisplayFunction -> …]], 元のスタイル,
+     (Input の置物は 4 つ目の引数 "\"<uuid>\"" と InterpretationFunction を持ち、評価すると SourceVaultNBEncRun["<uuid>"] になる。Inc5)
+     (暗号化した置物の見出しは "PL 0.98" で、表示の関数の頭に、手がかりから作る EncryptedObject 風のアイコン (説明「暗号化セル」) を置く。
+      2026-12-12、文書 16 の 11.35 節。それより前の置物は「暗号化セル PL 0.98」の文字のまま)
        CellTags -> {"SourceVaultEncrypted"}, Editable -> False, …,
        TaggingRules -> <|"claudecode" -> <|"privacyLevel", "confidential" -> True, "plOrigin"|>,
                          "SourceVault" -> <|"NBEnc" -> <|"SchemaVersion", "CellUUID", "KeyGroup", "KeyVersion", "KeyFingerprint",
@@ -64,8 +75,10 @@ BeginPackage["SourceVault`", {"NBAccess`"}];
 SourceVaultNBEncEncodeCell::usage =
   "SourceVaultNBEncEncodeCell[cell, \"PrivacyLevel\" -> pl, \"PLOrigin\" -> \"Declared\" | \"Derived\"] は Cell 式を暗号化して置物セルを返す。セキュリティキーは要らない (公開鍵で書く)。" <>
   "戻り値は <|\"Status\" -> \"Encoded\", \"Cell\" -> 置物, \"CellUUID\", \"PayloadDigest\", \"KeyVersion\", \"Schema\", \"PlaintextLength\"|> か Failure。" <>
-  "対象は PL 0.95 以上で、出どころが Declared か Derived のセルだけ (文書 16 の D4)。見出しのセルと、すでに置物のセルは断る。" <>
-  "鍵の組 nbcell の準備ができていなければ Failure で、次の手を返す (平文のまま置物にする道は無い)。" <>
+  "対象は出どころが Declared か Derived のセルだけ (文書 16 の D4)。PL 0.95 以上は鍵の組 nbcell (段 1、セキュリティキーで守る)、" <>
+  "0 より大きく 0.95 未満は鍵の組 nbcell2 (段 2、OS の鍵。2026-12-12、11.40 節) で暗号化する。段 3 (平文のまま) にするかは呼び出し側が決める。" <>
+  "見出しのセルと、すでに置物のセルは断る。" <>
+  "鍵の組の準備ができていなければ Failure で、次の手を返す (平文のまま置物にする道は無い)。" <>
   "オプション: \"Label\" (所有者の説明。平文で残る)、\"Schema\" -> None (スキーマを残さない)、\"Value\" -> 式 (出力の値。スキーマの取り出しに使う)、" <>
   "\"Replacing\" -> 前の置物 (CellUUID・作った時刻・説明を引き継ぐ。保留の置物も渡せる)、\"PreviousCell\" -> 前の中身 (同じなら暗号文を変えず \"Status\" -> \"Unchanged\")。" <>
   "セルの編集の時刻 (CellChangeTimes) は、暗号文には入れず、置物セルの CellChangeTimes に引き継ぐ (グループは中のセルの時刻を合わせる)。" <>
@@ -114,8 +127,10 @@ SourceVaultNBEncUnlock::usage =
   "SourceVaultNBEncUnlock[nb] は、開いているノートブック nb の置物セルをまとめて復号し、中身をこのカーネルのメモリの表に入れる (文書 16 の 5.5 節)。" <>
   "窓 1 回 + PIN + タッチ 1 回。尋ねてよいのは FE の通常の評価と Method -> \"Queued\" のボタンだけ。秘密鍵は残さない。ノートブックの式・ファイルは置物のまま変わらない。" <>
   "期間はそのノートブックだけで、最長 2 時間・使わない 30 分・画面ロック・スリープ・ノートブックを閉じたとき・SourceVaultNBEncLock で終わる (所有者の決定 D8)。" <>
-  "戻り値は <|\"Status\" -> \"Unlocked\" | \"Partial\" | \"AlreadyUnlocked\" | \"NoEncryptedCells\", \"Cells\", \"Decoded\", \"Failed\", \"Pending\", \"PendingLost\", \"ExpiresInSeconds\"|> か Failure (中身は返さない)。" <>
-  "オプション: \"AskAgain\" -> True (この評価で 1 度取り消したあとにもう一度尋ねる)、\"Notify\" -> True (開けなかった理由を窓で知らせる。ボタン用)。";
+  "戻り値は <|\"Status\" -> \"Unlocked\" | \"Partial\" | \"AlreadyUnlocked\" | \"NoEncryptedCells\", \"Cells\", \"Decoded\", \"Failed\", \"Pending\", \"PendingLost\", \"ExpiresInSeconds\", \"Index\"|> か Failure (中身は返さない)。" <>
+  "復号したセルのうち索引 I3 に断片の無いものは、その場で断片を書く (公開鍵で書くのでキーは要らない。\"Index\" -> <|\"Written\", \"Exists\", \"Failed\"|>。索引の部品か鍵の組 nbindex が無ければ Missing。2026-12-09、Inc3)。" <>
+  "オプション: \"AskAgain\" -> True (この評価で 1 度取り消したあとにもう一度尋ねる)、\"Notify\" -> True (開けなかった理由を窓で知らせる。ボタン用)、" <>
+  "\"Cell\" -> CellUUID (置物の [開く] が渡す。その置物が段 2 (鍵の組 nbcell2) なら、このノートの段 2 の置物だけを尋ねずに開く。段 1 なら、今までどおり全部。2026-12-12、11.40 節)。";
 SourceVaultNBEncLock::usage =
   "SourceVaultNBEncLock[nb] は、ノートブック nb の解錠の期間を終わらせ、メモリの表からそのセルの中身を消す。SourceVaultNBEncLock[] は全部のノートブックを施錠する (SourceVaultAtRestLock[] も、これを呼んで一緒に閉じる)。" <>
   "保留の置物の中身 (暗号化できなかった評価の出力。ファイルに無い) も消える。戻り値は <|\"Status\" -> \"Locked\" | \"NotUnlocked\" | \"Kept\", \"Cells\", \"PendingDropped\"|>。" <>
@@ -129,6 +144,67 @@ SourceVaultNBEncInstallBar::usage =
   "戻り値は <|\"Status\" -> \"Installed\" | \"Present\" | \"Removed\" | \"Absent\", \"Encrypted\", \"Pending\"|> か Failure。";
 SourceVaultNBEncBarDisplay::usage =
   "SourceVaultNBEncBarDisplay[nb] はバーの表示 (バーの DynamicBox が呼ぶ)。メモリの表と、主リンクで数えた数を見るだけ。セルの中身は返さない。";
+SourceVaultNBEncSealOutputCell::usage =
+  "SourceVaultNBEncSealOutputCell[nb, cellIdx, pl] は、評価の出力セル (Output・Print・Message・Echo。cellIdx は NBAccess のセルの番号) を置物に替える (文書 16 の 5.6 節・Inc4)。" <>
+  "評価の終わりの印付け (SourceVault_privacy.wl の CellEpilog) が、透かしが 0.95 以上の評価の出力ごとに呼ぶ。" <>
+  "暗号化できればその置物に、できなければ保留の置物 (暗号文も中身も持たない。所有者の決定 D9) に替え、中身はこのカーネルのメモリの表に入れる (所有者は結果をそのまま見続けられる)。" <>
+  "替えるのは $SourceVaultNBEncReplaceOutputs が True で、セルの暗号化を始めた保管先 (台帳に鍵の組 nbcell がある・台帳が読めない・そのノートに置物がある。D10) のときだけ。" <>
+  "FE を書き換えるのは FE の通常の評価からだけ (Dynamic・タスク・tick からは替えない)。" <>
+  "戻り値は <|\"Status\" -> \"Replaced\", \"Kind\" -> \"Encoded\" | \"Pending\", \"CellUUID\", \"PendingReason\", \"Index\"|>、" <>
+  "替えなかったときは \"Status\" -> \"Off\" | \"NotTier1\" | \"NotMainLink\" | \"Mark\" | \"Skip\" | \"WriteFailed\" | \"Unreadable\" と \"Reason\"。\"Mark\"・\"WriteFailed\" のときは、呼び出し側が今までどおり印を付ける。中身は返さない。";
+SourceVaultNBEncRetryPending::usage =
+  "SourceVaultNBEncRetryPending[nb] は、ノートブック nb の保留の置物 (暗号化できなかった評価の出力) を、メモリの表にある中身でもう一度暗号化し、普通の置物に替える (5.6 節)。" <>
+  "中身がメモリに無いもの (カーネルの再起動・期間の終わりで消えたもの) は数えるだけで、何もしない (入力セルをもう一度評価する)。" <>
+  "バーの「もう一度暗号化する」と、評価の終わり (\"OnlyIfReady\" -> True: このノートの保留の中身がメモリにあり、鍵の組 nbcell の準備ができているときだけ) が呼ぶ。" <>
+  "戻り値は <|\"Status\" -> \"Encrypted\" | \"Partial\" | \"StillPending\" | \"NothingToDo\" | \"NotReady\", \"Encrypted\", \"StillPending\", \"Lost\", \"Reasons\"|> か Failure。中身は返さない。" <>
+  "\"Notify\" -> True で、替えられなかった理由を窓で知らせる (ボタン用)。";
+SourceVaultNBEncEdit::usage =
+  "SourceVaultNBEncEdit[nb, uuid, hint] は、ノートブック nb の解錠した置物 (CellUUID uuid・表示の手がかり hint) の編集の窓を開く (文書 16 の 5.9 節・Inc5)。" <>
+  "編集の窓はファイルを持たない作業用のノートで、保存できず、閉じるときに尋ねない (× は破棄と同じ。反映していない編集は失われ、平文はどこにも残らない)。" <>
+  "窓の上の [反映] か Ctrl+S で元の置物に反映する (SourceVaultNBEncReflect)。解錠した置物の表示の [編集] が呼ぶ。主リンクの評価 (Queued のボタン・FE の通常の評価) からだけ開く。" <>
+  "同じセルの窓がもう開いていれば開かない。戻り値は <|\"Status\" -> \"Opened\", \"EditNotebook\", \"CellUUID\"|> か Failure。中身は返さない。\"Notify\" -> True で、開けなかった理由を窓で知らせる。";
+SourceVaultNBEncNewCell::usage =
+  "SourceVaultNBEncNewCell[nb] は、ノートブック nb に新しい機密セルを書くための空の編集の窓を開く (5.9 節・Inc5。バーの「機密セルを作る」が呼ぶ)。" <>
+  "反映すると、元のノートのカーソルの位置 (カーソルのあるセルの後ろ・セルの間ならその場所) に、所有者が宣言した置物 (出どころ Declared・消せない設定) が入る。元のノートに平文は 1 度も入らない。" <>
+  "\"PrivacyLevel\" (既定 1.0、0.95〜1)・\"Style\" (既定 \"Text\") を選べる。鍵の組 nbcell の準備ができていなければ開かない。戻り値は <|\"Status\" -> \"Opened\", \"EditNotebook\"|> か Failure。";
+SourceVaultNBEncReflect::usage =
+  "SourceVaultNBEncReflect[editNb] は、編集の窓 editNb のセルを暗号化して、元の置物を同じ CellUUID の新しい置物に替える (新しい機密セルの窓なら、元のノートのカーソルの位置に挿す。5.9 節・Inc5)。" <>
+  "窓の [反映]・[反映して閉じる] と Ctrl+S が呼ぶ。置物・評価の出力 (元のセルが出力でなければ) は中身に入れない。中身が変わっていなければ書かない (\"Unchanged\")。" <>
+  "編集を始めたあとで元の置物が替わっていれば書かない。暗号化と書き込みが確かめられるまで、窓は閉じない (W3)。" <>
+  "元のノートが閉じていれば、同じファイルを開き直したノートへ、どこにも開いていなければ閉じたファイルへ書く (新しい機密セルは、元のノートを開いてから)。" <>
+  "\"Close\" -> True で、反映できたら窓を閉じる。戻り値は <|\"Status\" -> \"Reflected\" | \"Unchanged\", ...|> か Failure。中身は返さない。";
+SourceVaultNBEncDiscard::usage =
+  "SourceVaultNBEncDiscard[editNb] は、編集の窓を反映せずに閉じる (5.9 節・Inc5)。\"Confirm\" -> True (窓の [破棄]) なら、反映していない変更があるときに先に尋ねる。戻り値は <|\"Status\" -> \"Discarded\" | \"Kept\"|> か Failure。";
+SourceVaultNBEncDeleteCell::usage =
+  "SourceVaultNBEncDeleteCell[editNb] は、編集の窓の元の置物セルを元のノートから消し、窓を閉じる (5.10 節: 宣言した置物は消せない設定なので、消すのはこの口から。Inc5)。" <>
+  "既定で、消す前に確認の窓を出す (\"Confirm\" -> True)。元のノートは変更ありになり、保存するまでファイルは変わらない。戻り値は <|\"Status\" -> \"Deleted\" | \"Kept\", \"CellUUID\"|> か Failure。" <>
+  "SourceVaultNBEncDeleteCell[nb, uuid, 手がかり] は、ノート nb の置物 (CellUUID と表示の手がかりが合うもの 1 つ) を、中身を開かずに消す (置物の [削除] が呼ぶ。施錠中でも消せる。復号しない・キーは要らない。" <>
+  "そのセルの編集の窓があれば閉じる。主リンクの評価からだけ。2026-12-12、11.40 節)。オプションは同じ。";
+SourceVaultNBEncRun::usage =
+  "SourceVaultNBEncRun[uuid] は、評価しているノートブックの Input の置物 (CellUUID uuid) の中身の式を評価して、最後の式の値を返す (5.8 節・Inc5)。" <>
+  "Input の置物を評価すると、FE とカーネルがこの式に読み替える (置物の InterpretationFunction)。中身はメモリの表から読み、施錠中なら解錠を尋ねる (主リンクの評価のときだけ)。" <>
+  "評価の前に、置物の PL を評価の透かしに記録する (出力は評価の終わりに置物になる)。複数の行・セルは順に評価する。値は段 1 の中身から作られる (Private)。";
+SourceVaultNBEncDeclare::usage =
+  "SourceVaultNBEncDeclare[nb] は、ノートブック nb で選んだ平文のセル (本文・入力) に、所有者の宣言で段 1 (既定 PL 1.0) を付けて、その場で暗号化した置物に替える (文書 16 の 5.9 節の最後・Inc5b)。" <>
+  "SourceVaultNBEncDeclare[nb, n]・SourceVaultNBEncDeclare[nb, {n1, n2, ...}] はセルの番号で、SourceVaultNBEncDeclare[nb, \"Previous\"] は評価しているセルのすぐ上のセルを選ぶ " <>
+  "(帯の無いノートで最初に宣言するときは、そのセルの下で SourceVaultNBEncDeclare[EvaluationNotebook[], \"Previous\"] を評価する)。バーの [選んだセルを機密にする] が呼ぶ。" <>
+  "見出し・先頭のメタデータ・todo・ヘッダ (構造を担うセル) と評価の出力は替えない。置物と空のセルは飛ばす。主リンクの評価 (Queued のボタン・FE の通常の評価) からだけ行う。" <>
+  "暗号化できなかったセル (鍵の組 nbcell の準備がまだ・大きすぎる・書けなかった) は替えず、保留の置物にもせず、宣言の印 (出どころ Declared) と目印のタグを付けて残す。" <>
+  "バーに「宣言したが暗号化できていないセル」の数と理由を出し、SourceVaultNBEncDeclare[nb, \"Unsealed\"] (バーの [もう一度暗号化する]) でもう一度暗号化する。" <>
+  "宣言の前に平文のまま保存されたことがあるセル (セルを書いた時刻がファイルの保存より前) を数える (\"PlainSaved\")。ファイルは、保存するまで前の平文のまま。" <>
+  "\"PrivacyLevel\" (既定 Automatic = 1.0。0〜1)・\"Confirm\" (既定 False。True で、暗号化する前に尋ねる)・\"Notify\" (既定 False。True で結果を窓で知らせる) を選べる。" <>
+  "2026-12-12 (文書 16 の 11.40 節): 段は PL とノートブックの保管先の AccessLevel で決める (On Work・Off Work と Dropbox は 0.5、保存していないノートは 0)。" <>
+  "段 1 (PL 0.95 以上) は鍵の組 nbcell、段 2 は鍵の組 nbcell2 (OS の鍵) で暗号化する。段 3 (PL が AccessLevel 以下。PL 0 の公開を含む) は暗号化せず、" <>
+  "出どころ Declared の印 (NBMarkCellConfidential) だけを付ける (\"Result\" -> \"Marked\")。段 3 の印は評価の出力・構造を担うセルにも付ける。" <>
+  "戻り値は <|\"Status\" -> \"Declared\" | \"Partial\" | \"NotEncrypted\" | \"Nothing\" | \"Kept\", \"Sealed\", \"SealedTier2\", \"Marked\", \"NotEncrypted\", \"Refused\", \"Skipped\", \"PlainSaved\", " <>
+  "\"Store\", \"AccessLevel\", \"Tier\", \"Cells\" -> {<|\"CellIdx\", \"Result\", ...|>, ...}, ...|> か Failure。セルの中身は返さない。";
+SourceVaultNBEncSourceDirectory::usage =
+  "SourceVaultNBEncSourceDirectory[] は、評価しているノートブックのフォルダを返す。編集の窓 (ファイルを持たない) で評価したときは、元のノートのフォルダを返す (5.9 節・Inc5。NotebookDirectory[] の代わり)。" <>
+  "元のノートがまだ保存されていなければ Failure。";
+$SourceVaultNBEncReplaceOutputs::usage =
+  "$SourceVaultNBEncReplaceOutputs (既定 False) が True のとき、評価の終わりの印付けは、透かしが 0.95 以上の評価の出力を、印を付ける代わりに置物 (暗号化できなければ保留の置物) に替え、" <>
+  "評価の出力に出どころ \"Derived\"、評価した入力セルに \"Evaluation\" を記録する (文書 16 の 5.1 節・5.6 節)。" <>
+  "既定が False なのは、評価の終わりの置き換えが所有者の FE で動くこと (Inc0 の U4) をまだ確かめていないため。False の間は、評価の終わりの動きは今までと同じ (印だけ)。";
 $SourceVaultNBEncEpoch::usage =
   "$SourceVaultNBEncEpoch は置物セルの表示とバーが追う記号。解錠・施錠・期限切れで 1 つ進む。";
 $SourceVaultNBEncDisplayMaxBytes::usage =
@@ -140,21 +216,39 @@ SourceVaultNBEncInventory::usage =
   "機密の印のあるセルを振り分けの一覧にする (文書 16 の Inc7・D4)。何も変えない。セルの中身は返さない。" <>
   "候補 (\"Candidates\") は、PL 0.95 以上 (数の印か、confidential -> True のみなし 1.0) で、構造を担わず (先頭のメタデータ・見出し・todo・ヘッダ)、Input でなく、大きすぎないセル。" <>
   "それぞれ <|\"CellPath\", \"Style\", \"PrivacyLevel\", \"PLOrigin\" (移すときの出どころ), \"Bytes\", \"ExpressionUUID\"|>。候補でない印のセルは \"Excluded\" に理由ごとの数で入る。" <>
-  "戻り値は <|\"Status\" -> \"OK\", \"Files\" -> {<|\"Path\", \"SHA256\", \"Bytes\", \"NotebookPrivate\", \"Candidates\", \"Excluded\", \"Encrypted\", \"Pending\"|>..}, \"Totals\", \"Skipped\"|>。" <>
+  "印のある入力セル (D3) は候補にしないが、\"InputCandidates\" に同じ形 (と \"Mark\") で並べる。所有者が View で選んだものだけを、宣言として移す (2026-12-12、文書 16 の 11.39 節)。" <>
+  "戻り値は <|\"Status\" -> \"OK\", \"Files\" -> {<|\"Path\", \"SHA256\", \"Bytes\", \"NotebookPrivate\", \"Candidates\", \"InputCandidates\", \"Excluded\", \"Encrypted\", \"Pending\"|>..}, \"Totals\", \"Skipped\"|>。" <>
   "印の無いファイルは式にせず、\"Files\" に入れない。この戻り値 (か、\"Files\" を所有者が選んで減らしたもの) を SourceVaultNBEncMigrate に渡す。オプション: \"MaxFiles\"。";
 SourceVaultNBEncBackup::usage =
   "SourceVaultNBEncBackup[{ファイル..}, \"Destination\" -> フォルダ] は、既存のファイルを暗号化する前のバックアップを取る (文書 16 の D11)。" <>
   "置き場は BitLocker で守られた、ファイルとは別のドライブ (USB) でなければならない (System.Volume.BitLockerProtection が 1。ロック中・BitLocker なし・同じドライブは断る)。" <>
   "フォルダの下に <時刻> のフォルダを作り、ファイルのバイト列をそのまま写し、写しを読み直して SHA-256 を確かめ、目録 MANIFEST.json (元のパス・写しの場所・SHA-256) と、その自己ハッシュを書く。" <>
   "戻り値は <|\"Status\" -> \"Done\" | \"Partial\", \"Stamp\", \"Directory\", \"Files\", \"Bytes\", \"Failed\" -> {<|\"Path\", \"Reason\"|>..}, \"BitLockerProtection\"|> か Failure。" <>
-  "SourceVaultNBEncInventory の戻り値を渡すと、候補のあるファイルだけを写す。";
+  "SourceVaultNBEncInventory の戻り値を渡すと、候補のあるファイルだけを写す。SourceVaultNBEncRekey の試しの戻り値を渡すと、書き換えるファイル (WouldRekey) だけを写す。" <>
+  "写す前に置き場の空きを確かめ、写すファイルの合計 (と余裕) に足りなければ断る (\"DestinationTooSmall\"、2026-12-12)。オプション: \"ProgressFunction\" (f[写した数, 全体の数])。" <>
+  "多くのファイル (2 つのフォルダの全部など) は、SourceVaultNBEncBackupStart で別のカーネルに写させる。";
+SourceVaultNBEncBackupStart::usage =
+  "SourceVaultNBEncBackupStart[\"Destination\" -> フォルダ] は、$onWork・$offWork のすべての .nb (SourceVaultNBEncBackupStart[{フォルダか .nb..}, \"Destination\" -> フォルダ] は渡した場所の .nb) を、" <>
+  "別のカーネル (素のカーネル、別のプロセス) で SourceVaultNBEncBackup に渡して写し始め、すぐに戻る (文書 16 の D11・11.34 節)。このカーネルは待たない。" <>
+  "始める前に、置き場が BitLocker で守られて解錠されていること・写す場所と別のドライブであることを確かめる。空きが足りるかは、別のカーネルがファイルの大きさを数えてから確かめる。" <>
+  "戻り値は <|\"Status\" -> \"Started\", \"JobId\", \"Destination\", \"Next\"|>。写している最中なら \"AlreadyRunning\"。オプション: \"DeadlineSeconds\" (既定 21600)。";
+SourceVaultNBEncBackupStatus::usage =
+  "SourceVaultNBEncBackupStatus[] は、SourceVaultNBEncBackupStart の回の様子を返す: \"None\"・\"Running\" (\"Done\"・\"Total\" = 写した冊数・全体)・" <>
+  "\"Done\" (\"Result\" -> \"Done\" | \"Partial\"、\"Stamp\"・\"Files\"・\"Bytes\"・\"FailedCount\"・\"Failed\" (理由ごとの数)・\"Destination\")・\"Failed\" (\"Reason\")・\"Cancelled\"・\"Exited\"・\"Unknown\" と、次の手 \"Next\"。" <>
+  "ノートブックのパスとセルの中身は返さない (写せなかったファイルのパスは、置き場の <Stamp>\\MANIFEST.json の Failed にある)。";
+SourceVaultNBEncBackupCancel::usage =
+  "SourceVaultNBEncBackupCancel[] は、写している最中の別のカーネルを止める (このカーネルが起こした回だけ)。写しかけのフォルダは目録が無いので、移行の確かめには使われない。";
 SourceVaultNBEncMigrate::usage =
   "SourceVaultNBEncMigrate[一覧, \"Backup\" -> フォルダ] は、振り分けの一覧 (SourceVaultNBEncInventory の戻り値か、<|\"Path\", \"SHA256\", \"Cells\" -> {CellPath..}|> の一覧) のセルを、閉じたファイルの中で置物 (暗号化したセル) に替える (文書 16 の Inc7)。" <>
   "既定は試し (\"DryRun\" -> True): ファイルは変えず、ファイルごとに移せるか・バックアップの確かめに通るかを返す。" <>
   "本番 (\"DryRun\" -> False) は、所有者の FE で評価し、鍵の組 nbcell の準備ができていて、\"Backup\" の置き場が BitLocker で守られ (解錠済み)、" <>
   "ファイルの今の SHA-256 が、バックアップの目録と写しの両方と一致するファイルだけを書き換える (D11。この確かめを外す道は無い)。FE で開いているファイルは書き換えない。" <>
   "書いたあと置物を鍵なしで確かめ、合わなければバックアップの写しで戻す。移行の記録 (パス・ハッシュ・CellUUID) はバックアップの置き場の MIGRATED.jsonl に書く。" <>
-  "\"Index\" -> Automatic (既定) は、鍵の組 nbindex の準備ができていれば、移したセルの索引の断片も書く。戻り値は数と、ファイルごとの結果 (セルの中身は入らない)。オプション: \"MaxFiles\"。";
+  "\"Index\" -> Automatic (既定) は、鍵の組 nbindex の準備ができていれば、移したセルの索引の断片も書く。" <>
+  "入力セル (D3) は、一覧の要素の \"InputCells\" -> {CellPath..} に挙げたもの (所有者が View で選んだもの) だけを、所有者の宣言 (PLOrigin Declared) として移す。" <>
+  "\"Candidates\"・\"Cells\" に入力セルを入れても移さない (2026-12-12、文書 16 の 11.39 節)。" <>
+  "同じ書き込みで、ノートの DockedCells に機密セルのバー (開くと「施錠中 [開く]」) を置く (2026-12-09、Inc3。ほかのドッキングしたセルは残す。戻り値の \"Bar\")。" <>
+  "戻り値は数と、ファイルごとの結果 (セルの中身は入らない)。オプション: \"MaxFiles\"。";
 SourceVaultNBEncVerifyMigration::usage =
   "SourceVaultNBEncVerifyMigration[{ファイル..}, \"Backup\" -> フォルダ] は、移行したファイルの置物をまとめて復号し (窓 1 回 + PIN + タッチ 1 回)、バックアップの写しの元のセルと比べる。" <>
   "戻り値は <|\"Status\" -> \"Verified\" | \"Problems\", \"Files\", \"Cells\" -> <|\"Match\", \"Mismatch\", ..|>, \"PerFile\"|> (数だけ。中身は返さない)。";
@@ -162,6 +256,9 @@ SourceVaultNBEncRestore::usage =
   "SourceVaultNBEncRestore[ファイル, \"Backup\" -> フォルダ] は、移行したファイルをバックアップの写し (移行の前の平文) で置き換えて戻す。" <>
   "移行のあとで変わっていないファイル (今の SHA-256 が移行の記録と一致する) だけを戻す。既定は試し (\"DryRun\" -> True)。FE で開いているファイルは戻さない。" <>
   "戻すと、機密セルは平文でファイルに戻る (同期フォルダにも上がる)。";
+SourceVaultNBEncMigratedFiles::usage =
+  "SourceVaultNBEncMigratedFiles[フォルダ] は、バックアップの置き場の移行の記録 (MIGRATED.jsonl) から、移したノートブックのパスの一覧 (重なりなし・並べたもの) を返す。" <>
+  "Dropbox の版の履歴を消すファイルを知るのに使う (文書 16 の 11.34.3 節の 10 番)。記録の古い行 (2026-12-12 までの、日本語が二重に符号化された行) も読む。何も変えない。";
 SourceVaultNBEncInventoryStart::usage =
   "SourceVaultNBEncInventoryStart[] は $onWork・$offWork の (SourceVaultNBEncInventoryStart[フォルダ] は渡した場所の) 振り分けの一覧を、別のカーネル (素のカーネル、別のプロセス) で作り始めて、すぐに戻る (文書 16 の Inc7)。" <>
   "このカーネルは待たない。進み・結果は手元の置き場 (LocalState、Dropbox の外) に書く。セルの中身は書かない。" <>
@@ -177,11 +274,12 @@ SourceVaultNBEncInventoryLoad::usage =
 SourceVaultNBEncInventoryView::usage =
   "SourceVaultNBEncInventoryView[] は、振り分けの一覧の View を出す (文書 16 の Inc7)。一覧がまだ無い・作っている最中なら、作り始めるボタンと進みを出す。" <>
   "できあがった一覧では、移すノートブックとセルにチェックを付けて選ぶ (既定は何も選ばない。選ぶだけでは何も変わらない)。" <>
+  "印のある入力セル (D3) は ▸ セル の下に別に並び、ファイルのチェックやまとめての選択では選ばれない。チェックしたものだけを所有者の宣言として移す (2026-12-12)。" <>
   "[選んだものを保存して、次の式を出す] で選択を保存し、その下にバックアップ (SourceVaultNBEncBackup) と移行の試し (SourceVaultNBEncMigrate) の式のセルを置く。" <>
   "SourceVaultNBEncInventoryView[一覧] は、SourceVaultNBEncInventory・SourceVaultNBEncInventoryLoad の戻り値を出す。SourceVaultNBEncInventoryView[JobId] はその回。";
 SourceVaultNBEncInventorySelection::usage =
   "SourceVaultNBEncInventorySelection[\"JobId\"] は、振り分けの View で保存した選択を、SourceVaultNBEncBackup・SourceVaultNBEncMigrate・SourceVaultNBEncVerifyMigration に渡せる一覧の形" <>
-  " (<|\"Status\" -> \"OK\", \"Files\" -> {<|\"Path\", \"SHA256\", \"Candidates\" -> {<|\"CellPath\"|>..}|>..}, \"Totals\"|>) で返す。View の [選んだものを保存して、次の式を出す] が置く式から使う。";
+  " (<|\"Status\" -> \"OK\", \"Files\" -> {<|\"Path\", \"SHA256\", \"Candidates\" -> {<|\"CellPath\"|>..}, \"InputCells\" -> {CellPath..} (選んだ入力セルがあるとき)|>..}, \"Totals\"|>) で返す。View の [選んだものを保存して、次の式を出す] が置く式から使う。";
 SourceVaultNBEncDoctorScan::usage =
   "SourceVaultNBEncDoctorScan[] は $onWork・$offWork の、SourceVaultNBEncDoctorScan[フォルダか .nb のパス (か、その一覧)] は渡した場所の閉じた .nb を評価せずに読み、Doctor の検出をする (文書 16 の 11.13 節)。何も変えない。" <>
   "数えるのは、段 1 の平文セル (出どころが Declared か Derived で PL 0.95 以上なのに置物でないセル。Input・構造を担うセルは除く)・確かめに通らない置物 (SourceVaultNBEncVerifyCell が Invalid)・保留の置物と、" <>
@@ -201,6 +299,30 @@ SourceVaultNBEncDoctorReport::usage =
   "SourceVaultNBEncDoctorReport[] は、最後に調べた結果のうち、見つけたことのあるファイルの一覧 (ノートブックのパスとセルの位置 CellPath、置物の確かめの理由のコード、保留の置物の CellUUID、" <>
   "機密の印の付いた構造を担うセルの役割 Role・PL・出どころ・Level) と、種類ごとの次の手を返す。" <>
   "調べ直さない (手元の cache.json を読むだけ)。セルの中身は返さない。";
+SourceVaultNBEncRekey::usage =
+  "SourceVaultNBEncRekey[フォルダか .nb のパス (か、その一覧)] は、鍵の組 nbcell の鍵を新しい版に替えたあと、古い版で暗号化した置物 (暗号化したセル) を、閉じたファイルの中で今の版で暗号化し直す (文書 16 の 11.4.4 節・Inc7)。" <>
+  "SourceVaultNBEncRekey[] は、Doctor の走査の結果 (SourceVaultNBEncDoctorScanStart) で古い版の置物があったファイルを回す。" <>
+  "変えるのは置物の暗号文・そのハッシュ・鍵の版と指紋・表示の手がかりだけで、中身・CellUUID・PL・出どころ・スキーマ・説明・編集の時刻・セルのほかのオプションは変えない。" <>
+  "既定は試し (\"DryRun\" -> True): キーに触れず、ファイルごとに古い版の置物の数と版ごとの数を返す。" <>
+  "本番 (\"DryRun\" -> False) は所有者の FE で評価し、\"Backup\" -> BitLocker で守られた置き場 (SourceVaultNBEncBackup の \"Destination\") が要る (文書 16 の D11。移行と同じ関所)。" <>
+  "置き場に今のバイト列と同じ写しのあるファイルだけを書き換える (試しの結果を SourceVaultNBEncBackup[結果, \"Destination\" -> 置き場] に渡すと、書き換えるファイルだけを写す)。" <>
+  "選んだ冊の古い版の置物をまとめて復号し (用途 nbcell-edit で窓 1 回 + PIN + タッチ 1 回)、今の版の公開鍵で暗号化し直す。" <>
+  "FE で開いているファイル・読んだあとで変わったファイルは書き換えない。書いたあと鍵なしで確かめ、合わなければバックアップの写しで戻す。" <>
+  "\"Index\" -> Automatic (既定) は、鍵の組 nbindex の準備ができていれば、暗号化し直したセルの索引の断片も書き、索引 I0 を読み直す。" <>
+  "1 回に回す数は \"MaxFiles\" と \"MaxCells\" (既定 2000) で決め、残りは \"Deferred\" に数える (もう一度評価すると続きを回す)。" <>
+  "古い版の鍵を外すのは、この関数の役目ではない (暗号化し直し、索引も書き直したあとで SourceVaultNBEncPurgeOldKeys を使う)。" <>
+  "戻り値は <|\"Status\" -> \"DryRun\" | \"Done\" | \"NothingToDo\", \"KeyVersion\" (今の版), \"Totals\", \"Cells\", \"Deferred\", \"PerFile\" -> {<|\"Path\", \"Result\", \"Cells\", \"Versions\", \"Backup\"|>..}, \"Backup\", \"Index\", \"Next\"|>。セルの中身は返さない。";
+SourceVaultNBEncPurgeOldKeys::usage =
+  "SourceVaultNBEncPurgeOldKeys[opts] は、鍵の組 nbcell (ノートブックのセル) と nbindex (その索引) の退役した版の鍵を、その版で書いた暗号文がどこにも残っていないと数えてから外す (文書 16 の 11.17 節・Inc7。取り消せない)。" <>
+  "nbcell は、$onWork・$offWork のすべての .nb を Doctor の走査の結果 (SourceVaultNBEncDoctorScanStart) と照らす: 走査のあとで大きさも更新時刻も変わっていない・読めた・置物の版を数えてあるファイルだけで数え、" <>
+  "1 冊でも照らせない (走査が古い・読めなかった)、確かめに通らない置物や読めない印がある、ときは外さない (直すのに古い版の鍵が要りうるため)。" <>
+  "nbindex は、索引の断片と区画のファイルを見出しの版ごとに数える (読めないファイル・名前の合わないファイルがあれば外さない)。" <>
+  "既定は試し (\"DryRun\" -> True): キーに触れず、版ごとに「外せる (WouldPurge)」か、外せない理由 (InUse・ScanNotCurrent など) と数を返す。" <>
+  "nbcell の版を外す本番には \"Backup\" -> BitLocker で守られた置き場 (SourceVaultNBEncBackup の \"Destination\") が要り、置物のあるすべての .nb に、今のファイルと同じ写しがあること (外すと、暗号化し直す前に取った写しの古い版の置物は読めなくなるため。文書 16 の D11 の趣旨)。" <>
+  "試しに \"Backup\" -> 置き場 を付けると、写しの要るファイルを \"NeedBackup\" に返す (SourceVaultNBEncBackup[結果[\"NeedBackup\"], \"Destination\" -> 置き場] で写す)。" <>
+  "本番 (\"DryRun\" -> False) は所有者の FE で評価し、SourceVaultAtRestPurgeRetiredKeys に数えた結果を渡して外す (確認の窓に、数えた範囲と、外すと読めなくなる写しを出す。PIN + タッチ 1 回)。" <>
+  "\"Groups\" -> {\"nbcell\"} などで組を絞れる。もう 1 台の機では、台帳の同期を待ってから SourceVaultAtRestPurgeRetiredKeys[\"DryRun\" -> False] を評価する (その機に残る鍵を外す。タッチは要らない)。" <>
+  "戻り値は <|\"Status\" -> \"DryRun\" | \"Purged\" | \"NothingToDo\", \"Versions\" -> {<|\"KeyGroup\", \"KeyVersion\", \"Uses\", \"Result\"|>..}, \"Evidence\" (組ごとの数), \"Backup\", \"NeedBackup\" (パス), \"Next\"|>。セルの中身は返さない。";
 $SourceVaultNBEncDoctorAutoScan::usage =
   "$SourceVaultNBEncDoctorAutoScan (既定 True) が True なら、SystemDoctor の検査 \"NBEnc\" が、結果が 1 日より古いときに FE につながったカーネルから SourceVaultNBEncDoctorScanStart を 1 回起こす" <>
   " (ライセンスの席が 2 つ以上空いているときだけ。起こしたら 6 時間は起こさない)。まだ 1 度も調べていない (結果が無い) ときは起こさない (最初の走査は所有者が始める)。False なら起こさない (結果を読むだけ)。";
@@ -208,6 +330,15 @@ $SourceVaultNBEncDoctorAutoScan::usage =
 Begin["`NBEncPrivate`"];
 
 $iNBEGroup = "nbcell";
+(* 2026-12-12 (文書 16 の 11.40 節): 段 2 のセル (OS の鍵、共通鍵の版)。置物の形は同じで、"KeyGroup" と論理パスの頭だけが違う。
+   PL 0.95 以上は nbcell、それ未満は nbcell2。保留の置物・評価の出力の置き換え・新しい機密セル・暗号化し直し・古い版を外すことは段 1 (nbcell) だけ *)
+$iNBEGroup2 = "nbcell2";
+$iNBEGroups = {$iNBEGroup, $iNBEGroup2};
+iNBEGroupForPL[pl_?NumericQ] := If[N[pl] >= 0.95, $iNBEGroup, $iNBEGroup2];
+(* 置物の論理パス (暗号文の見出しに入る)。鍵の組は置物に書いた値 (確かめで、見出しの組と合うことを見る) *)
+iNBELogicalPath[group_String, uuid_String] := group <> "/" <> uuid;
+(* 段 (atrest の SourceVaultAtRestTier と同じ式): PL 0.95 以上は段 1、PL が保管先の AccessLevel 以下は段 3、ほかは段 2 *)
+iNBETier[pl_?NumericQ, al_?NumericQ] := Which[N[pl] >= 0.95, 1, N[pl] <= N[al] + 10^-9, 3, True, 2];
 $iNBESchemaVersion = 1;
 $iNBETemplateTag = "SourceVaultEncryptedCell";
 $iNBECellTag = "SourceVaultEncrypted";
@@ -384,7 +515,9 @@ iNBEAssigned[_] := {};
 iNBEInputSymbols[b_] := Module[{hs = iNBEMakeExpression /@ iNBEBoxLines[b]},
   Take[DeleteDuplicates[iNBECleanName /@ (Join @@ (iNBEAssigned /@ Cases[hs, HoldComplete[_]]))], UpTo[20]]];
 
-$iNBEInputStyles = {"Input", "Code"};
+(* 入力のスタイル (置物を評価できる形にする・移行の対象から外す・評価の中身を読む)。2026-12-09 に 1 か所にまとめた
+   (以前は移行の節にも {"Input", "Code", "InputOnly"} の定義があり、読み込みの後のほうが効いていた) *)
+$iNBEInputStyles = {"Input", "Code", "InputOnly"};
 
 iNBESchemaCore[c_Cell, value_] := Module[{style = iNBECellStyle[c], content = First[c, None]},
   Which[
@@ -435,10 +568,45 @@ SourceVaultNBEncCellInfo[___] := iNBEFail["BadArguments", "SourceVaultNBEncCellI
    #3 は表示のための手がかり (Inc3): 暗号文のハッシュの先頭 16 桁か、保留の置物なら "Pending:<理由の名前>"。
    表示の関数は CellUUID しか受け取れない (割り込みの評価から FE を読まない) ので、同じ CellUUID で中身の違う置物
    (ファイルの写しを片方だけ編集したもの) と、保留の置物を、この手がかりで見分ける。
-   置物かどうか・中身は TaggingRules で決まり、この手がかりが決めるのは「何を表示するか」だけ *)
-iNBEPlaceholderBoxes[uuid_String, label_String, hint_String] := TemplateBox[{uuid, label, hint}, $iNBETemplateTag,
-  DisplayFunction -> (FrameBox[RowBox[{#2, "  ",
-      DynamicBox[ToBoxes[SourceVault`SourceVaultNBEncDisplay[#1, #3], StandardForm], TrackedSymbols :> {SourceVault`$SourceVaultNBEncEpoch}]}]] &)];
+   置物かどうか・中身は TaggingRules で決まり、この手がかりが決めるのは「何を表示するか」だけ。
+   暗号化した置物の見出しは、錠のアイコン + "PL 0.98" (2026-12-12、所有者の「暗号化セルの文字をアイコンに」。11.35 節)。
+   アイコンは Mathematica の EncryptedObject にならった 8×8・4 色の点の絵で、手がかり (暗号文のハッシュの先頭) から作る
+   (平文・鍵からは作らない。手がかりはもともと箱にある)。静的な箱なので SourceVault の無い環境でも描け、
+   ポインタを載せると「暗号化セル」と出る。保留の置物 (暗号文が無い) は、文字の見出しのまま *)
+(* EncryptedObject のアイコンの 4 色 (Wolfram 15.0.1 の ToBoxes[EncryptedObject] の RasterBox から読んだ値を 0〜255 にしたもの) *)
+$iNBEIconPalette = {{112, 128, 158}, {151, 227, 234}, {128, 128, 128}, {168, 168, 168}};
+(* 1 行の見出しに合わせた高さ (ポイント。ノートの拡大率には従う)。EncryptedObject の要約は字の高さの 3.5 倍の Dynamic だが、
+   隠れた FE で描くと Dynamic の大きさは計算されなかった (FE だけでは決まらず、置物ごとにカーネルへ尋ねることになる) ので、決まった値にする *)
+$iNBEIconHeight = 17;
+iNBEIconRaster[hint_String] := Module[{b = Take[Normal[Hash["SourceVaultEncryptedCell:" <> hint, "SHA256", "ByteArray"]], 16]},
+  Partition[$iNBEIconPalette[[1 + Flatten[IntegerDigits[#, 4, 4] & /@ b]]], 8]];
+(* GraphicsBox・DynamicBox は引数を評価しない (HoldAll)。点の絵と高さは With で値を差し込む (カーネルにも SourceVault にも頼らない) *)
+iNBEIconBoxes[hint_String] := With[{r = iNBEIconRaster[hint], h = $iNBEIconHeight},
+  TooltipBox[
+    GraphicsBox[RasterBox[r, {{0, 0}, {8, 8}}, {0, 255}],
+      ImageSize -> {Automatic, h}, BaselinePosition -> Scaled[0.2],
+      PlotRangePadding -> None, ImagePadding -> None, Frame -> None, Axes -> False],
+    "暗号化セル"]];
+iNBEIconQ[hint_String] := StringMatchQ[hint, RegularExpression["[0-9a-f]{16}"]];
+iNBEIconQ[_] := False;
+(* 見出しの頭: 暗号化した置物はアイコン、保留の置物と古い手がかりは何も足さない *)
+iNBELabelHead[hint_String] := If[iNBEIconQ[hint], {iNBEIconBoxes[hint], " "}, {}];
+(* 表示の関数: 見出しの頭 + #2 (静的な見出し) + 表示の関数の Dynamic を、カーネルの側で 1 つの RowBox のリストに組んでから
+   関数の本体に差し込む (本体は評価されないので、Join などを本体に残すと FE で描けない) *)
+iNBEDisplayFunction[hint_String] := With[{items = Join[iNBELabelHead[hint], {Slot[2], "  ",
+    DynamicBox[ToBoxes[SourceVault`SourceVaultNBEncDisplay[#1, #3], StandardForm], TrackedSymbols :> {SourceVault`$SourceVaultNBEncEpoch}]}]},
+  FrameBox[RowBox[items]] &];
+iNBEPlaceholderBoxes[uuid_String, label_String, hint_String] :=
+  TemplateBox[{uuid, label, hint}, $iNBETemplateTag, DisplayFunction -> iNBEDisplayFunction[hint]];
+(* Input の置物 (5.8 節・Inc5、2026-12-09): 評価すると SourceVault`SourceVaultNBEncRun["<CellUUID>"] になる。
+   4 つ目の引数は、引用符を付けた CellUUID (箱の中の文字列の書き方)。InterpretationFunction は引数を差し込むだけにする
+   (FE が自分で式にしても、カーネルの MakeExpression が式にしても同じになる。どちらも 2026-12-09 に隠れた FE で確かめた)。
+   CellUUID は暗号化し直しでも変わらないので、4 つ目の引数は書き直さなくてよい。表示 (#1・#2・#3) はほかの置物と同じ *)
+iNBEPlaceholderBoxes[uuid_String, label_String, hint_String, style_String] :=
+  If[! MemberQ[$iNBEInputStyles, style], iNBEPlaceholderBoxes[uuid, label, hint],
+    TemplateBox[{uuid, label, hint, "\"" <> uuid <> "\""}, $iNBETemplateTag,
+      DisplayFunction -> iNBEDisplayFunction[hint],
+      InterpretationFunction -> (RowBox[{"SourceVault`SourceVaultNBEncRun", "[", #4, "]"}] &)]];
 
 iNBEHintOfDigest[d_String] := If[StringMatchQ[d, RegularExpression["sha256:[0-9a-f]{64}"]], StringTake[d, {8, 23}], "0000000000000000"];
 iNBEHintOfDigest[_] := "0000000000000000";
@@ -449,7 +617,12 @@ iNBEHintOfRec[e_Association] := Which[
 iNBEHintQ[h_String] := StringMatchQ[h, RegularExpression["[0-9a-f]{16}"]] || (StringStartsQ[h, "Pending:"] && iNBEReasonTagQ[StringDrop[h, 8]]);
 iNBEHintQ[_] := False;
 
-iNBEStaticLabel[pl_] := "暗号化セル PL " <> iNBEPLText[pl];
+(* 2026-12-13 所有者: 画面に出す語は「段」でなく「秘匿」(秘匿 1・2・3。設計の段 1〜3 と同じもの。置物の見出し・確認・知らせ・理由の文)。
+   前に作った秘匿 2 の置物の見出し「段 2 PL 0.90」は、ファイルの箱にあるので替わらない (確かめは見出しの文字を見ない)。
+   暗号化した置物の静的な見出し。「暗号化セル」の語は、頭のアイコン (ポインタを載せた説明) が受け持つ (2026-12-12) *)
+iNBEStaticLabel[pl_] := "PL " <> iNBEPLText[pl];
+(* 段 2 の置物 (鍵の組 nbcell2) は「段 2 PL 0.90」(2026-12-12、11.40 節)。セキュリティキーなしで開けることが見出しで分かる *)
+iNBEStaticLabel[pl_, group_] := If[group === $iNBEGroup2, "秘匿 2 " <> iNBEStaticLabel[pl], iNBEStaticLabel[pl]];
 (* 保留の置物の静的な見出し。SourceVault を読み込んでいない環境でも、保存されていないことが読める *)
 iNBEPendingStaticLabel[pl_] := "保存されていない機密セル PL " <> iNBEPLText[pl];
 
@@ -458,12 +631,17 @@ $iNBEGeneratedStyles = {"Output", "Print", "Message", "MSG", "Echo"};
 iNBEBuildPlaceholder[rec_Association, times_List : {}] := Module[
   {pl = rec["PrivacyLevel"], origin = rec["PLOrigin"], style = rec["OriginalStyle"], pending = iNBEPendingRawQ[rec], extra},
   extra = Join[
-    If[origin === "Declared", {Deletable -> False}, {}],
-    (* 評価が作った出力は、同じ入力の再評価で上書きされる形を保つ (U7。Inc0 の結果で確定する) *)
-    If[origin === "Derived" && MemberQ[$iNBEGeneratedStyles, style], {GeneratedCell -> True, CellAutoOverwrite -> True}, {}],
+    (* 宣言したセルの置物は消せなくする (V13)。ただし評価が作るスタイル (出力) の置物には付けない: 消せない置物は同じ入力の
+       再評価で上書きされず、新しい出力が隣に残り、NotebookWrite でも置き換えられない (文書 16 の U7 の逃げ道。2026-12-09 に
+       所有者の FE で Inc0 を走らせ、消せない置物の側は置物 2 個 + 平文の出力 1 個が残った) *)
+    If[origin === "Declared" && ! MemberQ[$iNBEGeneratedStyles, style], {Deletable -> False}, {}],
+    (* 評価が作るスタイルの置物は、同じ入力の再評価で上書きされる形にする (U7。2026-12-09 に Inc0 で確定: 置物 1 個・平文 0 個)。
+       所有者が宣言した出力も同じ (宣言は消えるが、新しい出力は評価の終わりの置き換え (Inc4) か印の側で扱う) *)
+    If[MemberQ[{"Derived", "Declared"}, origin] && MemberQ[$iNBEGeneratedStyles, style], {GeneratedCell -> True, CellAutoOverwrite -> True}, {}],
     (* 編集の時刻 (9.4 節)。無ければ、オプションそのものを付けない *)
     If[times === {}, {}, {CellChangeTimes -> times}]];
-  Cell[BoxData[iNBEPlaceholderBoxes[rec["CellUUID"], If[pending, iNBEPendingStaticLabel[pl], iNBEStaticLabel[pl]], iNBEHintOfRec[rec]]], style,
+  Cell[BoxData[iNBEPlaceholderBoxes[rec["CellUUID"], If[pending, iNBEPendingStaticLabel[pl], iNBEStaticLabel[pl, Lookup[rec, "KeyGroup", None]]], iNBEHintOfRec[rec],
+      If[StringQ[style] && ! pending, style, "Output"]]], style,
     (* 目印は探すためのもの。保留の置物にも置物の目印を付け (今ある読み手が 1 回の問い合わせで拾える)、保留の目印を足す *)
     CellTags -> If[pending, {$iNBECellTag, $iNBEPendingCellTag}, {$iNBECellTag}], Editable -> False, Sequence @@ extra,
     TaggingRules -> <|
@@ -476,7 +654,7 @@ Options[SourceVaultNBEncEncodeCell] = {"PrivacyLevel" -> Automatic, "PLOrigin" -
 SourceVaultNBEncEncodeCell[cell_Cell, OptionsPattern[]] := Module[
   {pl = OptionValue["PrivacyLevel"], origin = OptionValue["PLOrigin"], label = OptionValue["Label"], schemaOpt = OptionValue["Schema"],
    value = OptionValue["Value"], old = OptionValue["Replacing"], prev = OptionValue["PreviousCell"],
-   oe = <||>, uuid, created, now, style, bytes, enc, schema, rec, ph, chk, same, times, oldTimes},
+   oe = <||>, uuid, created, now, style, bytes, enc, schema, rec, ph, chk, same, times, oldTimes, group},
   If[SourceVaultNBEncPlaceholderQ[cell],
     Return[iNBEFail["AlreadyEncrypted", "このセルはすでに置物 (暗号化したセル) です。中身を替えるときは、復号した Cell 式を \"Replacing\" -> 前の置物 と一緒に渡してください。"]]];
   If[SourceVaultNBEncPendingQ[cell],
@@ -495,13 +673,21 @@ SourceVaultNBEncEncodeCell[cell_Cell, OptionsPattern[]] := Module[
     If[schemaOpt === Automatic && KeyExistsQ[oe, "Schema"] && iNBESchemaField[oe["Schema"]] === None, schemaOpt = None]];
   If[label === Automatic, label = None];
   If[! (NumericQ[pl] && 0 <= pl <= 1),
-    Return[iNBEFail["BadArguments", "\"PrivacyLevel\" に 0.95〜1 の数を渡してください。"]]];
+    Return[iNBEFail["BadArguments", "\"PrivacyLevel\" に 0 より大きく 1 以下の数を渡してください (0.95 以上は秘匿 1、それ未満は秘匿 2 の鍵の組で暗号化します)。"]]];
   pl = N[pl];
-  If[pl < 0.95,
-    Return[iNBEFail["NotTier1", "PL " <> iNBEPLText[pl] <> " のセルは暗号化の対象ではありません。今の対象は PL 0.95 以上 (セキュリティキーの段) だけです。" <>
-      "0.95 未満のセルは、今までどおり機密の印 (NBMarkCellConfidential) で扱ってください。", <|"PrivacyLevel" -> pl|>]]];
+  (* 2026-12-12 (11.40 節): 0.95 未満は段 2 の鍵の組 nbcell2 で暗号化する (前は NotTier1 で断った)。段 3 にするか (平文のまま) は
+     ノートブックの保管先で決まるので、呼び出し側 (宣言) が決める。PL 0 (公開) は暗号化しない *)
+  If[pl <= 0,
+    Return[iNBEFail["NotConfidential", "PL 0 (公開) のセルは暗号化しません。", <|"PrivacyLevel" -> pl|>]]];
+  (* 置き換え (編集・反映・保留の置物の暗号化) では段を変えない: 前の置物と同じ鍵の組だけ。保留の置物は段 1 (nbcell) だけ。
+     平文の側の PL を書き換えた置物を渡されても、段を下げて書き直さない *)
+  If[old =!= None,
+    With[{og = If[SourceVaultNBEncPendingQ[old], $iNBEGroup, Lookup[oe, "KeyGroup", $iNBEGroup]]},
+      If[iNBEGroupForPL[pl] =!= og,
+        Return[iNBEFail[If[og === $iNBEGroup, "NotTier1", "TierMismatch"],
+          "PL " <> iNBEPLText[pl] <> " は、前の置物の秘匿の区分 (鍵の組 " <> ToString[og] <> ") と合いません。置き換えでは秘匿の区分を変えません。", <|"PrivacyLevel" -> pl|>]]]]];
   If[! MemberQ[{"Declared", "Derived"}, origin],
-    Return[iNBEFail["OriginRequired", "\"PLOrigin\" に \"Declared\" (所有者がこのセルに宣言した) か \"Derived\" (段 1 のデータに触れた評価の出力) を渡してください。" <>
+    Return[iNBEFail["OriginRequired", "\"PLOrigin\" に \"Declared\" (所有者がこのセルに宣言した) か \"Derived\" (秘匿 1 のデータに触れた評価の出力) を渡してください。" <>
       "出どころの無いセルは、自動では暗号化しません (文書 16 の D4)。"]]];
   If[! (label === None || StringQ[label]) || ! MemberQ[{Automatic, None}, schemaOpt] || ! (prev === None || MatchQ[prev, _Cell]),
     Return[iNBEFail["BadArguments", "\"Label\" は文字列か None、\"Schema\" は Automatic か None、\"PreviousCell\" は Cell 式か None です。"]]];
@@ -522,14 +708,15 @@ SourceVaultNBEncEncodeCell[cell_Cell, OptionsPattern[]] := Module[
     Return[<|"Status" -> "Unchanged", "Cell" -> old, "CellUUID" -> oe["CellUUID"], "PayloadDigest" -> Lookup[oe, "PayloadDigest", Missing[]],
       "KeyVersion" -> Lookup[oe, "KeyVersion", Missing[]], "Schema" -> iNBESchemaField[Lookup[oe, "Schema", None]], "PlaintextLength" -> Length[bytes]|>]];
   uuid = If[old =!= None && iNBEUUIDQ[Lookup[oe, "CellUUID", None]], oe["CellUUID"], CreateUUID[]];
-  enc = SourceVaultAtRestEncodeBytes[bytes, $iNBEGroup, $iNBEGroup <> "/" <> uuid,
+  group = iNBEGroupForPL[pl];
+  enc = SourceVaultAtRestEncodeBytes[bytes, group, iNBELogicalPath[group, uuid],
     "PL" -> pl, "PLProvenance" -> origin, "ClassId" -> "NotebookCell", "MediaType" -> $iNBEMediaType];
   If[! AssociationQ[enc] || Lookup[enc, "Status", ""] =!= "Encrypted",
     Return[If[FailureQ[enc], enc, iNBEFail["EncodeFailed", "暗号化できませんでした。セルは変えていません。"]]]];
   schema = If[schemaOpt === None, None, iNBESchemaChecked[cell, value, bytes]];
   now = iNBENowUTC[];
   created = With[{t = Lookup[oe, "CreatedAt", None]}, If[StringQ[t], t, now]];
-  rec = <|"SchemaVersion" -> $iNBESchemaVersion, "CellUUID" -> uuid, "KeyGroup" -> $iNBEGroup, "KeyVersion" -> enc["KeyVersion"],
+  rec = <|"SchemaVersion" -> $iNBESchemaVersion, "CellUUID" -> uuid, "KeyGroup" -> group, "KeyVersion" -> enc["KeyVersion"],
     "KeyFingerprint" -> enc["KeyFingerprint"], "PrivacyLevel" -> pl, "PLOrigin" -> origin, "OriginalStyle" -> style, "Schema" -> schema|>;
   If[StringQ[label], rec["Label"] = label];
   rec = Join[rec, <|"CreatedAt" -> created, "ModifiedAt" -> now, "PayloadDigest" -> enc["Digest"], "Payload" -> BaseEncode[enc["Bytes"]]|>];
@@ -580,7 +767,7 @@ SourceVaultNBEncPendingCell[cell_Cell, OptionsPattern[]] := Module[
     Return[iNBEFail["DeclaredNotPending", "所有者が書いたセル (出どころが Declared) は保留の置物にしません。保留の置物は中身をファイルに残さないので、" <>
       "カーネルが終わると中身が失われます。元のセルを残し、鍵の組の準備ができてから暗号化してください。"]]];
   If[origin =!= "Derived",
-    Return[iNBEFail["OriginRequired", "保留の置物にできるのは、出どころが \"Derived\" (段 1 のデータに触れた評価の出力) のセルだけです。"]]];
+    Return[iNBEFail["OriginRequired", "保留の置物にできるのは、出どころが \"Derived\" (秘匿 1 のデータに触れた評価の出力) のセルだけです。"]]];
   If[reason === $Failed,
     Return[iNBEFail["BadArguments", "\"Reason\" に、暗号化を断った Failure か、その種類の名前 (英字で始まる英数字 64 字まで) を渡してください。"]]];
   If[! (label === None || StringQ[label]) || ! MemberQ[{Automatic, None}, schemaOpt],
@@ -618,19 +805,24 @@ iNBEHeaderPL[_] := Missing["BadHeaderPL"];
 
 iNBEFinding[code_String, detail_String] := <|"Code" -> code, "Detail" -> detail|>;
 
-(* 形と暗号文のハッシュ (MAC の鍵が要らない所)。<|"Bytes", "UUID", "Findings"|> *)
-iNBEStructure[c_Cell] := Module[{e = iNBERaw[c], f = {}, uuid, bytes},
+(* 形と暗号文のハッシュ (MAC の鍵が要らない所)。<|"Bytes", "UUID", "Group", "Findings"|>。
+   鍵の組は nbcell (段 1) か nbcell2 (段 2、2026-12-12)。段 2 の置物が平文の側で 0.95 以上の PL を名乗るのは食い違い (Invalid) *)
+iNBEStructure[c_Cell] := Module[{e = iNBERaw[c], f = {}, uuid, bytes, group, ppl},
   uuid = Lookup[e, "CellUUID", None];
   If[! iNBEUUIDQ[uuid], AppendTo[f, iNBEFinding["BadCellUUID", "CellUUID の形が正しくありません。"]]];
   If[Lookup[e, "SchemaVersion", None] =!= $iNBESchemaVersion,
     AppendTo[f, iNBEFinding["UnknownSchemaVersion", "この版の SourceVault が知らない置物の版です。SourceVault を新しくしてから開いてください。"]]];
-  If[Lookup[e, "KeyGroup", None] =!= $iNBEGroup, AppendTo[f, iNBEFinding["KeyGroupMismatch", "鍵の組が nbcell ではありません。"]]];
+  group = Lookup[e, "KeyGroup", None];
+  If[! MemberQ[$iNBEGroups, group], AppendTo[f, iNBEFinding["KeyGroupMismatch", "鍵の組が nbcell でも nbcell2 でもありません。"]]];
+  ppl = Lookup[e, "PrivacyLevel", None];
+  If[group === $iNBEGroup2 && NumericQ[ppl] && ppl >= 0.95,
+    AppendTo[f, iNBEFinding["TierMismatch", "秘匿 2 の鍵の組 (nbcell2) の置物が、秘匿 1 の PL を名乗っています。"]]];
   bytes = iNBEPayloadBytes[e];
   If[! ByteArrayQ[bytes],
     AppendTo[f, iNBEFinding["BadPayload", "暗号文を Base64 から戻せません。"]],
     If[Lookup[e, "PayloadDigest", None] =!= iNBEDigest[bytes],
       AppendTo[f, iNBEFinding["DigestMismatch", "暗号文のハッシュが、置物に書かれた値と合いません。"]]]];
-  <|"Bytes" -> bytes, "UUID" -> uuid, "Findings" -> f|>];
+  <|"Bytes" -> bytes, "UUID" -> uuid, "Group" -> If[MemberQ[$iNBEGroups, group], group, $iNBEGroup], "Findings" -> f|>];
 
 (* 平文の側 (TaggingRules) と MAC の内の見出しの突き合わせ。平文の側が緩いときだけ Finding にする *)
 iNBECrossCheck[c_Cell, v_Association] := Module[{e = iNBERaw[c], cc = iNBEClaudeTags[c], f = {}, hpl, ppl, cpl},
@@ -677,7 +869,7 @@ SourceVaultNBEncVerifyCell[c_Cell] := Module[{st, f, v, header = Missing["NotVer
   st = iNBEStructure[c];
   f = st["Findings"];
   If[f =!= {}, Return[<|"Status" -> "Invalid", "CellUUID" -> st["UUID"], "Findings" -> f, "Header" -> header|>]];
-  v = SourceVaultAtRestVerifyBytes[st["Bytes"], $iNBEGroup <> "/" <> st["UUID"]];
+  v = SourceVaultAtRestVerifyBytes[st["Bytes"], iNBELogicalPath[st["Group"], st["UUID"]]];
   Which[
     AssociationQ[v] && Lookup[v, "Status", ""] === "Verified",
       header = KeyTake[v, {"KeyGroup", "KeyVersion", "Scheme", "Tier", "PL", "PLProvenance", "ClassId", "PlaintextLength", "CreatedAtUTC"}];
@@ -723,7 +915,8 @@ SourceVaultNBEncDecodeCells[cells : {__Cell}, OptionsPattern[]] := Module[
   Do[If[! MemberQ[good, i], out[[i]] = pre[[i]]], {i, n}];
   If[good =!= {},
     sts = iNBEStructure /@ cells[[good]];
-    r = SourceVaultAtRestDecodeBytes[Lookup[sts, "Bytes"], ($iNBEGroup <> "/" <> #) & /@ Lookup[sts, "UUID"],
+    (* 論理パスは置物ごとの鍵の組で (段 1 は nbcell、段 2 は nbcell2。段 2 は共通鍵の版なので、atrest が尋ねずに読む) *)
+    r = SourceVaultAtRestDecodeBytes[Lookup[sts, "Bytes"], MapThread[iNBELogicalPath, {Lookup[sts, "Group"], Lookup[sts, "UUID"]}],
       "Purpose" -> purpose, "Description" -> OptionValue["Description"], "AskAgain" -> OptionValue["AskAgain"]];
     If[! AssociationQ[r], Return[If[FailureQ[r], r, iNBEFail["DecodeFailed", "復号できませんでした。"]]]];
     res = Lookup[r, "Results", {}];
@@ -794,7 +987,8 @@ SourceVaultNBEncFileCells[path_String, OptionsPattern[]] := Module[{bytes, text,
      ToExpression は CR LF のままだと LF を文字列の中に残す: 暗号文に改行が入り、確かめが DigestMismatch になる
      (2026-12-05 に隠れた FE で実測)。式にする前に行末を LF にそろえる。文字列の中の本物の CR は、FE が \r と書くので変わらない *)
   text = StringReplace[text, "\r\n" -> "\n"];
-  held = Quiet @ Check[ToExpression[text, InputForm, HoldComplete], $Failed];
+  (* Check で包まない (iNBEHeldNotebook と同じ。記号の名前の重なりの警告で失敗にしない。文書 16 の 11.37 節) *)
+  held = Quiet[ToExpression[text, InputForm, HoldComplete]];
   (* 先頭と末尾の注釈の行は Null として並ぶ (HoldComplete[Null, Notebook[...], Null] の形)。Notebook が 1 つあればよい *)
   If[! MatchQ[held, HoldComplete[___, _Notebook, ___]], Return[iNBEFail["NotANotebook", "ノートブックの式として読めませんでした。"]]];
   hcs = Cases[held, c : Cell[___, Rule[TaggingRules, _], ___] :> HoldComplete[c], Infinity];
@@ -839,6 +1033,17 @@ If[! AssociationQ[$iNBESessions], $iNBESessions = <||>];
 If[! AssociationQ[$iNBEMem], $iNBEMem = <||>];
 If[! AssociationQ[$iNBEBarState], $iNBEBarState = <||>];   (* ノートブック → <|"Encrypted", "Pending"|> (主リンクで数えた数。バーの表示が引く) *)
 If[! AssociationQ[$iNBEDrawn], $iNBEDrawn = <||>];         (* 大きいセルを「描く」と押した項目 *)
+If[! AssociationQ[$iNBEEdits], $iNBEEdits = <||>];         (* Inc5: 編集の窓 (NotebookObject) → <|"Source", "SourcePath", "Mode", "CellUUID", "Digest", ...|> *)
+(* Inc5c (2026-12-11): × で閉じた編集の窓の、反映していない中身。番号 → 窓の記録 + "Cells" (窓のセル)・"ClosedAt"。カーネルのメモリだけに置き、
+   ファイル・記録には書かない。閉じてから $iNBEEditRescueSeconds 秒で消す。施錠でも消える *)
+If[! AssociationQ[$iNBEEditRescued], $iNBEEditRescued = <||>];
+If[! IntegerQ[$iNBEEditRescueSeq], $iNBEEditRescueSeq = 0];
+(* × のフックの呼び出しの控え (新しい 20 件): 時刻・主リンクか・先読みか・結果の名前・拾ったセルの数だけ。所有者の FE で、
+   フックがカーネルに届いたか・窓がまだ読めたかを見分けるため *)
+If[! ListQ[$iNBEEditCloseCalls], $iNBEEditCloseCalls = {}];
+(* 反映の呼び出しの控え (新しい 20 件): 時刻・主リンクか・結果の名前だけ (中身・セルの id は持たない)。所有者の FE で、保存のキーが
+   フックに届いたか・どのリンクで走ったかを見分けるため (2026-12-09 の Inc5 の確かめで、Ctrl+S が何も起こさなかった) *)
+If[! ListQ[$iNBEReflectCalls], $iNBEReflectCalls = {}];
 If[! ValueQ[$iNBESweepTask], $iNBESweepTask = None];
 If[! ValueQ[$iNBELastTickAt], $iNBELastTickAt = None];
 (* 試験 (Memory の鍵ストア) だけが使う継ぎ目: 時計のずれ・知らせの窓・確認の窓 *)
@@ -846,6 +1051,7 @@ If[! ValueQ[$iNBETestClockSkew], $iNBETestClockSkew = 0];
 If[! ValueQ[$iNBENotify], $iNBENotify = Automatic];
 If[! ValueQ[$iNBEConfirm], $iNBEConfirm = Automatic];
 $iNBESessionCaps = <|"MaxSeconds" -> 7200, "IdleSeconds" -> 1800|>;   (* 2026-12-04 所有者の決定 D8 (文書 13 の 14.1 節の決定 2 と同じ数字) *)
+$iNBEEditRescueSeconds = 1800;   (* Inc5c: × で閉じた編集の窓の中身を残す長さ (使わないと閉じる長さと同じ 30 分) *)
 $iNBESweepSeconds = 20;
 $iNBESweepGapSeconds = 120;
 $iNBEProbeSeconds = 120;
@@ -925,9 +1131,13 @@ iNBESweep[probeQ_ : False] := Module[{now = iNBENowAbs[], pr = None, open = None
             If[open === None, open = Quiet @ Check[Notebooks[], $Failed]];
             If[ListQ[open] && ! MemberQ[open, key], why = "NotebookClosed"]]];
         If[why =!= None, iNBESessionClose[key, why]; closed++]]]], Keys[$iNBESessions]];
-  (* 閉じたノートブックの数 (バーの表示用) を残さない *)
-  If[TrueQ[probeQ] && open === None && AnyTrue[Keys[$iNBEBarState], MatchQ[#, _NotebookObject] &], open = Quiet @ Check[Notebooks[], $Failed]];
+  (* 閉じたノートブックの数 (バーの表示用) と、閉じた編集の窓 (Inc5。× で閉じたもの) を残さない *)
+  If[TrueQ[probeQ] && open === None && (AnyTrue[Keys[$iNBEBarState], MatchQ[#, _NotebookObject] &] || Length[$iNBEEdits] > 0),
+    open = Quiet @ Check[Notebooks[], $Failed]];
   If[ListQ[open], $iNBEBarState = KeySelect[$iNBEBarState, ! MatchQ[#, _NotebookObject] || MemberQ[open, #] &]];
+  If[ListQ[open] && Length[$iNBEEdits] > 0, $iNBEEdits = KeySelect[$iNBEEdits, MemberQ[open, #] &]];
+  (* Inc5c: × で閉じた編集の窓の中身は、時間で消す。主リンクからは、元のノートを開き直したノート (同じファイル) へつなぎ替える *)
+  If[Length[$iNBEEditRescued] > 0, iNBERescueSweep[now, TrueQ[probeQ], open]];
   iNBEDisarmSweep[];
   closed];
 
@@ -935,12 +1145,13 @@ iNBESweep[probeQ_ : False] := Module[{now = iNBENowAbs[], pr = None, open = None
 iNBESweepTick[] := Module[{now = iNBENowAbs[], gap},
   gap = NumericQ[$iNBELastTickAt] && now - $iNBELastTickAt > $iNBESweepGapSeconds;
   $iNBELastTickAt = now;
-  If[gap, Scan[iNBESessionClose[#, "Suspended"] &, Keys[$iNBESessions]], iNBESweep[False]];];
+  If[gap, Scan[iNBESessionClose[#, "Suspended"] &, Keys[$iNBESessions]]];
+  iNBESweep[False];];
 
-iNBEArmSweep[] := If[TrueQ[$Notebooks] && ! iNBESeamQ[] && $iNBESweepTask === None && Length[$iNBESessions] > 0,
+iNBEArmSweep[] := If[TrueQ[$Notebooks] && ! iNBESeamQ[] && $iNBESweepTask === None && (Length[$iNBESessions] > 0 || Length[$iNBEEditRescued] > 0),
   $iNBELastTickAt = iNBENowAbs[];
   $iNBESweepTask = Quiet @ Check[SessionSubmit[ScheduledTask[Quiet @ Check[iNBESweepTick[], Null], $iNBESweepSeconds]], None]];
-iNBEDisarmSweep[] := If[Length[$iNBESessions] === 0 && $iNBESweepTask =!= None,
+iNBEDisarmSweep[] := If[Length[$iNBESessions] === 0 && Length[$iNBEEditRescued] === 0 && $iNBESweepTask =!= None,
   Quiet @ Check[TaskRemove[$iNBESweepTask], Null]; $iNBESweepTask = None; $iNBELastTickAt = None];
 
 (* 期間を作る・延ばす。fresh が True (セキュリティキーで開き直した) なら、最長の時間も数え直す。
@@ -970,29 +1181,43 @@ iNBEEarliest[ts_List] := With[{n = Select[ts, NumericQ]}, If[n === {}, Automatic
 iNBETouch[key_] := If[iNBESessionLiveQ[key], $iNBESessions[key, "LastUse"] = iNBENowAbs[]; True, False];
 
 (* 置物 ph (暗号文を持つ置物か、保留の置物) の中身 content を表に入れる。期間は呼び出し側が先に作る *)
-iNBEMemPut[key_, ph_Cell, content_Cell] := Module[{k = iNBEMemKeyOfCell[ph], old},
+iNBEMemPut[key_, ph_Cell, content_Cell] := Module[{k = iNBEMemKeyOfCell[ph], old, e = iNBERaw[ph]},
   old = Lookup[$iNBEMem, k, None];
+  (* PL・出どころ・元のスタイルは置物の平文の側の写し (Inc5: 置物の実行が評価の透かしに PL を記録し、編集の窓が見出しに使う) *)
   $iNBEMem[k] = <|"Cell" -> content, "Kind" -> If[SourceVaultNBEncPendingQ[ph], "Pending", "Decoded"],
-    "Notebooks" -> Union[If[AssociationQ[old], old["Notebooks"], {}], {key}], "Bytes" -> ByteCount[content], "At" -> iNBENowAbs[]|>;
+    "Notebooks" -> Union[If[AssociationQ[old], old["Notebooks"], {}], {key}], "Bytes" -> ByteCount[content], "At" -> iNBENowAbs[],
+    "PL" -> With[{p = Lookup[e, "PrivacyLevel", 1.0]}, If[NumericQ[p], N[p], 1.0]], "Origin" -> Lookup[e, "PLOrigin", None],
+    "Style" -> Lookup[e, "OriginalStyle", None]|>;
   k];
 iNBEMemAddOwner[k_String, key_] := With[{e = Lookup[$iNBEMem, k, None]},
   If[AssociationQ[e] && ! MemberQ[e["Notebooks"], key], $iNBEMem[k] = Append[e, "Notebooks" -> Append[e["Notebooks"], key]]];];
 
 (* 評価が作った中身を表に入れる入口 (Inc4 の評価の終わりが使う): セキュリティキーは要らない (カーネルが今作った中身)。
    期間が無ければ作る ("Evaluation")。ph は、その中身の代わりにノートブックに置く置物・保留の置物 *)
-iNBERemember[key_, ph_Cell, content_Cell] := Module[{st},
+(* Inc5: 編集の窓の反映も同じ入口を使う (method "Edit"。所有者が今その窓に書いた中身を、カーネルが FE から受け取ったもの) *)
+iNBERemember[key_, ph_Cell, content_Cell, method_String : "Evaluation"] := Module[{st},
   If[! iNBEKeyQ[key] || ! (SourceVaultNBEncPlaceholderQ[ph] || SourceVaultNBEncPendingQ[ph]), Return[$Failed]];
-  st = iNBESessionEnsure[key, "Evaluation", Null];
+  st = iNBESessionEnsure[key, method, Null];
   iNBEMemPut[key, ph, content];
   If[st === "Opened",
-    iNBEJournal[<|"Event" -> "Opened", "Kind" -> "Notebook", "Method" -> "Evaluation", "Notebook" -> $iNBESessions[key]["Id"], "Cells" -> 1|>]];
+    iNBEJournal[<|"Event" -> "Opened", "Kind" -> "Notebook", "Method" -> method, "Notebook" -> $iNBESessions[key]["Id"], "Cells" -> 1|>]];
   $SourceVaultNBEncEpoch++;
   iNBEArmSweep[];
   iNBEMemKeyOfCell[ph]];
 
 (* 解錠の核 (FE に依らない): cells はそのノートブックの置物・保留の置物の Cell 式 *)
+(* Inc3 (11.4 節の表の 4・6.4 節): 解錠で復号したセルのうち、索引 I3 に断片の無いものの断片を書く。
+   断片は公開鍵で書くのでキーに触れない。索引の部品が無い・鍵の組 nbindex の準備ができていないときは書かない (平文はどこにも書かない) *)
+iNBEUnlockShards[phs_List, plains_List] := Module[{c = <|"Written" -> 0, "Exists" -> 0, "Failed" -> 0|>, s},
+  If[Length[DownValues[SourceVault`SourceVaultNBIndexWriteShard]] === 0, Return[Missing["NoIndex"]]];
+  If[! TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ["nbindex"], False]], Return[Missing["NotReady"]]];
+  MapThread[Function[{ph, pl}, If[MatchQ[pl, _Cell],
+    s = iNBEWriteShard[pl, ph];
+    Which[s === "Written", c["Written"]++, s === "Exists", c["Exists"]++, True, c["Failed"]++]]], {phs, plains}];
+  c];
+
 iNBEUnlockCells[key_, cells_List, desc_, askAgain_ : False] := Module[
-  {phs, pend, lost, need, have, r, out, firstFail, st, fresh, method},
+  {phs, pend, lost, need, have, r, out, firstFail, st, fresh, method, idx},
   iNBESweep[True];
   phs = Select[cells, SourceVaultNBEncPlaceholderQ];
   pend = Select[cells, SourceVaultNBEncPendingQ];
@@ -1027,21 +1252,39 @@ iNBEUnlockCells[key_, cells_List, desc_, askAgain_ : False] := Module[
     "Notebook" -> $iNBESessions[key]["Id"], "Cells" -> Length[have] + r["Decoded"], "Failed" -> r["Failed"]|>];
   $SourceVaultNBEncEpoch++;
   iNBEArmSweep[];
+  (* 表示を先に戻してから (上の $SourceVaultNBEncEpoch++)、索引の欠けを埋める *)
+  idx = iNBEUnlockShards[need, out];
   <|"Status" -> If[r["Failed"] === 0, "Unlocked", "Partial"], "Cells" -> Length[phs], "Decoded" -> r["Decoded"], "Failed" -> r["Failed"],
     "Reasons" -> r["Reasons"], "Pending" -> Length[pend], "PendingLost" -> lost, "Method" -> method,
-    "ExpiresInSeconds" -> iNBESessionInfo[key]["ExpiresInSeconds"]|>];
+    "ExpiresInSeconds" -> iNBESessionInfo[key]["ExpiresInSeconds"], "Index" -> idx|>];
 
-iNBELockKey[key_, confirm_ : False] := Module[{mine, nDec, nPend},
-  If[! AssociationQ[Lookup[$iNBESessions, key, None]], Return[<|"Status" -> "NotUnlocked", "Cells" -> 0, "PendingDropped" -> 0|>]];
+(* Inc5: 施錠の操作は、そのノートの編集の窓も閉じる (窓の平文も消える)。バーのボタンからは、反映していない編集が失われることを先に尋ねる。
+   閉じた窓の数は、窓があったときだけ "EditWindowsClosed" に返す *)
+(* Inc5c: × で閉じた編集の窓の中身 (カーネルのメモリだけ) も消す。窓と同じく、消す前に尋ねる。消した数は "RescueDropped" に返す *)
+iNBELockKey[key_, confirm_ : False] := Module[{mine, nDec, nPend, eds = iNBEEditWindowsOf[key], resc = iNBERescuedOf[key], closed, dropped},
+  If[! AssociationQ[Lookup[$iNBESessions, key, None]],
+    If[eds === {} && resc === {}, Return[<|"Status" -> "NotUnlocked", "Cells" -> 0, "PendingDropped" -> 0|>]];
+    If[TrueQ[confirm] && ! iNBEConfirmEdits[Length[eds], Length[resc]],
+      Return[Join[<|"Status" -> "Kept", "Cells" -> 0, "Pending" -> 0, "EditWindows" -> Length[eds]|>, If[resc === {}, <||>, <|"Rescued" -> Length[resc]|>]]]];
+    dropped = iNBERescueDrop[resc, "Locked"];
+    Return[Join[<|"Status" -> "NotUnlocked", "Cells" -> 0, "PendingDropped" -> 0, "EditWindowsClosed" -> iNBEEditCloseWindows[eds]|>,
+      If[resc === {}, <||>, <|"RescueDropped" -> dropped|>]]]];
   mine = iNBEMemOwned[key];
   nDec = Count[mine, e_ /; e["Kind"] === "Decoded"]; nPend = Count[mine, e_ /; e["Kind"] === "Pending"];
   (* 保留の置物の中身は、施錠すると消える (ファイルに無い)。バーのボタンからは、消す前に尋ねる *)
   If[TrueQ[confirm] && nPend > 0 && ! iNBEConfirmDrop[nPend], Return[<|"Status" -> "Kept", "Cells" -> nDec, "Pending" -> nPend|>]];
+  If[TrueQ[confirm] && (eds =!= {} || resc =!= {}) && ! iNBEConfirmEdits[Length[eds], Length[resc]],
+    Return[Join[<|"Status" -> "Kept", "Cells" -> nDec, "Pending" -> nPend, "EditWindows" -> Length[eds]|>, If[resc === {}, <||>, <|"Rescued" -> Length[resc]|>]]]];
   iNBESessionClose[key, "Owner"];
-  <|"Status" -> "Locked", "Cells" -> nDec, "PendingDropped" -> nPend|>];
+  closed = iNBEEditCloseWindows[eds];
+  dropped = iNBERescueDrop[resc, "Locked"];
+  Join[<|"Status" -> "Locked", "Cells" -> nDec, "PendingDropped" -> nPend|>, If[eds === {}, <||>, <|"EditWindowsClosed" -> closed|>],
+    If[resc === {}, <||>, <|"RescueDropped" -> dropped|>]]];
 
+(* 窓は SourceVault_autotrigger.wl の共通の窓 (幅 560 で折り返す・Esc は「やめる」。文書 16 の 11.32.14 節)。
+   autotrigger が読まれていないと評価されずに残り、TrueQ で「やめる」になる *)
 iNBEConfirmDrop[n_Integer] := If[iNBESeamQ[] && $iNBEConfirm =!= Automatic, TrueQ[$iNBEConfirm[n]],
-  TrueQ[Quiet @ Check[ChoiceDialog[
+  TrueQ[Quiet @ Check[SourceVault`Private`iSVChoiceWindow[
     "保存されていない機密セルが " <> ToString[n] <> " 個あります。\n閉じると、その中身は消えます (暗号化できなかったので、ファイルにはありません)。" <>
     "入力セルをもう一度評価すれば作り直せます。\n\n閉じますか?", {"閉じる" -> True, "やめる" -> False}, WindowTitle -> "SourceVault: 機密セル"], False]]];
 
@@ -1095,28 +1338,48 @@ iNBENotebookTitle[nb_NotebookObject] := Module[{t = Quiet @ Check[CurrentValue[n
   f = Quiet @ Check[NotebookFileName[nb], $Failed];
   If[StringQ[f], StringTake[FileNameTake[f], UpTo[80]], "無題"]];
 
-iNBESetBarState[key_, st_Association] := If[Lookup[$iNBEBarState, key, None] =!= st, $iNBEBarState[key] = st; $SourceVaultNBEncEpoch++;];
+iNBESetBarState[key_, st0_Association] := With[{st = If[KeyExistsQ[st0, "Unsealed"], st0,
+      (* Inc5b: 置物を数える書き手は「宣言したが暗号化できていないセル」の数を知らないので、前の数を残す *)
+      Join[st0, KeyTake[Lookup[$iNBEBarState, key, <||>], {"Unsealed"}]]]},
+  If[Lookup[$iNBEBarState, key, None] =!= st, $iNBEBarState[key] = st; $SourceVaultNBEncEpoch++;]];
 
 (* ------------------------------------------------------------
    解錠・施錠・状態 (公開の入口)
    ------------------------------------------------------------ *)
-Options[SourceVaultNBEncUnlock] = {"AskAgain" -> False, "Notify" -> False};
-SourceVaultNBEncUnlock[nb_NotebookObject, OptionsPattern[]] := Module[{cells, n, r},
+(* 置物の鍵の組 (TaggingRules の KeyGroup。無い・知らない名前は段 1 の nbcell として扱う) *)
+iNBECellGroup[c_Cell] := With[{g = Lookup[iNBERaw[c], "KeyGroup", $iNBEGroup]}, If[MemberQ[$iNBEGroups, g], g, $iNBEGroup]];
+(* 押された置物 (CellUUID) の鍵の組。見つからない・CellUUID を渡されていないときは None (ノート全部を開く) *)
+iNBEPressedGroup[cells_List, uuid_String] := With[{c = SelectFirst[cells, SourceVaultNBEncPlaceholderQ[#] && Lookup[iNBERaw[#], "CellUUID", None] === uuid &, None]},
+  If[Head[c] === Cell, iNBECellGroup[c], None]];
+iNBEPressedGroup[_, _] := None;
+
+Options[SourceVaultNBEncUnlock] = {"AskAgain" -> False, "Notify" -> False, "Cell" -> None};
+SourceVaultNBEncUnlock[nb_NotebookObject, OptionsPattern[]] := Module[{cells, n, r, sel},
   cells = iNBENotebookTagged[nb];
   If[cells === $Failed,
     r = iNBEFail["NotebookUnreadable", "ノートブックのセルを読めませんでした (閉じられたか、FE が応えません)。"],
     n = Count[cells, _?SourceVaultNBEncPlaceholderQ];
-    r = iNBEUnlockCells[nb, cells, "ノートブック「" <> iNBENotebookTitle[nb] <> "」の機密セル " <> ToString[n] <> " 個", OptionValue["AskAgain"]];
+    (* 2026-12-12 (11.40 節): 段 2 の置物の [開く] からは、このノートの段 2 の置物だけを開く。段 2 は OS の鍵なので尋ねない
+       (前は、どの置物のボタンもノートの全部を開いたので、段 1 のセルがあると段 2 のセルを読むだけでもセキュリティキーを求めた)。
+       段 1 の置物の [開く] とバーの [開く] は、今までどおり全部 (段 1 があれば 1 回のタッチ) *)
+    r = If[iNBEPressedGroup[cells, OptionValue["Cell"]] === $iNBEGroup2,
+      sel = Select[cells, SourceVaultNBEncPlaceholderQ[#] && iNBECellGroup[#] === $iNBEGroup2 &];
+      iNBEUnlockCells[nb, sel, "ノートブック「" <> iNBENotebookTitle[nb] <> "」の秘匿 2 の機密セル " <> ToString[Length[sel]] <> " 個", OptionValue["AskAgain"]],
+      iNBEUnlockCells[nb, cells, "ノートブック「" <> iNBENotebookTitle[nb] <> "」の機密セル " <> ToString[n] <> " 個", OptionValue["AskAgain"]]];
     iNBESetBarState[nb, <|"Encrypted" -> n, "Pending" -> Count[cells, _?SourceVaultNBEncPendingQ]|>]];
   If[TrueQ[OptionValue["Notify"]], iNBENotifyResult[r]];
   r];
 SourceVaultNBEncUnlock[___] := iNBEFail["BadArguments", "SourceVaultNBEncUnlock[nb] の形で、開いているノートブックを渡してください。"];
 
 Options[SourceVaultNBEncLock] = {"Confirm" -> False};
-SourceVaultNBEncLock[OptionsPattern[]] := Module[{rs = iNBELockKey[#, OptionValue["Confirm"]] & /@ Keys[$iNBESessions]},
-  <|"Status" -> If[AnyTrue[rs, #["Status"] === "Kept" &], "Kept", "Locked"], "Notebooks" -> Count[rs, a_ /; a["Status"] === "Locked"],
+(* Inc5: 期間の無いノートの編集の窓も閉じる (編集の窓の元のノートも数える)。閉じた窓があれば "EditWindowsClosed" に数を返す *)
+SourceVaultNBEncLock[OptionsPattern[]] := Module[
+  {rs = iNBELockKey[#, OptionValue["Confirm"]] & /@ Union[Keys[$iNBESessions], DeleteDuplicates[Lookup[Values[$iNBEEdits], "Source", {}]],
+     DeleteDuplicates[Lookup[Values[$iNBEEditRescued], "Source", {}]]], ew},
+  ew = Total[Lookup[#, "EditWindowsClosed", 0] & /@ rs];
+  Join[<|"Status" -> If[AnyTrue[rs, #["Status"] === "Kept" &], "Kept", "Locked"], "Notebooks" -> Count[rs, a_ /; a["Status"] === "Locked"],
     "Cells" -> Total[Lookup[#, "Cells", 0] & /@ Select[rs, #["Status"] === "Locked" &]],
-    "PendingDropped" -> Total[Lookup[#, "PendingDropped", 0] & /@ rs]|>];
+    "PendingDropped" -> Total[Lookup[#, "PendingDropped", 0] & /@ rs]|>, If[ew > 0, <|"EditWindowsClosed" -> ew|>, <||>]]];
 SourceVaultNBEncLock[nb_NotebookObject, OptionsPattern[]] := iNBELockKey[nb, OptionValue["Confirm"]];
 SourceVaultNBEncLock[___] := iNBEFail["BadArguments", "SourceVaultNBEncLock[nb] か SourceVaultNBEncLock[] の形で呼んでください。"];
 
@@ -1146,35 +1409,61 @@ SourceVaultNBEncStatus[___] := iNBEFail["BadArguments", "SourceVaultNBEncStatus[
    ------------------------------------------------------------ *)
 $iNBEShownBackground = RGBColor[1, 0.90, 0.90];   (* NBAccess`$NBConfidentialCellOpts と同じ薄い赤 *)
 $iNBEWarnColor = RGBColor[0.75, 0.1, 0.1];
+(* 帯と、表示の関数が自分で書く行 (施錠中・[描く]・保存されていない知らせ) の字体。BoxData の文字列は既定でコードの字体になり、
+   数字と括弧が等幅で出た (2026-12-09 所有者の FE)。FE の標準の文の字体にそろえる。元のセルを見せる枠の中は、そのセルのスタイルのまま *)
+iNBEUIText[x_] := Style[x, FontFamily -> "Source Sans Pro"];
 $iNBEReasonText = <|
   "AtRestNotReady" -> "鍵の組 nbcell の準備ができていません",
   "AtRestNotPRF" -> "鍵の組 nbcell がセキュリティキーで守られていません",
   "AtRestVerifyFailed" -> "暗号化したあとの確かめに失敗しました",
-  "TierMismatch" -> "鍵の組の段が合いません",
+  "TierMismatch" -> "鍵の組の秘匿の区分が合いません",
   "TooLarge" -> "セルが大きすぎます",
   "SerializeFailed" -> "セルをバイト列にできませんでした",
   "Other" -> "暗号化に失敗しました"|>;
 iNBEReasonText[r_String] := Lookup[$iNBEReasonText, r, "暗号化できませんでした: " <> If[iNBEReasonTagQ[r], r, "?"]];
 iNBEReasonText[_] := "暗号化できませんでした";
 
-(* 元のセルの見た目: 中身と元のスタイルを、行内のセルとして描く。グループは縦に並べる *)
+(* 元のセルの見た目: 中身と元のスタイルを、行内のセルとして描く。グループは縦に並べる。
+   入力のセルは文字列の引用符を見せる。外側の Style[.., ShowStringCharacters -> False] (iNBEView) は「施錠中」などの UI の文のためだが、
+   行内のセルにも効いて、入力の置物の "…" が引用符なしで出た (2026-12-09 に所有者の FE で。記号の引き算のように読める)。
+   元のセルが自分で ShowStringCharacters を持っていれば、それに従う *)
+$iNBEQuotedStyles = {"Input", "InputOnly", "Code"};
+iNBEShownOpts[c_Cell] := Replace[Cases[List @@ Rest[c], HoldPattern[ShowStringCharacters -> v_] :> v],
+  {{v_, ___} :> {ShowStringCharacters -> v}, {} :> If[MemberQ[$iNBEQuotedStyles, iNBECellStyle[c]], {ShowStringCharacters -> True}, {}]}];
 iNBEShown[c_Cell] := With[{content = First[c, ""]},
   If[MatchQ[content, _CellGroupData],
     Column[iNBEShown /@ Cases[First[content, {}], _Cell], Spacings -> 0.4],
-    RawBoxes[Cell[content, iNBECellStyle[c]]]]];
+    RawBoxes[Cell[content, iNBECellStyle[c], Sequence @@ iNBEShownOpts[c]]]]];
 iNBEShown[_] := "";
 
 iNBEDraw[k_String] := (If[KeyExistsQ[$iNBEMem, k], $iNBEDrawn[k] = True; $SourceVaultNBEncEpoch++];);
 
-iNBELockedView[] := Row[{Style["施錠中", GrayLevel[0.35]], "  ",
-  Button["このノートの機密セルを開く", SourceVaultNBEncUnlock[ButtonNotebook[], "Notify" -> True], Method -> "Queued"]}];
+iNBELockedView[] := iNBEUIText[Row[{Style["施錠中", GrayLevel[0.35]], "  ",
+  Button["このノートの機密セルを開く", SourceVaultNBEncUnlock[ButtonNotebook[], "Notify" -> True], Method -> "Queued"]}]];
+(* 2026-12-12 (11.40 節): 手がかりのある置物は、押した置物の CellUUID を渡す。段は押したときに主リンクで置物から読む
+   (表示の関数は FE を読まないので、ここでは段を知らない。だから文字は段によらず「開く」にし、違いはポインタを載せた説明に書く)。
+   右に [削除] (中身を開かずに消す。確認の窓のあと) *)
+$iNBEOpenTip = "秘匿 2 のセルは、このノートの秘匿 2 のセルだけを尋ねずに開きます。秘匿 1 のセルは、このノートの機密セルを全部開きます (セキュリティキーに 1 回触れます)。";
+$iNBEDeleteTip = "中身を開かずに、このセルを削除します (確認の窓が出ます)。ノートを保存すると、ファイルからも消えます。";
+iNBELockedView[uuid_String, hint_String] := With[{u = uuid},
+  iNBEUIText[Row[{Style["施錠中", GrayLevel[0.35]], "  ",
+    Tooltip[Button["開く", SourceVault`SourceVaultNBEncUnlock[ButtonNotebook[], "Notify" -> True, "Cell" -> u], Method -> "Queued"], $iNBEOpenTip],
+    "  ", iNBEDeleteButton[uuid, hint]}]]];
+iNBEDeleteButton[uuid_String, hint_String] := With[{u = uuid, h = hint}, iNBEUIText[Tooltip[
+  Button["削除", SourceVault`SourceVaultNBEncDeleteCell[ButtonNotebook[], u, h, "Confirm" -> True, "Notify" -> True], Method -> "Queued"], $iNBEDeleteTip]]];
 
 (* 大きいセルは、押されるまで描かない (描き直しのたびに FE へ大きい箱を送らない) *)
-iNBEContentView[k_String, e_Association] :=
+(* Inc5: 復号した置物 (保留の置物でないもの) には、右に [編集] を出す (5.9 節)。edit は {uuid, hint}。押すと主リンクで編集の窓を開く *)
+iNBEContentView[k_String, e_Association, edit_ : None] :=
   If[e["Bytes"] > $SourceVaultNBEncDisplayMaxBytes && ! TrueQ[Lookup[$iNBEDrawn, k, False]],
-    With[{kk = k}, Row[{Style["大きいセルです (" <> ToString[e["Bytes"]] <> " バイト)。", GrayLevel[0.35]], "  ",
-      Button["描く", iNBEDraw[kk], Method -> "Queued"]}]],
-    Framed[iNBEShown[e["Cell"]], Background -> $iNBEShownBackground, FrameStyle -> None, FrameMargins -> 4]];
+    With[{kk = k}, iNBEUIText[Row[{Style["大きいセルです (" <> ToString[e["Bytes"]] <> " バイト)。", GrayLevel[0.35]], "  ",
+      Button["描く", iNBEDraw[kk], Method -> "Queued"]}]]],
+    With[{fr = Framed[iNBEShown[e["Cell"]], Background -> $iNBEShownBackground, FrameStyle -> None, FrameMargins -> 4]},
+      If[MatchQ[edit, {_String, _String}],
+        Grid[{{fr, Column[{iNBEEditButton @@ edit, iNBEDeleteButton @@ edit}, Spacings -> 0.3]}}, Alignment -> {Left, Top}, Spacings -> 0.8],
+        fr]]];
+iNBEEditButton[uuid_String, hint_String] := iNBEUIText[
+  Button["編集", SourceVault`SourceVaultNBEncEdit[ButtonNotebook[], uuid, hint, "Notify" -> True], Method -> "Queued"]];
 
 iNBEDisplayCore[uuid_String, hint_String] := Module[{k, e, pending = StringStartsQ[hint, "Pending:"], reason},
   If[! iNBEHintQ[hint], Return[iNBELockedView[]]];
@@ -1183,15 +1472,22 @@ iNBEDisplayCore[uuid_String, hint_String] := Module[{k, e, pending = StringStart
   reason = If[pending, iNBEReasonText[StringDrop[hint, 8]], ""];
   Which[
     pending && AssociationQ[e],
-      Column[{iNBEContentView[k, e], Style["この出力は保存されていません (" <> reason <> ")。", $iNBEWarnColor]}, Spacings -> 0.3],
+      Column[{iNBEContentView[k, e], iNBEUIText[Style["この出力は保存されていません (" <> reason <> ")。", $iNBEWarnColor]]}, Spacings -> 0.3],
     pending,
-      Style["この出力は暗号化できなかったので、保存されていません (" <> reason <> ")。もう一度評価してください。", $iNBEWarnColor],
-    AssociationQ[e], iNBEContentView[k, e],
-    True, iNBELockedView[]]];
+      iNBEUIText[Style["この出力は暗号化できなかったので、保存されていません (" <> reason <> ")。もう一度評価してください。", $iNBEWarnColor]],
+    AssociationQ[e], iNBEContentView[k, e, {uuid, hint}],
+    True, iNBELockedView[uuid, hint]]];
 
-SourceVaultNBEncDisplay[uuid_String, hint_String] := Quiet @ Check[iNBEDisplayCore[uuid, hint], Style["表示できません", GrayLevel[0.35]]];
+(* Dynamic は TrackedSymbols に挙げた記号でも、評価の中で読まなければ追わない (挙げた記号は「評価の中で出会った記号」の絞り込み)。
+   箱の本体は表示の関数を呼ぶだけで $SourceVaultNBEncEpoch を読んでいなかったので、解錠・施錠のあとで描き直されなかった
+   (2026-12-09 に所有者の FE で、帯の [開く] で 3 個を復号したのに帯も置物も変わらなかった)。
+   表示の関数の初めで読む: ファイルにある置物・帯の箱を書き換えずに効く。
+   引用符は出さない (Text のセルの置物で "施錠中" と出た。Text のスタイルは文字列の引用符を見せる) *)
+iNBEView[v_] := Style[v, ShowStringCharacters -> False];
+SourceVaultNBEncDisplay[uuid_String, hint_String] := ($SourceVaultNBEncEpoch;
+  iNBEView[Quiet @ Check[iNBEDisplayCore[uuid, hint], Style["表示できません", GrayLevel[0.35]]]]);
 (* 手がかりの無い箱 (Inc2 の形) は、どの中身かを決められないので錠のまま *)
-SourceVaultNBEncDisplay[_String] := iNBELockedView[];
+SourceVaultNBEncDisplay[_String] := ($SourceVaultNBEncEpoch; iNBEView[iNBELockedView[]]);
 SourceVaultNBEncDisplay[___] := "施錠中";
 
 (* ------------------------------------------------------------
@@ -1199,13 +1495,15 @@ SourceVaultNBEncDisplay[___] := "施錠中";
    ------------------------------------------------------------ *)
 iNBEClockText[t_?NumericQ] := DateString[t - iNBESkew[], {"Hour24", ":", "Minute"}];
 
-SourceVaultNBEncBarDisplay[key_] := Quiet @ Check[iNBEBarCore[key], ""];
-iNBEBarCore[key_] := Module[{st, live, info, n, m, shown, pendMem, lost, row},
+SourceVaultNBEncBarDisplay[key_] := ($SourceVaultNBEncEpoch; Quiet @ Check[iNBEBarCore[key], ""]);   (* 読むわけは SourceVaultNBEncDisplay の注釈 *)
+iNBEBarCore[key_] := Module[{st, live, info, n, m, u, shown, pendMem, lost, row, resc},
   If[! iNBEKeyQ[key], Return[""]];
+  (* Inc5: 編集の窓のバー (窓の上に置いた同じ表示の関数が、窓のときはこちらを出す) *)
+  If[Head[key] === NotebookObject && KeyExistsQ[$iNBEEdits, key], Return[iNBEEditBarCore[key, $iNBEEdits[key]]]];
   st = Lookup[$iNBEBarState, key, <||>];
   live = iNBESessionLiveQ[key];
   info = If[live, iNBESessionInfo[key], <|"Cells" -> 0, "Pending" -> 0|>];
-  n = Lookup[st, "Encrypted", None]; m = Lookup[st, "Pending", 0];
+  n = Lookup[st, "Encrypted", None]; m = Lookup[st, "Pending", 0]; u = Lookup[st, "Unsealed", 0];
   shown = info["Cells"]; pendMem = info["Pending"];
   lost = Max[0, If[IntegerQ[m], m, 0] - pendMem];
   row = Which[
@@ -1213,17 +1511,36 @@ iNBEBarCore[key_] := Module[{st, live, info, n, m, shown, pendMem, lost, row},
       {Style["機密セル " <> ToString[shown] <> " 個を表示中", Bold, $iNBEWarnColor],
        Style["  (最長 " <> iNBEClockText[$iNBESessions[key]["OpenedAt"] + $iNBESessionCaps["MaxSeconds"]] <> " まで・使わないと " <>
          ToString[Quotient[$iNBESessionCaps["IdleSeconds"], 60]] <> " 分で閉じます)  ", GrayLevel[0.35]],
-       Button["閉じる", SourceVaultNBEncLock[ButtonNotebook[], "Confirm" -> True], Method -> "Queued"]},
+       Button["閉じる", SourceVaultNBEncLock[ButtonNotebook[], "Confirm" -> True], Method -> "Queued"], "   ", iNBENewCellButton[], "  ", iNBEDeclareButton[]},
     IntegerQ[n] && n === 0, {},
     True,
       {Style[If[IntegerQ[n], "機密セル " <> ToString[n] <> " 個・施錠中", "暗号化したセルがあります・施錠中"], Bold], "  ",
-       Button["開く", SourceVaultNBEncUnlock[ButtonNotebook[], "Notify" -> True], Method -> "Queued"]}];
+       Button["開く", SourceVaultNBEncUnlock[ButtonNotebook[], "Notify" -> True], Method -> "Queued"], "   ", iNBENewCellButton[], "  ", iNBEDeclareButton[]}];
   If[pendMem > 0,
-    row = Join[row, {Style["   保存されていない機密セル " <> ToString[pendMem] <> " 個 (暗号化できませんでした。閉じると消えます)", $iNBEWarnColor]}];
+    row = Join[row, {Style["   保存されていない機密セル " <> ToString[pendMem] <> " 個 (暗号化できませんでした。閉じると消えます)", $iNBEWarnColor], "  ",
+      (* Inc4 (5.6 節): 鍵の組の手順を済ませたあとに、評価し直さずに暗号化する *)
+      Button["もう一度暗号化する", SourceVaultNBEncRetryPending[ButtonNotebook[], "Notify" -> True], Method -> "Queued"]}];
     If[shown === 0, row = Join[row, {"  ", Button["閉じる", SourceVaultNBEncLock[ButtonNotebook[], "Confirm" -> True], Method -> "Queued"]}]]];
   If[lost > 0,
     row = Join[row, {Style["   保存されなかった機密セル " <> ToString[lost] <> " 個 (もう一度評価してください)", $iNBEWarnColor]}]];
-  Row[row]];
+  (* Inc5b (5.9 節): 宣言したが暗号化できていないセル。セルは平文のまま (印付き)。理由と次の手を出す *)
+  If[IntegerQ[u] && u > 0,
+    row = Join[row, {Style["   宣言したが暗号化できていないセル " <> ToString[u] <> " 個: " <> iNBEDeclReasonText[Lookup[$iNBEDeclUnsealedWhy, key, None]], $iNBEWarnColor], "  ",
+      Button["もう一度暗号化する", SourceVault`SourceVaultNBEncDeclare[ButtonNotebook[], "Unsealed", "Notify" -> True], Method -> "Queued"]}];
+    If[IntegerQ[n] && n === 0, row = Join[row, {"   ", iNBENewCellButton[], "  ", iNBEDeclareButton[]}]]];
+  (* Inc5c: × で閉じた編集の窓の、反映していない中身 (カーネルのメモリだけ。時刻だけで見る) *)
+  resc = iNBERescuedShown[key];
+  If[resc =!= {},
+    row = Join[row, {Style["   × で閉じた編集の窓の、反映していない編集 " <> ToString[Length[resc]] <> " 個 (" <>
+        iNBEClockText[Min[Lookup[resc, "ClosedAt"]] + $iNBEEditRescueSeconds] <> " まで残します)", $iNBEWarnColor], "  ",
+      Button["開き直す", SourceVault`NBEncPrivate`iNBERescueOpen[ButtonNotebook[], True], Method -> "Queued"], "  ",
+      Button["捨てる", SourceVault`NBEncPrivate`iNBERescueDiscard[ButtonNotebook[], True], Method -> "Queued"]}]];
+  If[row === {}, Row[{}], iNBEUIText[Row[row]]]];
+
+(* Inc5 (5.9 節): 新しい機密セルは、編集の窓で書く (元のノートに平文が 1 度も入らない)。解錠しなくても作れる (公開鍵で包む) *)
+iNBENewCellButton[] := Button["機密セルを作る", SourceVault`SourceVaultNBEncNewCell[ButtonNotebook[], "Notify" -> True], Method -> "Queued"];
+(* Inc5b (5.9 節の最後): すでに書いた普通のセルを後から機密にする。選んだセルを、尋ねてからその場で暗号化する *)
+iNBEDeclareButton[] := Button["選んだセルを機密にする", SourceVault`SourceVaultNBEncDeclare[ButtonNotebook[], "Confirm" -> True, "Notify" -> True], Method -> "Queued"];
 
 (* バーのセル。SourceVault を読み込んでいない環境では、静的な 1 行だけが出る *)
 iNBEBarCell[] := Cell[BoxData[DynamicBox[
@@ -1233,27 +1550,46 @@ iNBEBarCell[] := Cell[BoxData[DynamicBox[
   "DockedCell", CellTags -> $iNBEBarTag, CellFrameMargins -> {{8, 12}, {2, 2}}, Background -> GrayLevel[0.96]];
 iNBEBarCellQ[c_] := MatchQ[c, Cell[___, CellTags -> ($iNBEBarTag | {___, $iNBEBarTag, ___}), ___]];
 
+(* DockedCells の値に、機密セルのバーを置く (want が True) か外す。ほかのドッキングしたセル (公開・非公開のバッジなど) は触らない。
+   開いたノート (SourceVaultNBEncInstallBar) と閉じたファイル (移行・暗号化し直し、2026-12-09 Inc3) の両方が使う。
+   読めない形 (Cell 以外を含む一覧・FrontEndResource など) は変えない ("Had" -> Missing) *)
+iNBEDockedSplit[docked_] := Which[
+  docked === Inherited || docked === None || docked === {} || docked === $Failed, {{}, {}},
+  Head[docked] === Cell, {{docked}, {}},
+  MatchQ[docked, {{___Cell}, {___Cell}}], docked,
+  MatchQ[docked, {__Cell}], {docked, {}},
+  True, $Failed];
+iNBEDockedWithBar[docked_, want_] := Module[{sp = iNBEDockedSplit[docked], top, bottom, had},
+  If[sp === $Failed, Return[<|"Had" -> Missing["UnknownForm"], "Value" -> docked, "Changed" -> False|>]];
+  {top, bottom} = sp;
+  had = AnyTrue[Join[top, bottom], iNBEBarCellQ];
+  If[had === TrueQ[want], Return[<|"Had" -> had, "Value" -> docked, "Changed" -> False|>]];
+  top = DeleteCases[top, _?iNBEBarCellQ]; bottom = DeleteCases[bottom, _?iNBEBarCellQ];
+  If[TrueQ[want], top = Append[top, iNBEBarCell[]]];
+  <|"Had" -> had, "Value" -> Which[top === {} && bottom === {}, Inherited, bottom === {}, top, True, {top, bottom}], "Changed" -> True|>];
+
+(* 閉じたファイルを書き換えるときに、NBFileMapCells の "DockedCellsFunction" に渡す。結果は $iNBEFileBar に残す (Block の中で使う) *)
+iNBEFileBarFn[docked_] := With[{w = iNBEDockedWithBar[docked, True]},
+  $iNBEFileBar = Which[MissingQ[w["Had"]], "Skipped", w["Changed"], "Added", True, "Present"];
+  w["Value"]];
+iNBEFileBarStatus[m_] := If[AssociationQ[m] && KeyExistsQ[m, "DockedCellsChanged"] && StringQ[$iNBEFileBar], $iNBEFileBar, "NotSupported"];
+
 (* 置物・保留の置物のあるノートブックにバーを置く (無ければ外す)。ほかの DockedCells (公開・非公開のバッジなど) は触らない *)
-SourceVaultNBEncInstallBar[nb_NotebookObject] := Module[{info, n, m, docked, top, bottom, had, want, new},
+SourceVaultNBEncInstallBar[nb_NotebookObject] := Module[{info, n, m, u, docked, w, want},
   info = iNBENotebookTagInfo[nb];
   If[info === $Failed, Return[iNBEFail["NotebookUnreadable", "ノートブックのセルを読めませんでした (閉じられたか、FE が応えません)。"]]];
   n = Count[info, a_ /; a["Kind"] === "Encrypted"]; m = Count[info, a_ /; a["Kind"] === "Pending"];
-  iNBESetBarState[nb, <|"Encrypted" -> n, "Pending" -> m|>];
+  (* Inc5b: 宣言したが暗号化できていないセルがあれば、置物が無くてもバーを置く (数と理由を出す) *)
+  u = With[{x = iNBEDeclUnsealedIndices[nb]}, If[ListQ[x], Length[x], 0]];
+  iNBESetBarState[nb, <|"Encrypted" -> n, "Pending" -> m, "Unsealed" -> u|>];
   docked = Quiet @ Check[CurrentValue[nb, DockedCells], $Failed];
-  {top, bottom} = Which[
-    docked === Inherited || docked === None || docked === {} || docked === $Failed, {{}, {}},
-    Head[docked] === Cell, {{docked}, {}},
-    MatchQ[docked, {_List, _List}], docked,
-    ListQ[docked], {docked, {}},
-    True, {{}, {}}];
-  had = AnyTrue[Join[top, bottom], iNBEBarCellQ];
-  want = n + m > 0;
+  want = n + m + u > 0;
+  w = iNBEDockedWithBar[docked, want];
+  If[MissingQ[w["Had"]],
+    Return[iNBEFail["BarNotSet", "ノートブックの DockedCells が読めない形なので、バーを置きませんでした (置物それぞれの錠の表示から開けます)。"]]];
   (* 変わらないときはノートブックに触れない (「変更あり」にしない) *)
-  If[had === want, Return[<|"Status" -> If[want, "Present", "Absent"], "Encrypted" -> n, "Pending" -> m|>]];
-  top = DeleteCases[top, _?iNBEBarCellQ]; bottom = DeleteCases[bottom, _?iNBEBarCellQ];
-  If[want, top = Append[top, iNBEBarCell[]]];
-  new = Which[top === {} && bottom === {}, Inherited, bottom === {}, top, True, {top, bottom}];
-  If[Quiet @ Check[SetOptions[nb, DockedCells -> new]; True, False] =!= True,
+  If[! w["Changed"], Return[<|"Status" -> If[want, "Present", "Absent"], "Encrypted" -> n, "Pending" -> m|>]];
+  If[Quiet @ Check[SetOptions[nb, DockedCells -> w["Value"]]; True, False] =!= True,
     Return[iNBEFail["BarNotSet", "バーを置けませんでした (ノートブックの設定を書き換えられません)。"]]];
   <|"Status" -> If[want, "Installed", "Removed"], "Encrypted" -> n, "Pending" -> m|>];
 SourceVaultNBEncInstallBar[___] := iNBEFail["BadArguments", "SourceVaultNBEncInstallBar[nb] の形で、開いているノートブックを渡してください。"];
@@ -1275,11 +1611,11 @@ SourceVaultNBEncInstallBar[___] := iNBEFail["BadArguments", "SourceVaultNBEncIns
 $iNBEBackupKind = "SourceVaultNBEncBackup";
 $iNBEManifestName = "MANIFEST.json";
 $iNBEMigratedName = "MIGRATED.jsonl";
-$iNBEInputStyles = {"Input", "Code", "InputOnly"};
 $iNBEInventoryMarkers = {"\"confidential\"", "\"privacyLevel\"", "\"NBEnc\"", "\"dependent\""};
 (* 試験 (Memory の鍵ストア) だけが使う継ぎ目: BitLocker の状態の読み (ドライブ "E:" -> 数) と、パスのドライブ (一時フォルダの中に別のドライブを装う) *)
 If[! ValueQ[$iNBEBitLockerProbe], $iNBEBitLockerProbe = Automatic];
 If[! ValueQ[$iNBEDriveSeam], $iNBEDriveSeam = Automatic];
+If[! ValueQ[$iNBEFreeSpaceProbe], $iNBEFreeSpaceProbe = Automatic];
 
 iNBESha256Hex[b_ByteArray] := ToLowerCase[Hash[b, "SHA256", "HexString"]];
 iNBEFileShaHex[path_String] := With[{b = iNBEReadFileBytes[path]}, If[ByteArrayQ[b], iNBESha256Hex[b], $Failed]];
@@ -1287,8 +1623,17 @@ iNBEPathKey[p_String] := ToLowerCase[ExpandFileName[p]];
 iNBERunId[] := DateString[Now, {"Year", "Month", "Day", "T", "Hour", "Minute", "Second"}, TimeZone -> 0] <> "Z-" <>
   StringTake[StringDelete[CreateUUID[], "-"], 6];
 
+(* 一時ファイルのパス (2026-12-12、文書 16 の 11.36 節): ふだんは <パス>.tmp-<番号>-<8 桁>。それが Windows のパスの上限 (260 字、
+   終わりの NUL を含む) に近いときは、同じフォルダの短い名前 .nb.tmp-<8 桁> にする (同じフォルダなので名前の付け替えは効く)。
+   全部の写しで、置き場のパスが 246・252 字の 2 冊が、一時ファイルの名前 (+19 字) で上限を超えて CopyFailed になった。
+   短い名前も ".tmp-" と ".nb" を含むので、NBCleanupTmpFiles と試験の残りの確かめに拾われる *)
+$iNBEMaxTmpPathLength = 255;
+iNBETmpPathFor[path_String] := With[{r = StringTake[StringDelete[CreateUUID[], "-"], 8]},
+  With[{t = path <> ".tmp-" <> ToString[$ProcessID] <> "-" <> r},
+    If[StringLength[t] <= $iNBEMaxTmpPathLength, t, FileNameJoin[{DirectoryName[path], ".nb.tmp-" <> r}]]]];
+
 (* バイト列をそのまま書く (同じフォルダの一時ファイル → 名前の付け替え)。書いた長さを確かめる *)
-iNBEWriteBytesAtomic[path_String, b_ByteArray] := Module[{tmp = path <> ".tmp-" <> ToString[$ProcessID] <> "-" <> StringTake[StringDelete[CreateUUID[], "-"], 8], s, ok},
+iNBEWriteBytesAtomic[path_String, b_ByteArray] := Module[{tmp = iNBETmpPathFor[path], s, ok},
   Quiet @ CreateDirectory[DirectoryName[path], CreateIntermediateDirectories -> True];
   s = Quiet @ Check[OpenWrite[tmp, BinaryFormat -> True], $Failed];
   If[Head[s] =!= OutputStream, Return[$Failed]];
@@ -1337,6 +1682,20 @@ iNBEBitLockerFail[dest_String, s_] := iNBEFail["BackupVolumeNotProtected",
   "既存のファイルを暗号化する前のバックアップは、BitLocker で守られた USB に置きます (文書 16 の D11)。BitLocker を掛けた USB を挿して解錠し、その上のフォルダを渡してください。",
   <|"BitLockerProtection" -> s|>];
 
+(* 置き場の空き (バイト)。読めなければ Missing (そのときは確かめずに写し、書けなかったファイルを CopyFailed に数える)。2026-12-12 *)
+iNBEFreeBytes[p_String] := Module[{d = iNBEDriveOf[p], r, out},
+  If[d === None, Return[Missing["NotALocalVolume"]]];
+  If[iNBESeamQ[] && $iNBEFreeSpaceProbe =!= Automatic, Return[$iNBEFreeSpaceProbe[d]]];
+  r = Quiet @ Check[RunProcess[{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+      "[string](New-Object System.IO.DriveInfo('" <> d <> "\\')).AvailableFreeSpace"}], $Failed];
+  out = If[AssociationQ[r], StringTrim[ToString[Lookup[r, "StandardOutput", ""]]], ""];
+  If[StringMatchQ[out, DigitCharacter ..], FromDigits[out], Missing["Unknown"]]];
+iNBEFreeBytes[_] := Missing["NotALocalVolume"];
+iNBEGB[b_?NumericQ] := ToString[NumberForm[N[b/10^9], {Infinity, 2}]] <> " GB";
+iNBEGB[_] := "-";
+(* 写すファイルの合計に足す余裕: 2% か 200 MB の大きい方 (目録・一時ファイル・ファイルシステムの端数) *)
+iNBEBackupMargin[need_Integer] := Max[Ceiling[need/50], 200*10^6];
+
 (* ---- バックアップの目録 ---- *)
 iNBECommonDir[files_List] := Module[{ps = FileNameSplit[DirectoryName[#]] & /@ files, k = 0},
   While[k < Min[Length /@ ps] && SameQ @@ (ToLowerCase[#[[k + 1]]] & /@ ps), k++];
@@ -1383,12 +1742,28 @@ iNBEBackupFind[backups_List, abs_String, sha_String] := Module[{key = iNBEPathKe
   Which[badCopy, "BackupCopyMismatch", seen, "ChangedSinceBackup", True, "NotInBackup"]];
 
 (* ---- 移行の記録 (バックアップの置き場) ---- *)
+(* 移行の記録は、1 行に 1 つの JSON を UTF-8 のバイトで書く (2026-12-12、文書 16 の 11.39.11 節)。
+   それまでは ExportString の JSON (UTF-8 のバイトを 1 文字ずつ並べた文字列) を UTF-8 の口で書いていたので、日本語のパスが二重に符号化され、
+   ほかの道具 (エディタ・ImportByteArray・11.34.3 節の 10 番の式) では化けるか、読めなかった。今ある行は書き換えず、読む側が両方の形を読む *)
 iNBEAppendMigrated[dest_String, rec_Association] := TrueQ @ Quiet @ Check[
-  Module[{s = OpenAppend[FileNameJoin[{dest, $iNBEMigratedName}], CharacterEncoding -> "UTF-8"]},
-    WithCleanup[WriteString[s, ExportString[rec, "RawJSON", "Compact" -> True] <> "\n"], Close[s]]; True], False];
+  With[{b = ExportByteArray[iNBEJSONSafe[rec], "RawJSON", "Compact" -> True]},
+    If[! ByteArrayQ[b], False,
+      Module[{s = OpenAppend[FileNameJoin[{dest, $iNBEMigratedName}], BinaryFormat -> True]},
+        WithCleanup[BinaryWrite[s, Join[b, ByteArray[{10}]]], Close[s]]; True]]], False];
+(* 1 行を読む。新しい行は UTF-8 のバイトの JSON。古い行は、その JSON をもう一度 UTF-8 にしたもので、UTF-8 として読むと
+   0〜255 の文字だけになり、その文字をバイトに戻すと正しい UTF-8 になる (新しい行で 0〜255 の文字だけのもの、たとえば é は、バイトに戻すと UTF-8 にならない) *)
+iNBEMigratedLine[line_ByteArray] := Module[{t = Quiet @ Check[ByteArrayToString[line, "UTF-8"], $Failed], codes, x},
+  If[! StringQ[t] || StringTrim[t] === "", Return[$Failed]];
+  codes = ToCharacterCode[t];
+  If[Max[codes] <= 255 && Max[codes] >= 128 && StringQ[Quiet @ Check[FromCharacterCode[codes, "UTF-8"], $Failed]],
+    x = Quiet @ Check[ImportByteArray[ByteArray[codes], "RawJSON"], $Failed];
+    If[AssociationQ[x], Return[x]]];
+  x = Quiet @ Check[ImportByteArray[line, "RawJSON"], $Failed];
+  If[AssociationQ[x], x, $Failed]];
+iNBEMigratedLine[_] := $Failed;
 iNBEReadMigrated[dest_String] := Module[{b = iNBEReadFileBytes[FileNameJoin[{dest, $iNBEMigratedName}]]},
-  If[! ByteArrayQ[b], Return[{}]];
-  Select[Quiet[ImportString[#, "RawJSON"]] & /@ Select[StringSplit[ByteArrayToString[b, "UTF-8"], "\n"], StringTrim[#] =!= "" &], AssociationQ]];
+  If[! ByteArrayQ[b] || Length[b] === 0, Return[{}]];
+  Select[iNBEMigratedLine[ByteArray[#]] & /@ Select[SequenceSplit[Normal[b], {10}], Length[#] > 0 &], AssociationQ]];
 iNBEMigratedFor[recs_List, abs_String] := Select[recs, StringQ[Lookup[#, "Source", None]] && iNBEPathKey[#Source] === iNBEPathKey[abs] &];
 
 (* ---- 閉じたファイルを評価せずに読む (FileCells と同じ読み) ---- *)
@@ -1397,7 +1772,10 @@ iNBEHeldNotebook[bytes_ByteArray] := Module[{text},
   If[! StringQ[text], text = ByteArrayToString[bytes, "ISO8859-1"]];
   (* FE の書いた CR LF と「\ + 行末」の折り返し (wl-fe-saved-nb-crlf-wrapped-strings) *)
   text = StringReplace[text, "\r\n" -> "\n"];
-  With[{h = Quiet @ Check[ToExpression[text, InputForm, HoldComplete], $Failed]}, If[MatchQ[h, HoldComplete[___, _Notebook, ___]], h, $Failed]]];
+  (* 構文の誤りなら ToExpression 自身が $Failed を返す。Check で包まない: 包むと、記号を作るときの警告 (x::shdw など。カーネルに
+     同じ名前の記号がすでにあるときだけ出る) でも失敗になり、カーネルの状態しだいで「ノートブックでない」になる
+     (2026-12-12、文書 16 の 11.37 節: 本番の一覧のノートの 1 冊が、Global`x のあるカーネルでだけ読めなかった) *)
+  With[{h = Quiet[ToExpression[text, InputForm, HoldComplete]]}, If[MatchQ[h, HoldComplete[___, _Notebook, ___]], h, $Failed]]];
 iNBEHeldCellsList[held_HoldComplete] := FirstCase[held, Notebook[cs_List, ___] :> HoldComplete[cs], None, {1}];
 iNBEHeldLen[HoldComplete[l_List]] := Length[Unevaluated[l]];
 (* {HoldComplete[セル], CellPath} の一覧。CellPath は NBAccess の "CellPath" と同じ ({i}・{i, j}・..)。セルグループそのものは入れない *)
@@ -1410,8 +1788,22 @@ iNBEHeldEntries[hl : HoldComplete[_List], base_List] := Join @@ Table[
   {i, iNBEHeldLen[hl]}];
 iNBEHeldEntries[_, _] := {};
 iNBEHeldOpt[hc_HoldComplete, name_] := FirstCase[hc, Cell[___, (Rule | RuleDelayed)[name, v_], ___] :> HoldComplete[v], None, {1}];
-(* TaggingRules: 無ければ <||>、値に戻せない (データの構成子以外を含む) ときは None *)
-iNBEHeldTR[hc_HoldComplete] := With[{h = iNBEHeldOpt[hc, TaggingRules]}, Which[h === None, <||>, iNBEInertQ[h], iNBEAssoc[ReleaseHold[h]], True, None]];
+(* TaggingRules: 無ければ <||>、値に戻せない (データの構成子以外を含む) ときは None。
+   全体を値に戻せなくても、印の項目 ("claudecode"・"SourceVault") が値に戻せるなら、値に戻せる上位の項目だけを返す
+   (2026-12-12、文書 16 の 11.37 節: 本番の一覧で、印は読めるのに、ほかの項目の Automatic のせいで 164 セルが「読めない印」になり、
+   PL 0.95 以上の入力でない 61 セルが候補から漏れた)。印の項目そのものが値に戻せないときは、今までどおり None (読めない印) *)
+$iNBEMarkKeys = {"claudecode", "SourceVault"};
+iNBEHeldTR[hc_HoldComplete] := With[{h = iNBEHeldOpt[hc, TaggingRules]}, Which[h === None, <||>, iNBEInertQ[h], iNBEAssoc[ReleaseHold[h]], True, iNBEHeldTRDataKeys[h]]];
+iNBEHeldTRDataKeys[h_HoldComplete] := Module[{rules, kept, keys},
+  rules = Replace[h, {HoldComplete[Association[r___]] :> HoldComplete[{r}], HoldComplete[l : {___}] :> HoldComplete[l], _ -> None}];
+  If[rules === None, Return[None]];
+  (* 上位の項目は文字列の名前の規則に限る (それ以外が混じっていれば、形が分からないので None) *)
+  If[! MatchQ[rules, HoldComplete[{((Rule | RuleDelayed)[_String, _]) ...}]], Return[None]];
+  keys = Cases[rules, (Rule | RuleDelayed)[k_String, _] :> k, {2}];
+  kept = Cases[rules, (Rule | RuleDelayed)[k_String, v_] /; iNBEInertQ[HoldComplete[v]] :> {k, HoldComplete[v]}, {2}];
+  (* 印の項目が値に戻せない (= 落とされる) なら、読めない印 *)
+  If[Intersection[Complement[keys, kept[[All, 1]]], $iNBEMarkKeys] =!= {}, Return[None]];
+  Association[Rule @@@ ({#[[1]], ReleaseHold[#[[2]]]} & /@ kept)]];
 iNBEHeldUUID[hc_HoldComplete] := With[{h = iNBEHeldOpt[hc, ExpressionUUID]}, If[MatchQ[h, HoldComplete[_String]], ReleaseHold[h], Missing[]]];
 iNBEHeldBytes[hc_HoldComplete] := With[{b = Quiet @ Check[BinarySerialize[hc], $Failed]}, If[ByteArrayQ[b], Length[b], 0]];
 
@@ -1436,7 +1828,9 @@ iNBEClassify[c_Cell, bytes_Integer] := Module[{cc = iNBEClaudeTags[c], style = i
     pl < 0.95, <|"Kind" -> "Excluded", "Reason" -> "BelowTier1"|>,
     Lookup[cc, "plOrigin", None] === "Evaluation" && ! NumericQ[Lookup[cc, "privacyLevel", None]], <|"Kind" -> "Excluded", "Reason" -> "EvaluationOnly"|>,
     (role = iNBEStructuralRoleOf[c]) =!= None, <|"Kind" -> "Excluded", "Reason" -> "Structural"|>,
-    MemberQ[$iNBEInputStyles, style], <|"Kind" -> "Excluded", "Reason" -> "InputCell"|>,
+    (* 入力セル (D3)。PL と印の種類も返す: 一覧の View は、所有者が選べる入力セルとして並べる (2026-12-12、文書 16 の 11.39 節) *)
+    MemberQ[$iNBEInputStyles, style], <|"Kind" -> "Excluded", "Reason" -> "InputCell", "PrivacyLevel" -> pl,
+      "Mark" -> If[NumericQ[Lookup[cc, "privacyLevel", None]], "Number", "Confidential"]|>,
     bytes > $SourceVaultNBEncMaxBytes, <|"Kind" -> "Excluded", "Reason" -> "TooLarge"|>,
     True, <|"Kind" -> "Candidate", "PrivacyLevel" -> pl, "PLOrigin" -> iNBEMigOrigin[cc, style],
       (* 印の種類: 数の宣言 (所有者が PL を書いた) か、confidential -> True だけ (みなし 1.0)。振り分けの View で選び分ける *)
@@ -1453,7 +1847,7 @@ iNBEInvEntry[{hc_HoldComplete, path_List}] := Module[{tr = iNBEHeldTR[hc], style
   k = iNBEClassify[light, bytes];
   Join[k, <|"CellPath" -> path, "Style" -> style, "Bytes" -> bytes, "ExpressionUUID" -> iNBEHeldUUID[hc]|>]];
 
-iNBEInvFile[f_String] := Module[{b = iNBEReadFileBytes[f], sha, held, es, rows, cand, excl},
+iNBEInvFile[f_String] := Module[{b = iNBEReadFileBytes[f], sha, held, es, rows, cand, excl, inputs},
   If[! ByteArrayQ[b], Return[<|"Path" -> f, "Skipped" -> "ReadFailed"|>]];
   sha = iNBESha256Hex[b];
   (* 印の無いファイルは式にしない (大きいノートブックを読み込まない) *)
@@ -1464,9 +1858,13 @@ iNBEInvFile[f_String] := Module[{b = iNBEReadFileBytes[f], sha, held, es, rows, 
   rows = iNBEInvEntry /@ es;
   cand = KeyDrop[#, "Kind"] & /@ Select[rows, #Kind === "Candidate" &];
   excl = Counts[#["Reason"] & /@ Select[rows, #Kind === "Excluded" &]];
+  (* 所有者が View で選べば移す入力セル (D3: 入力の中身の PL は所有者の宣言で決まる。古い印は、宣言か評価の透かしかを見分けられない。
+     2026-12-12、文書 16 の 11.39 節)。大きすぎるものは入れない。"Excluded" の数 (InputCell) は今までどおり *)
+  inputs = KeyDrop[#, {"Kind", "Reason"}] & /@ Select[rows, Lookup[#, "Reason", None] === "InputCell" && With[{n = Lookup[#, "Bytes", None]}, IntegerQ[n] && n <= $SourceVaultNBEncMaxBytes] &];
   If[cand === {} && excl === <||> && Count[rows, _?(MemberQ[{"Encrypted", "Pending"}, #Kind] &)] === 0, Return[<|"Path" -> f, "Skipped" -> "NoMarks"|>]];
   <|"Path" -> f, "SHA256" -> sha, "Bytes" -> FileByteCount[f], "NotebookPrivate" -> iNBEHeldNotebookPrivateQ[held], "Cells" -> Length[es],
-    "Candidates" -> cand, "Excluded" -> excl, "Encrypted" -> Count[rows, _?(#Kind === "Encrypted" &)], "Pending" -> Count[rows, _?(#Kind === "Pending" &)]|>];
+    "Candidates" -> cand, "InputCandidates" -> inputs,
+    "Excluded" -> excl, "Encrypted" -> Count[rows, _?(#Kind === "Encrypted" &)], "Pending" -> Count[rows, _?(#Kind === "Pending" &)]|>];
 
 iNBEDefaultRoots[] := Select[{Quiet @ Check[Symbol[Identity["Global`$onWork"]], None], Quiet @ Check[Symbol[Identity["Global`$offWork"]], None]},
   StringQ[#] && DirectoryQ[#] &];
@@ -1493,19 +1891,23 @@ SourceVaultNBEncInventory[ps : {__String}, OptionsPattern[]] := Module[{files, n
   <|"Status" -> "OK", "Files" -> kept,
     "Totals" -> <|"Scanned" -> Length[files], "WithMarks" -> Length[kept],
       "CandidateFiles" -> Count[kept, _?(#Candidates =!= {} &)], "Candidates" -> Total[Length[#Candidates] & /@ kept],
+      "InputCandidates" -> Total[Length[Lookup[#, "InputCandidates", {}]] & /@ kept],
       "Excluded" -> Merge[Lookup[kept, "Excluded", {}], Total], "Encrypted" -> Total[Lookup[kept, "Encrypted", {}]],
       "Pending" -> Total[Lookup[kept, "Pending", {}]], "PrivateNotebooks" -> Count[kept, _?(TrueQ[#NotebookPrivate] &)]|>,
     "Skipped" -> skipped|>];
 SourceVaultNBEncInventory[___] := iNBEFail["BadArguments", "SourceVaultNBEncInventory[] か SourceVaultNBEncInventory[フォルダか .nb のパス] の形で渡してください。"];
 
 (* ---- バックアップ ---- *)
-iNBESelectionFiles[inv_Association] := Lookup[Select[Lookup[inv, "Files", {}], AssociationQ[#] && Lookup[#, "Candidates", {}] =!= {} &], "Path", {}];
+(* 振り分けの一覧なら候補のあるファイル、暗号化し直しの試しの結果 (SourceVaultNBEncRekey) なら書き換えるファイル *)
+iNBESelectionFiles[inv_Association] := If[ListQ[Lookup[inv, "PerFile", None]],
+  Lookup[Select[inv["PerFile"], AssociationQ[#] && Lookup[#, "Result", None] === "WouldRekey" &], "Path", {}],
+  Lookup[Select[Lookup[inv, "Files", {}], AssociationQ[#] && (Lookup[#, "Candidates", {}] =!= {} || Lookup[#, "InputCells", {}] =!= {}) &], "Path", {}]];
 
-Options[SourceVaultNBEncBackup] = {"Destination" -> None};
-SourceVaultNBEncBackup[inv_Association, opts : OptionsPattern[]] /; KeyExistsQ[inv, "Files"] :=
+Options[SourceVaultNBEncBackup] = {"Destination" -> None, "ProgressFunction" -> None};
+SourceVaultNBEncBackup[inv_Association, opts : OptionsPattern[]] /; (ListQ[Lookup[inv, "Files", None]] || ListQ[Lookup[inv, "PerFile", None]]) :=
   With[{fs = iNBESelectionFiles[inv]}, If[fs === {}, iNBEFail["NoFiles", "一覧に、候補のあるファイルがありません。"], SourceVaultNBEncBackup[fs, opts]]];
 SourceVaultNBEncBackup[files0_List, OptionsPattern[]] := Module[
-  {dest = OptionValue["Destination"], files, bl, base, stamp, dir, entries = {}, failed = {}, total = 0, m, b, h, rel, copy},
+  {dest = OptionValue["Destination"], pf = OptionValue["ProgressFunction"], files, bl, need, free, nf, f, base, stamp, dir, entries = {}, failed = {}, total = 0, m, b, h, rel, copy},
   If[! StringQ[dest] || StringTrim[dest] === "",
     Return[iNBEFail["DestinationRequired", "\"Destination\" に、BitLocker で守られた USB の上のフォルダを渡してください (例: \"E:\\\\SourceVaultNBBackup\")。"]]];
   dest = ExpandFileName[dest];
@@ -1517,12 +1919,23 @@ SourceVaultNBEncBackup[files0_List, OptionsPattern[]] := Module[
     Return[iNBEFail["SameVolume", "バックアップの置き場が、写すファイルと同じドライブです。BitLocker で守られた USB (別のドライブ) の上のフォルダを渡してください。"]]];
   bl = iNBEBitLockerStatus[dest];
   If[bl =!= 1, Return[iNBEBitLockerFail[dest, bl]]];
+  (* 空き (2026-12-12): 2 つのフォルダの全部 (約 24 GB) を写す決定のため、写し始める前に確かめる。読めなければ確かめない *)
+  need = Total[Replace[Quiet[FileByteCount /@ files], Except[_Integer] -> 0, {1}]];
+  free = iNBEFreeBytes[dest];
+  If[IntegerQ[free] && free < need + iNBEBackupMargin[need],
+    Return[iNBEFail["DestinationTooSmall", "バックアップの置き場 (" <> ToString[iNBEDriveOf[dest]] <> ") の空きが足りません (写すファイル " <> iNBEGB[need] <>
+      "・余裕 " <> iNBEGB[iNBEBackupMargin[need]] <> "・空き " <> iNBEGB[free] <> ")。空きのある BitLocker の USB を使うか、写すファイルを減らしてください。",
+      <|"NeedBytes" -> need, "FreeBytes" -> free|>]]];
   base = iNBECommonDir[files];
   stamp = iNBERunId[];
   dir = FileNameJoin[{dest, stamp}];
   If[! DirectoryQ[Quiet @ Check[CreateDirectory[dir, CreateIntermediateDirectories -> True], $Failed]],
     Return[iNBEFail["DestinationNotWritable", "バックアップの置き場にフォルダを作れませんでした。"]]];
+  nf = Length[files];
   Do[
+    (* 進みの知らせ (別のカーネルの回が progress.json に書く)。失敗しても写しは続ける *)
+    If[pf =!= None, Quiet @ Check[pf[i - 1, nf], Null]];
+    f = files[[i]];
     b = iNBEReadFileBytes[f];
     If[! ByteArrayQ[b], AppendTo[failed, <|"Path" -> f, "Reason" -> "ReadFailed"|>]; Continue[]];
     h = iNBESha256Hex[b];
@@ -1533,8 +1946,9 @@ SourceVaultNBEncBackup[files0_List, OptionsPattern[]] := Module[
     If[iNBEFileShaHex[copy] =!= h, AppendTo[failed, <|"Path" -> f, "Reason" -> "CopyMismatch"|>]; Quiet @ DeleteFile[copy]; Continue[]];
     AppendTo[entries, <|"Source" -> f, "Copy" -> rel, "SHA256" -> h, "Bytes" -> Length[b]|>];
     total += Length[b],
-    {f, files}];
+    {i, nf}];
   b = Null;
+  If[pf =!= None, Quiet @ Check[pf[nf, nf], Null]];
   m = <|"Kind" -> $iNBEBackupKind, "Version" -> 1, "Stamp" -> stamp, "CreatedAt" -> iNBENowUTC[], "Machine" -> ToString[$MachineName],
     "Base" -> If[StringQ[base], base, Null], "BitLockerProtection" -> bl, "Complete" -> True, "Files" -> entries, "Failed" -> failed|>;
   If[iNBEWriteManifest[dir, m] === $Failed,
@@ -1546,18 +1960,26 @@ SourceVaultNBEncBackup[files0_List, OptionsPattern[]] := Module[
 SourceVaultNBEncBackup[___] := iNBEFail["BadArguments", "SourceVaultNBEncBackup[{ファイル..}, \"Destination\" -> フォルダ] の形で渡してください。"];
 
 (* ---- 移行 ---- *)
-iNBEMigItem[e_Association] := Module[{p = Lookup[e, "Path", None], cells},
+iNBEMigItem[e_Association] := Module[{p = Lookup[e, "Path", None], cells, inputs = Lookup[e, "InputCells", {}]},
   cells = Which[
     ListQ[Lookup[e, "Cells", None]], e["Cells"],
     ListQ[Lookup[e, "Candidates", None]], Lookup[Select[e["Candidates"], AssociationQ], "CellPath", {}],
-    True, None];
-  If[! StringQ[p] || ! ListQ[cells] || ! AllTrue[cells, MatchQ[#, {__Integer?Positive}] &], Return[$Failed]];
-  <|"Path" -> ExpandFileName[p], "SHA256" -> With[{s = Lookup[e, "SHA256", None]}, If[StringQ[s], ToLowerCase[s], None]], "Cells" -> DeleteDuplicates[cells]|>];
+    True, If[ListQ[inputs] && inputs =!= {}, {}, None]];
+  (* "InputCells": 所有者が View で選んだ入力セル (2026-12-12、文書 16 の 11.39 節)。一覧の "InputCandidates" からは取らない (選ばれたものだけ) *)
+  If[! StringQ[p] || ! ListQ[cells] || ! ListQ[inputs] || ! AllTrue[Join[cells, inputs], MatchQ[#, {__Integer?Positive}] &], Return[$Failed]];
+  <|"Path" -> ExpandFileName[p], "SHA256" -> With[{s = Lookup[e, "SHA256", None]}, If[StringQ[s], ToLowerCase[s], None]],
+    "Cells" -> DeleteDuplicates[Join[cells, inputs]], "InputCells" -> DeleteDuplicates[inputs]|>];
 iNBEMigItem[_] := $Failed;
 
 (* NBFileMapCells が元のセルを渡して呼ぶ関数。置き換えるセルを返すか、Failure で断る (断るとファイル全体を変えない) *)
-iNBEMigCell[c_Cell, p_List, dry_] := Module[{k, enc, bytes},
-  k = iNBEClassify[c, With[{b = iNBECanonicalBytes[c]}, If[ByteArrayQ[b], Length[b], Infinity]]];
+iNBEMigCell[c_Cell, p_List, dry_, inputOK_ : False] := Module[{k, enc, bytes},
+  bytes = With[{b = iNBECanonicalBytes[c]}, If[ByteArrayQ[b], Length[b], Infinity]];
+  k = iNBEClassify[c, bytes];
+  (* 所有者が View で選んだ入力セル: 所有者の宣言 (Declared) として移す (D3。2026-12-12、文書 16 の 11.39 節)。
+     評価で付いた印だけの入力セル (EvaluationOnly) と、大きすぎるものは移さない *)
+  If[TrueQ[inputOK] && k["Kind"] === "Excluded" && k["Reason"] === "InputCell",
+    k = If[bytes > $SourceVaultNBEncMaxBytes, <|"Kind" -> "Excluded", "Reason" -> "TooLarge"|>,
+      <|"Kind" -> "Candidate", "PrivacyLevel" -> k["PrivacyLevel"], "PLOrigin" -> "Declared"|>]];
   Switch[k["Kind"],
     "Encrypted" | "Pending", Return[iNBEFail["AlreadyEncrypted", "このセルはすでに置物です。"]],
     "Unmarked", Return[iNBEFail["NotMarked", "このセルには機密の印がありません (一覧を作ったあとでファイルが変わったか、位置が違います)。"]],
@@ -1591,10 +2013,12 @@ iNBEMigrateOne[it_Association, dry_, dest_, backups_, index_, runId_String] := M
   gate = If[ListQ[backups], iNBEBackupFind[backups, abs, sha], "BackupNotChecked"];
   If[! dry && ! AssociationQ[gate], Return[res[gate]]];
   If[iNBEFileOpenInFEQ[abs], Return[res["NotebookIsOpen"]]];
-  Block[{$iNBEMigStash = <||>},
-    r = NBAccess`NBFileMapCells[abs, Association[Function[p, p -> Function[c, iNBEMigCell[c, p, dry]]] /@ it["Cells"]],
+  Block[{$iNBEMigStash = <||>, $iNBEFileBar = None},
+    r = NBAccess`NBFileMapCells[abs, Association[Function[p, With[{in = MemberQ[Lookup[it, "InputCells", {}], p]}, p -> Function[c, iNBEMigCell[c, p, dry, in]]]] /@ it["Cells"]],
       (* :PolicyWaiver: ACC-ELEVATED 移行は段 1 のセル (PL 0.95 以上) を置物に書き換えるので書き手の権限 1.0 が要る。定数で、呼び出し側からは上げられない。本番の前に D11 のバックアップの関所・BitLocker・nbcell の準備を確かめてある *)
-      "ExpectedSHA256" -> sha, "DryRun" -> dry, "AccessSpec" -> <|"AccessLevel" -> 1.0|>];
+      "ExpectedSHA256" -> sha, "DryRun" -> dry, "AccessSpec" -> <|"AccessLevel" -> 1.0|>,
+      (* Inc3: 開いたときに機密セルのバー (施錠中 [開く]) が出るように、同じ書き込みでノートの DockedCells に置く (開いたときに走る口は無い。2.3 節) *)
+      "DockedCellsFunction" -> iNBEFileBarFn];
     stash = $iNBEMigStash;
     Which[
       ! AssociationQ[r], res["MapFailed"],
@@ -1618,8 +2042,8 @@ iNBEMigrateOne[it_Association, dry_, dest_, backups_, index_, runId_String] := M
             Which[AssociationQ[w] && w["Status"] === "Written", idx["Written"]++, AssociationQ[w] && w["Status"] === "Exists", idx["Exists"]++, True, idx["Failed"]++]]],
             Values[stash]]];
         If[! iNBEAppendMigrated[dest, rec],
-          res["EncryptedRecordFailed", <|"Index" -> idx|>],
-          res["Encrypted", <|"Index" -> idx|>]]]]];
+          res["EncryptedRecordFailed", <|"Index" -> idx, "Bar" -> iNBEFileBarStatus[r]|>],
+          res["Encrypted", <|"Index" -> idx, "Bar" -> iNBEFileBarStatus[r]|>]]]]];
 
 Options[SourceVaultNBEncMigrate] = {"Backup" -> None, "DryRun" -> True, "MaxFiles" -> Infinity, "Index" -> Automatic, "AllowScript" -> False};
 SourceVaultNBEncMigrate[inv_Association, opts : OptionsPattern[]] /; KeyExistsQ[inv, "Files"] := SourceVaultNBEncMigrate[Lookup[inv, "Files", {}], opts];
@@ -1654,6 +2078,8 @@ SourceVaultNBEncMigrate[sel_List, OptionsPattern[]] := Module[
     "Backup" -> If[StringQ[dest], <|"Destination" -> dest, "BitLockerProtection" -> bl, "Backups" -> Length[backups]|>, "NotChecked"],
     "Index" -> If[dry, Missing["DryRun"], <|"On" -> index, "Written" -> Total[Lookup[Lookup[results, "Index", <||>], "Written", 0]],
       "Failed" -> Total[Lookup[Lookup[results, "Index", <||>], "Failed", 0]]|>],
+    (* Inc3: 移したノートのバー (Added = 置いた・Present = もうあった・Skipped = DockedCells が読めない形なので置かなかった) *)
+    "Bar" -> If[dry, Missing["DryRun"], Counts[Lookup[Select[results, KeyExistsQ[#, "Bar"] &], "Bar", {}]]],
     "Flags" -> <|"DropboxHistoryKeepsPlaintext" -> True, "BackupKeepsPlaintext" -> True|>,
     "Next" -> If[dry,
       "結果を見てから \"DryRun\" -> False で本番を行います。NotInBackup・ChangedSinceBackup のファイルは移しません (SourceVaultNBEncBackup で写せば移せます)。Refused は、そのファイルのどのセルも変えません。",
@@ -1734,6 +2160,424 @@ SourceVaultNBEncRestore[f_String, OptionsPattern[]] := Module[{dest = OptionValu
   <|"Status" -> "Restored", "Path" -> abs, "Cells" -> Length[Lookup[rec, "Cells", {}]],
     "Next" -> "機密セルは平文でファイルに戻りました (同期フォルダにも上がります)。"|>];
 SourceVaultNBEncRestore[___] := iNBEFail["BadArguments", "SourceVaultNBEncRestore[ファイル, \"Backup\" -> 置き場] の形で渡してください。"];
+
+(* 移したファイルの一覧 (2026-12-12、文書 16 の 11.39.11 節)。11.34.3 節の 10 番の式は、記録を Import "Text" と ImportString で読んでいた。
+   それでは、正しい UTF-8 の行の日本語のパスは $Failed になって黙って落ちる (版の履歴を消すファイルが一覧から漏れる)。記録の読み方を 1 つにする *)
+SourceVaultNBEncMigratedFiles[dest_String] := If[! DirectoryQ[dest],
+  iNBEFail["NotFound", "バックアップの置き場 (フォルダ) が見つかりません: SourceVaultNBEncMigratedFiles[\"D:\\\\NBEncBackup\"] の形で渡してください。"],
+  Union[Select[Lookup[#, "Source", None] & /@ Select[iNBEReadMigrated[ExpandFileName[dest]], Lookup[#, "Event", None] === "Migrated" &], StringQ]]];
+SourceVaultNBEncMigratedFiles[___] := iNBEFail["BadArguments", "SourceVaultNBEncMigratedFiles[バックアップの置き場] の形で渡してください。"];
+
+(* ------------------------------------------------------------
+   鍵の版の切り替え (2026-12-08、文書 16 の 11.4.4 節・Inc7)
+   鍵の組 nbcell の鍵を新しい版に替えたあと (SourceVaultRotateClassKeyPRF)、古い版で暗号化した置物を、中身を変えずに今の版で暗号化し直す。
+   変えるのは NBEnc の Payload・PayloadDigest・KeyVersion・KeyFingerprint と、表示の箱の手がかり (ハッシュの先頭) だけ。
+   CellUUID (論理パス "nbcell/<CellUUID>" と索引が使う)・PL・出どころ・スキーマ・説明・作った時刻・変えた時刻 (ModifiedAt)・
+   編集の時刻 (CellChangeTimes)・セルのほかのオプション (ExpressionUUID など) は変えない: 中身を編集したのではないので。
+   古い版の鍵を外すのは atrest の役目で、今の atrest は Inline の組の古い版を外さない (11.4.4 節)。この関数は鍵に触れるが、外さない。
+   既存のファイルを書き換えるので、本番は移行と同じ D11 の関所 (BitLocker で守られた置き場に、今のバイト列と同じ写しがあること) を通す
+   ------------------------------------------------------------ *)
+iNBECurrentKeyVersion[group_String] := Module[{s = Quiet @ Check[SourceVaultAtRestStatus[], $Failed], v},
+  If[! AssociationQ[s], Return[Missing["NoStatus"]]];
+  v = Lookup[iNBEAssoc[Lookup[iNBEAssoc[Lookup[s, "KeyGroups", <||>]], group, <||>]], "KeyVersion", Missing[]];
+  If[IntegerQ[v], v, Missing["NotInKeyring"]]];
+
+(* 閉じたファイルの、暗号文を持つ置物 (確かめに通るもの) の位置と鍵の版。式を評価しない。
+   <|"SHA256", "Rows" -> {<|"CellPath", "CellUUID", "PayloadDigest", "KeyVersion", "Check" (, "Light")|>..}, "Invalid"|>
+   か、読めない理由のコード (文字列)。"Light" (暗号文を含む TaggingRules だけのセル) は、withLight のとき、版が cur より古い置物にだけ付ける
+   (フォルダを渡されたときに、全部のファイルの暗号文をメモリに持たないため)。ファイルのバイト列は持たない (書いた結果が合わないときはバックアップの写しで戻す) *)
+iNBERekeyScan[abs_String, cur_Integer, withLight_ : False] := Module[{hit, b, sha, held, es, rows = {}, invalid = 0},
+  (* 置物の印の名前の無いファイルは、丸ごと読まない (フォルダを渡されたとき。Doctor の流し読みと同じ) *)
+  hit = Quiet @ Check[Block[{$CharacterEncoding = "ISO8859-1"}, FindList[abs, "\"NBEnc\"", 1]], $Failed];
+  If[! ListQ[hit], Return["ReadFailed"]];
+  If[hit === {}, Return[<|"SHA256" -> None, "Rows" -> {}, "Invalid" -> 0|>]];
+  b = iNBEReadFileBytes[abs];
+  If[! ByteArrayQ[b], Return["ReadFailed"]];
+  sha = iNBESha256Hex[b];
+  held = iNBEHeldNotebook[b];
+  If[held === $Failed, Return["NotANotebook"]];
+  es = iNBEHeldEntries[iNBEHeldCellsList[held], {}];
+  Scan[Function[e, Module[{hc = e[[1]], tr, light, v, raw},
+      tr = iNBEHeldTR[hc];
+      If[AssociationQ[tr] && tr =!= <||>,
+        light = iNBEWithTimes[Cell["", iNBEHeldStyle[hc], TaggingRules -> tr], iNBEHeldTimes[hc]];
+        If[SourceVaultNBEncPlaceholderQ[light],
+          v = Quiet @ Check[SourceVaultNBEncVerifyCell[light], $Failed];
+          raw = iNBERaw[light];
+          If[AssociationQ[v] && MemberQ[{"Verified", "Unverified"}, Lookup[v, "Status", None]],
+            AppendTo[rows, Join[<|"CellPath" -> e[[2]], "CellUUID" -> raw["CellUUID"], "PayloadDigest" -> Lookup[raw, "PayloadDigest", None],
+              "KeyVersion" -> Lookup[raw, "KeyVersion", None], "Check" -> v["Status"],
+              (* 2026-12-12: 鍵の組 (暗号化し直すのは nbcell だけ。段 2 の nbcell2 の行は、呼び出し側が外す) *)
+              "KeyGroup" -> Lookup[raw, "KeyGroup", None]|>,
+              If[TrueQ[withLight] && IntegerQ[Lookup[raw, "KeyVersion", None]] && raw["KeyVersion"] < cur, <|"Light" -> light|>, <||>]]],
+            invalid++]]]]], es];
+  b = Null;
+  <|"SHA256" -> sha, "Rows" -> rows, "Invalid" -> invalid|>];
+
+(* 暗号化し直すのは段 1 (nbcell) の置物だけ。段 2 (nbcell2) の置物の行は外す (2026-12-12、文書 16 の 11.40 節。
+   段 2 の版は替えない。行に鍵の組が無い (前の形の) 行は nbcell とみなす) *)
+iNBERekeyScanTier1[abs_String, cur_Integer, withLight_ : False] := With[{s = iNBERekeyScan[abs, cur, withLight]},
+  If[AssociationQ[s], Append[s, "Rows" -> Select[s["Rows"], Lookup[#, "KeyGroup", $iNBEGroup] === $iNBEGroup &]], s]];
+
+(* 置物の NBEnc を新しい暗号文に替えた記録。<|"Rec", "Digest", "KeyVersion"|> か Failure *)
+iNBERekeyRec[light_Cell, b_ByteArray] := Module[{e = iNBERaw[light], enc},
+  enc = SourceVaultAtRestEncodeBytes[b, $iNBEGroup, $iNBEGroup <> "/" <> e["CellUUID"],
+    "PL" -> e["PrivacyLevel"], "PLProvenance" -> e["PLOrigin"], "ClassId" -> "NotebookCell", "MediaType" -> $iNBEMediaType];
+  If[! AssociationQ[enc] || Lookup[enc, "Status", ""] =!= "Encrypted",
+    Return[If[FailureQ[enc], enc, iNBEFail["EncodeFailed", "暗号化し直せませんでした。セルは変えていません。"]]]];
+  <|"Rec" -> Join[e, <|"KeyVersion" -> enc["KeyVersion"], "KeyFingerprint" -> enc["KeyFingerprint"], "PayloadDigest" -> enc["Digest"],
+      "Payload" -> BaseEncode[enc["Bytes"]]|>],
+    "Digest" -> enc["Digest"], "KeyVersion" -> enc["KeyVersion"]|>];
+
+(* ファイルの中の置物 c の NBEnc と表示の手がかりだけを替える。ほかのオプションは、その場所のまま残す *)
+iNBERekeyApply[c_Cell, rec_Association] := Module[{tr, new, chk},
+  tr = iNBEAssoc[iNBECellOpt[c, TaggingRules, <||>]];
+  tr["SourceVault"] = Append[iNBEAssoc[Lookup[tr, "SourceVault", <||>]], "NBEnc" -> rec];
+  new = Replace[c, (Rule | RuleDelayed)[TaggingRules, _] -> (TaggingRules -> tr), {1}];
+  (* 箱は新しい暗号文から作り直す (2026-12-12): 手がかりと、手がかりから作るアイコンが変わる。見出しも今の形 (アイコン + PL) になる。
+     Input の置物は元のスタイルで決まる (4 つ目の引数 = 引用符を付けた CellUUID と InterpretationFunction)。CellUUID は変わらない *)
+  new = Replace[new, BoxData[b_] :> BoxData[b /. TemplateBox[{u_String, _, _String, ___}, tag_String /; tag === $iNBETemplateTag, ___] :>
+      iNBEPlaceholderBoxes[u, iNBEStaticLabel[Lookup[rec, "PrivacyLevel", None], Lookup[rec, "KeyGroup", None]], iNBEHintOfRec[rec],
+        Replace[Lookup[rec, "OriginalStyle", "Output"], Except[_String] -> "Output"]]], {1}];
+  chk = SourceVaultNBEncVerifyCell[new];
+  If[! AssociationQ[chk] || chk["Status"] =!= "Verified" || Lookup[iNBERaw[new], "PayloadDigest", None] =!= rec["PayloadDigest"],
+    Return[iNBEFail["PlaceholderCheckFailed", "暗号化し直した置物を確かめられませんでした。このファイルは変えていません。"]]];
+  new];
+
+(* NBFileMapCells に渡す関数: 読んだときと同じ置物 (CellUUID・暗号文のハッシュ) のときだけ替える *)
+iNBERekeyCellFn[uuid_String, digest_String, rec_Association] := Function[c,
+  If[Lookup[iNBERaw[c], "CellUUID", None] =!= uuid || Lookup[iNBERaw[c], "PayloadDigest", None] =!= digest,
+    iNBEFail["ChangedCell", "置物が、読んだときと違います。このファイルは変えていません。"],
+    iNBERekeyApply[c, rec]]];
+
+(* 書いたあとの確かめ (鍵なし): 置物の数が同じで、替えた置物が新しいハッシュ・今の版で、確かめに通る *)
+iNBERekeyPostCheck[abs_String, nBefore_Integer, done_List, cur_Integer] := Module[{fc = SourceVaultNBEncFileCells[abs, "IncludeCells" -> True], got},
+  If[! AssociationQ[fc] || fc["Status"] =!= "OK" || fc["Count"] =!= nBefore || fc["DuplicateUUIDs"] =!= {}, Return[False]];
+  got = Association[(#CellUUID -> #) & /@ fc["Cells"]];
+  AllTrue[done, Function[d, With[{g = Lookup[got, d["CellUUID"], None]},
+    AssociationQ[g] && g["PayloadDigest"] === d["Digest"] && g["KeyVersion"] === cur &&
+      Lookup[SourceVaultNBEncVerifyCell[g["Cell"]], "Status", None] === "Verified"]]]];
+
+(* Doctor の走査の結果から、古い版の置物のあったファイル (と、鍵の版をまだ数えていない前の版の結果で置物のあったファイル) *)
+iNBERekeyFilesFromScan[cur_Integer] := Module[{c = With[{p = iNBEDocPath["cache.json"]}, If[StringQ[p], iNBEReadJSON[p], None]], es},
+  If[! AssociationQ[c] || ! AssociationQ[Lookup[c, "Files", None]],
+    Return[iNBEFail["NoScan", "Doctor の走査の結果がありません。SourceVaultNBEncDoctorScanStart[] で調べるか、フォルダか .nb のパスを渡してください: SourceVaultNBEncRekey[dir]。"]]];
+  es = Select[Values[c["Files"]], AssociationQ[#] && StringQ[Lookup[#, "Path", None]] && AssociationQ[Lookup[#, "Result", None]] &];
+  Lookup[Select[es, Function[e, With[{r = e["Result"]},
+      iNBEDocNeedsVersionsQ[r] ||
+        AnyTrue[Keys[iNBEAssocOr[Lookup[r, "KeyVersions", <||>]]], Function[k, ! StringMatchQ[k, DigitCharacter ..] || FromDigits[k] < cur]]]]], "Path", {}]];
+
+iNBERekeyPerFile[p_Association] := KeyTake[p, {"Path", "Result", "Cells", "Placeholders", "Invalid", "Versions", "Backup", "Index", "Bar"}];
+
+(* D11 の確かめの結果を、ファイルごとの行に書く名前に *)
+iNBERekeyGateName[g_] := If[AssociationQ[g], "Found", g];
+
+Options[SourceVaultNBEncRekey] = {"Backup" -> None, "DryRun" -> True, "MaxFiles" -> Infinity, "MaxCells" -> 2000, "Index" -> Automatic, "AllowScript" -> False, "AskAgain" -> False};
+SourceVaultNBEncRekey[opts : OptionsPattern[]] := Module[{cur = iNBECurrentKeyVersion[$iNBEGroup], files},
+  If[! IntegerQ[cur], Return[iNBEFail["NotReady", "鍵の組 nbcell が台帳にありません (暗号化したセルがまだ無いか、台帳を読めません)。暗号化し直すものはありません。"]]];
+  files = iNBERekeyFilesFromScan[cur];
+  (* 走査のあとで消えたファイルは外す *)
+  If[ListQ[files], files = Select[files, FileExistsQ]];
+  Which[
+    FailureQ[files], files,
+    files === {}, <|"Status" -> "NothingToDo", "KeyVersion" -> cur, "Files" -> 0, "Source" -> "DoctorScan",
+      "Next" -> "Doctor の走査の結果に、古い版の置物はありません。走査が古ければ SourceVaultNBEncDoctorScanStart[] で調べ直してください。"|>,
+    True, Append[SourceVaultNBEncRekey[files, opts], "Source" -> "DoctorScan"]]];
+SourceVaultNBEncRekey[p_String, opts : OptionsPattern[]] := SourceVaultNBEncRekey[{p}, opts];
+SourceVaultNBEncRekey[ps : {__String}, OptionsPattern[]] := Module[
+  {dry = TrueQ[OptionValue["DryRun"]], dest = OptionValue["Backup"], nmax = OptionValue["MaxFiles"], cmax = OptionValue["MaxCells"], cur, files, plans,
+   sel = {}, deferred = 0, ncell = 0, bl = Missing["NotChecked"], backups = None, backupInfo, jobs, sts, r, res, okQ, index, runId, out, desc, totals, rekeyed},
+  (* 本番は、台帳を読む前に、FE の外 (台本) からの呼び出しを断る *)
+  If[! dry && ! TrueQ[$Notebooks] && ! TrueQ[OptionValue["AllowScript"]] && ! iNBESeamQ[],
+    Return[iNBEFail["RunInFrontEnd", "本番の暗号化し直しは、所有者の FE のノートブックで評価してください (キーに触れるのと、開いているノートブックを書き換えないために、FE の一覧を確かめます)。"]]];
+  cur = iNBECurrentKeyVersion[$iNBEGroup];
+  If[! IntegerQ[cur], Return[iNBEFail["NotReady", "鍵の組 nbcell が台帳にありません (暗号化したセルがまだ無いか、台帳を読めません)。暗号化し直すものはありません。"]]];
+  If[! AllTrue[ps, DirectoryQ[#] || FileExistsQ[#] &],
+    Return[iNBEFail["NotFound", "渡した場所のうち " <> ToString[Count[ps, _?(! (DirectoryQ[#] || FileExistsQ[#]) &)]] <> " 件が見つかりません。"]]];
+  files = DeleteDuplicatesBy[Join @@ (iNBENotebookFiles[ExpandFileName[#]] & /@ ps), iNBEPathKey];
+  If[! (IntegerQ[cmax] && cmax > 0), cmax = 2000];
+  (* ファイルごとの計画 (鍵なし。暗号文もバイト列も持たない) *)
+  plans = Function[f, Module[{s = iNBERekeyScanTier1[f, cur, False], old, uu},
+      If[StringQ[s], Return[<|"Path" -> f, "Result" -> s, "Cells" -> 0|>, Module]];
+      old = Select[s["Rows"], IntegerQ[#KeyVersion] && #KeyVersion < cur &];
+      uu = Lookup[s["Rows"], "CellUUID", {}];
+      <|"Path" -> f, "SHA256" -> s["SHA256"], "Cells" -> Length[old],
+        "Placeholders" -> Length[s["Rows"]], "Invalid" -> s["Invalid"],
+        "Versions" -> iNBEDocVersionCounts[Lookup[s["Rows"], "KeyVersion", {}]],
+        "Result" -> Which[! DuplicateFreeQ[uu], "DuplicateUUIDs", old === {}, "UpToDate", True, "WouldRekey"]|>]] /@ files;
+  totals[ps0_] := Counts[Lookup[ps0, "Result", {}]];
+  (* D11: 書き換えるファイルは、BitLocker で守られた置き場に、今のバイト列と同じ写しがあること (移行と同じ関所)。試しでは、渡されたときだけ調べる *)
+  If[StringQ[dest],
+    dest = ExpandFileName[dest];
+    bl = iNBEBitLockerStatus[dest];
+    backups = iNBELoadBackups[dest];
+    plans = Function[p, If[p["Result"] === "WouldRekey", Append[p, "Backup" -> iNBERekeyGateName[iNBEBackupFind[backups, p["Path"], p["SHA256"]]]], p]] /@ plans];
+  backupInfo = If[StringQ[dest], <|"Destination" -> dest, "BitLockerProtection" -> bl, "Backups" -> Length[backups]|>, "NotChecked"];
+  If[dry || NoneTrue[plans, #Result === "WouldRekey" &],
+    Return[<|"Status" -> Which[dry && AnyTrue[plans, #Result === "WouldRekey" &], "DryRun", dry, "DryRun", True, "NothingToDo"],
+      "KeyVersion" -> cur, "Files" -> Length[files], "Totals" -> totals[plans],
+      "Cells" -> <|"WouldRekey" -> Total[Lookup[Select[plans, #Result === "WouldRekey" &], "Cells", {}]]|>,
+      "PerFile" -> (iNBERekeyPerFile /@ plans), "Backup" -> backupInfo,
+      "Next" -> If[AnyTrue[plans, #Result === "WouldRekey" &],
+        "結果を見てから、書き換えるファイルを BitLocker で守られた USB へ写し (SourceVaultNBEncBackup[この結果, \"Destination\" -> 置き場]。文書 16 の D11)、" <>
+          "\"Backup\" -> 置き場, \"DryRun\" -> False で本番を行います (所有者の FE で評価。窓 1 回 + PIN + タッチ 1 回で、古い版の置物をまとめて復号し、今の版で暗号化し直します。中身・CellUUID・編集の時刻は変えません)。" <>
+          "DuplicateUUIDs は同じ CellUUID の置物が 2 つあるファイルで、書き換えません (置物を写したセルを、片方消してから)。",
+        "古い版の置物はありません。"]|>]];
+  If[! StringQ[dest],
+    Return[iNBEFail["BackupRequired", "本番の暗号化し直しには \"Backup\" -> バックアップの置き場 (SourceVaultNBEncBackup の \"Destination\" と同じフォルダ) が要ります (文書 16 の D11)。" <>
+      "試しの結果を SourceVaultNBEncBackup[結果, \"Destination\" -> 置き場] に渡すと、書き換えるファイルだけを写します。"]]];
+  If[bl =!= 1, Return[iNBEBitLockerFail[dest, bl]]];
+  If[backups === {}, Return[iNBEFail["BackupMissing", "バックアップの置き場に、読めるバックアップがありません。先に SourceVaultNBEncBackup で写してください。"]]];
+  If[! TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ[$iNBEGroup], False]],
+    Return[iNBEFail["NotReady", "鍵の組 nbcell の準備 (鍵・紙の回復・訓練) が済んでいません。新しい版の鍵を作ったあとの SourceVaultRecoveryDrill[] を済ませてください。"]]];
+  (* 今回まわす冊: 写しの無いファイル・開いているファイルは外す。冊は分けない (1 冊の置物は全部まとめて替える) *)
+  plans = Function[p, Which[
+      p["Result"] =!= "WouldRekey", p,
+      p["Backup"] =!= "Found", Append[p, "Result" -> p["Backup"]],
+      iNBEFileOpenInFEQ[p["Path"]], Append[p, "Result" -> "NotebookIsOpen"],
+      (IntegerQ[nmax] && Length[sel] >= nmax) || (sel =!= {} && ncell + p["Cells"] > cmax), deferred++; Append[p, "Result" -> "Deferred"],
+      True, AppendTo[sel, p["Path"]]; ncell += p["Cells"]; p]] /@ plans;
+  (* 選んだ冊だけ、古い版の置物の暗号文を読み直す。読んだあとで変わったファイルは外す *)
+  plans = Function[p, If[! MemberQ[sel, p["Path"]], p,
+      With[{s = iNBERekeyScanTier1[p["Path"], cur, True]},
+        Which[
+          StringQ[s], Append[p, "Result" -> s],
+          s["SHA256"] =!= p["SHA256"], Append[p, "Result" -> "ChangedSinceRead"],
+          True, Append[p, "Old" -> Select[s["Rows"], KeyExistsQ[#, "Light"] &]]]]]] /@ plans;
+  sel = Lookup[Select[plans, MemberQ[sel, #Path] && #Result === "WouldRekey" &], "Path", {}];
+  If[sel === {},
+    Return[<|"Status" -> "NothingToDo", "KeyVersion" -> cur, "Files" -> Length[files], "Totals" -> totals[plans], "Deferred" -> deferred,
+      "PerFile" -> (iNBERekeyPerFile /@ plans), "Backup" -> backupInfo,
+      "Next" -> "書き換えられるファイルがありません。NotInBackup・ChangedSinceBackup は SourceVaultNBEncBackup で写してから、NotebookIsOpen は閉じてから、もう一度評価してください。"|>]];
+  (* まとめて 1 回だけ尋ねて復号する *)
+  jobs = Join @@ (Function[p, Append[#, "Path" -> p["Path"]] & /@ p["Old"]] /@ Select[plans, MemberQ[sel, #Path] &]);
+  sts = iNBEStructure[#Light] & /@ jobs;
+  desc = "鍵の版の切り替え: " <> ToString[Length[sel]] <> " 冊・" <> ToString[Length[jobs]] <> " セルを、鍵の組 nbcell の版 " <> ToString[cur] <>
+    " で暗号化し直します (中身は変えず、表示もしません)";
+  r = SourceVaultAtRestDecodeBytes[Lookup[sts, "Bytes"], ($iNBEGroup <> "/" <> #) & /@ Lookup[sts, "UUID"],
+    "Purpose" -> "nbcell-edit", "Description" -> desc, "AskAgain" -> TrueQ[OptionValue["AskAgain"]]];
+  If[! AssociationQ[r], Return[If[FailureQ[r], r, iNBEFail["DecodeFailed", "復号できませんでした。何も変えていません。"]]]];
+  res = Lookup[r, "Results", {}];
+  If[Length[res] =!= Length[jobs] || Lookup[r, "Decoded", 0] === 0,
+    Return[With[{ff = FirstCase[res, _Failure, None]}, If[FailureQ[ff], ff, iNBEFail["DecodeFailed", "復号できませんでした。何も変えていません。"]]]]];
+  (* 復号できて、平文が Cell 式で、置物が確かめに通る (MAC の鍵が無かった機では、復号のときに取り込まれた鍵で確かめ直す) *)
+  okQ = MapThread[Function[{j, b}, ByteArrayQ[b] && MatchQ[iNBEDeserialize[b], _Cell] &&
+      (j["Check"] === "Verified" || Lookup[SourceVaultNBEncVerifyCell[j["Light"]], "Status", None] === "Verified")], {jobs, res}];
+  index = Switch[OptionValue["Index"], True, True, False, False, _, TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ["nbindex"], False]]];
+  runId = iNBERunId[];
+  out = Function[p, If[! MemberQ[sel, p["Path"]], p,
+      Module[{ks = Flatten[Position[jobs, j_ /; j["Path"] === p["Path"], {1}, Heads -> False]], recs, fns, m, done, gate,
+              idx = <|"Written" -> 0, "Exists" -> 0, "Failed" -> 0|>},
+        If[! AllTrue[okQ[[ks]], TrueQ], Return[Append[p, "Result" -> "DecodeFailed"], Module]];
+        recs = iNBERekeyRec[jobs[[#, "Light"]], res[[#]]] & /@ ks;
+        If[! AllTrue[recs, AssociationQ], Return[Append[p, "Result" -> "EncodeFailed"], Module]];
+        fns = Association[MapThread[Function[{k, rc}, jobs[[k, "CellPath"]] -> iNBERekeyCellFn[jobs[[k, "CellUUID"]], jobs[[k, "PayloadDigest"]], rc["Rec"]]], {ks, recs}]];
+        m = Block[{$iNBEFileBar = None},
+          With[{mm = NBAccess`NBFileMapCells[p["Path"], fns, "ExpectedSHA256" -> p["SHA256"], "DryRun" -> False,
+            (* :PolicyWaiver: ACC-ELEVATED 暗号化し直しは段 1 の置物 (PL 0.95 以上) の暗号文を書き換えるので書き手の権限 1.0 が要る。定数で、呼び出し側からは上げられない。中身は変えず、本番の前に D11 のバックアップの関所を通し、書く前に読んだときのハッシュを確かめ、書いた後に確かめて合わなければバックアップの写しで戻す *)
+            "AccessSpec" -> <|"AccessLevel" -> 1.0|>,
+            (* Inc3: バーの無いノート (バーを入れる前に移したもの) にも、同じ書き込みでバーを置く *)
+            "DockedCellsFunction" -> iNBEFileBarFn]},
+            If[AssociationQ[mm], Append[mm, "Bar" -> iNBEFileBarStatus[mm]], mm]]];
+        If[! AssociationQ[m] || m["Status"] =!= "OK",
+          Return[Append[p, "Result" -> If[AssociationQ[m], ToString[Lookup[m, "Reason", "MapFailed"]], "MapFailed"]], Module]];
+        done = MapThread[<|"CellUUID" -> jobs[[#1, "CellUUID"]], "Digest" -> #2["Digest"], "Plain" -> #1|> &, {ks, recs}];
+        If[! iNBERekeyPostCheck[p["Path"], p["Placeholders"] + p["Invalid"], done, cur],
+          (* 書いた結果が合わない: バックアップの写し (読んだときと同じハッシュ) で戻す *)
+          gate = iNBEBackupFind[backups, p["Path"], p["SHA256"]];
+          Return[Append[p, "Result" -> If[AssociationQ[gate] && iNBERestoreBytes[p["Path"], gate["CopyPath"], p["SHA256"]] === True,
+            "VerifyFailedRestored", "VerifyFailedRestoreFailed"]], Module]];
+        (* 索引: 新しいハッシュの断片を書き (キーは要らない)、I0 を読み直す。古いハッシュの断片は、区画のまとめ (DropAbsent) で落ちる *)
+        If[index && Length[DownValues[SourceVault`SourceVaultNBIndexWriteShard]] > 0,
+          With[{fc = SourceVaultNBEncFileCells[p["Path"], "IncludeCells" -> True]},
+            Scan[Function[d, With[{ph = SelectFirst[Lookup[fc, "Cells", {}], #CellUUID === d["CellUUID"] &, None]},
+                With[{w = If[AssociationQ[ph],
+                    Quiet @ Check[SourceVault`SourceVaultNBIndexWriteShard[iNBERestoreTimes[iNBEDeserialize[res[[d["Plain"]]]], ph["Cell"]], ph["Cell"]], $Failed], $Failed]},
+                  Which[AssociationQ[w] && w["Status"] === "Written", idx["Written"]++, AssociationQ[w] && w["Status"] === "Exists", idx["Exists"]++, True, idx["Failed"]++]]]],
+              done]];
+          If[Length[DownValues[SourceVault`SourceVaultNBIndexNoteNotebook]] > 0, Quiet @ Check[SourceVault`SourceVaultNBIndexNoteNotebook[p["Path"]], Null]]];
+        Join[p, <|"Result" -> "Rekeyed", "Index" -> idx, "Bar" -> Lookup[m, "Bar", "NotSupported"], "SHA256After" -> Lookup[m, "SHA256After", Missing[]]|>]]]] /@ plans;
+  res = Null; jobs = Null; sts = Null;
+  rekeyed = Total[Lookup[Select[out, #Result === "Rekeyed" &], "Cells", {}]];
+  iNBEMigJournal[<|"Event" -> "Rekey", "RunId" -> runId, "KeyVersion" -> cur, "Files" -> Length[sel], "Results" -> totals[out], "Cells" -> rekeyed,
+    "Ids" -> Association[iNBENotebookId[#Path] -> #Result & /@ Select[out, MemberQ[sel, #Path] &]]|>];
+  <|"Status" -> "Done", "RunId" -> runId, "KeyVersion" -> cur, "Files" -> Length[files], "Totals" -> totals[out],
+    "Cells" -> <|"Rekeyed" -> rekeyed|>, "Deferred" -> deferred, "PerFile" -> (iNBERekeyPerFile /@ out), "Backup" -> backupInfo,
+    "Index" -> <|"On" -> index, "Written" -> Total[Lookup[Lookup[Select[out, #Result === "Rekeyed" &], "Index", <||>], "Written", 0]],
+      "Failed" -> Total[Lookup[Lookup[Select[out, #Result === "Rekeyed" &], "Index", <||>], "Failed", 0]]|>,
+    (* Inc3: 書き直したノートの帯 (Added = 置いた・Present = もうあった・Skipped = DockedCells が読めない形) *)
+    "Bar" -> Counts[Lookup[Select[out, #Result === "Rekeyed" && KeyExistsQ[#, "Bar"] &], "Bar", {}]],
+    "Method" -> Lookup[r, "Method", Null],
+    "Next" -> StringJoin[
+      If[deferred > 0, "残りが " <> ToString[deferred] <> " 冊あります。もう一度評価すると続きを回します。", ""],
+      "索引の古い断片は、SourceVaultNBIndexScan[] を済ませてから SourceVaultNBIndexMerge[\"DropAbsent\" -> True, \"Rekey\" -> True] で落とし、区画を今の版で書き直します。" <>
+      "そのあと SourceVaultNBEncDoctorScanStart[] で、古い版の置物が残っていないことを確かめます。" <>
+      "古い版の鍵は、そのあと SourceVaultNBEncPurgeOldKeys[] (試し) で外せるかを確かめてから外します (文書 16 の 11.17 節)。"]|>];
+SourceVaultNBEncRekey[___] := iNBEFail["BadArguments", "SourceVaultNBEncRekey[] か SourceVaultNBEncRekey[フォルダか .nb のパス] の形で渡してください。"];
+
+(* ------------------------------------------------------------
+   古い版の鍵を外す (Inc7、2026-12-09 所有者の決定「外す道を作る」。文書 16 の 11.17 節)
+   atrest の SourceVaultAtRestPurgeRetiredKeys は、暗号文をファイルでなくセルや索引に置く組 (nbcell・nbindex) の古い版を、
+   自分では数えられないので外さない。ここで版ごとに数えて ("InlineUsage" で渡し)、数え終わっていて 0 の版だけを外させる。
+     - nbcell: 2 つのフォルダの .nb を、Doctor の走査の結果 (cache.json) と、今の大きさ・更新時刻で照らす (ファイルは読まない)。
+       1 冊でも照らせない (走査のあとで変わった・まだ調べていない・読めなかった)、確かめに通らない置物・版の読めない印がある、
+       なら数え終わっていない扱い。確かめに通らない置物を直す道 (古い写しから戻す) には古い版の鍵が要りうるので、先に直してもらう。
+     - nbindex: 索引の断片と区画のファイルを、見出しの版ごとに数える (SourceVaultNBIndexStatus["KeyVersions" -> True])。
+     - 外すと、暗号化し直す前に取った USB の写しの古い版の置物は読めなくなる。D11 の趣旨 (いつでも読める写しから戻せる) を保つため、
+       nbcell の版を外す本番は、置物のあるすべての .nb に、今のファイルと同じ写しが BitLocker の置き場にあることを求める (私の判断)。
+   ------------------------------------------------------------ *)
+$iNBEPurgeGroups = {"nbcell", "nbindex"};
+iNBEIntOr0[x_] := If[IntegerQ[x], x, 0];
+
+iNBEPurgeCellEvidence[] := Module[{roots = iNBEDefaultRoots[], c, cache, files, notCur = 0, notRead = 0, unread = 0, invalid = 0, use = {}, withPh = {}},
+  If[roots === {}, Return[<|"Complete" -> False, "Reason" -> "NoRoots", "Files" -> 0|>]];
+  c = With[{p = iNBEDocPath["cache.json"]}, If[StringQ[p], iNBEReadJSON[p], None]];
+  cache = If[AssociationQ[c] && AssociationQ[Lookup[c, "Files", None]], c["Files"], None];
+  If[cache === None, Return[<|"Complete" -> False, "Reason" -> "NoScan", "Files" -> 0|>]];
+  files = DeleteDuplicatesBy[Join @@ (iNBENotebookFiles /@ roots), iNBEPathKey];
+  Scan[Function[f, Module[{o = Lookup[cache, iNBEPathKey[f], None], r},
+      r = If[AssociationQ[o], Lookup[o, "Result", None], None];
+      Which[
+        (* 走査の結果が無い・古い版の走査・時間の予算で読めなかった・走査のあとで変わった・版をまだ数えていない *)
+        ! AssociationQ[r] || Lookup[o, "Version", None] =!= $iNBEDocVersion || TrueQ[Lookup[o, "Stale", False]] ||
+            Lookup[o, "Size", None] =!= Quiet[Check[FileByteCount[f], None]] || Lookup[o, "MTime", None] =!= iNBEDocMTime[f] || iNBEDocNeedsVersionsQ[r],
+          notCur++,
+        MemberQ[{"ReadFailed", "NotANotebook", "TooLargeToScan"}, Lookup[r, "Skipped", None]], notRead++,
+        True,
+          unread += iNBEIntOr0[Lookup[r, "Unreadable", 0]];
+          invalid += Length[Replace[Lookup[r, "Invalid", {}], Except[_List] -> {}]];
+          AppendTo[use, iNBEAssocOr[Lookup[r, "KeyVersions", <||>]]];
+          If[iNBEIntOr0[Lookup[r, "Verified", 0]] + iNBEIntOr0[Lookup[r, "Unverified", 0]] > 0, AppendTo[withPh, f]]]]], files];
+  use = KeySort[Merge[use, Total]];
+  <|"Complete" -> (notCur === 0 && notRead === 0 && invalid === 0 && unread === 0 && ! KeyExistsQ[use, "Unknown"]),
+    "Reason" -> Which[notCur > 0, "ScanNotCurrent", notRead > 0, "FilesNotRead", invalid > 0, "InvalidPlaceholders",
+      unread > 0 || KeyExistsQ[use, "Unknown"], "UnreadableMarks", True, None],
+    "Files" -> Length[files], "NotCurrent" -> notCur, "NotRead" -> notRead, "Invalid" -> invalid, "Unreadable" -> unread,
+    "Usage" -> use, "WithPlaceholders" -> withPh|>];
+
+iNBEPurgeIndexEvidence[] := Module[{s},
+  If[Length[DownValues[SourceVault`SourceVaultNBIndexStatus]] === 0, Return[<|"Complete" -> False, "Reason" -> "IndexNotLoaded", "Files" -> 0|>]];
+  s = Quiet @ Check[SourceVault`SourceVaultNBIndexStatus["KeyVersions" -> True], $Failed];
+  If[! AssociationQ[s] || ! AssociationQ[Lookup[s, "KeyVersions", None]], Return[<|"Complete" -> False, "Reason" -> "IndexStatusFailed", "Files" -> 0|>]];
+  With[{u = s["KeyVersions"], stray = iNBEIntOr0[Lookup[s, "StrayFiles", 0]]},
+    <|"Complete" -> (! KeyExistsQ[u, "Unknown"] && stray === 0),
+      "Reason" -> Which[KeyExistsQ[u, "Unknown"], "UnreadableIndexFiles", stray > 0, "StrayIndexFiles", True, None],
+      "Files" -> iNBEIntOr0[Lookup[s, "Shards", 0]] + iNBEIntOr0[Lookup[s, "Segments", 0]], "Stray" -> stray, "Usage" -> u|>]];
+
+(* 置物のある .nb ごとに、今のファイルと同じ写しが置き場にあるか (D11 の確かめと同じ iNBEBackupFind) *)
+iNBEPurgeBackupCheck[dest_String, files_List] := Module[{bl = iNBEBitLockerStatus[dest], backups = iNBELoadBackups[dest], per},
+  per = If[backups === {}, ConstantArray["NotInBackup", Length[files]],
+    Function[f, With[{sha = iNBEFileShaHex[f]}, If[StringQ[sha], iNBERekeyGateName[iNBEBackupFind[backups, f, sha]], "ReadFailed"]]] /@ files];
+  <|"Destination" -> dest, "BitLockerProtection" -> bl, "Backups" -> Length[backups], "Files" -> Length[files],
+    "Results" -> Counts[per], "NeedBackup" -> Pick[files, (# =!= "Found") & /@ per]|>];
+
+(* 確認の窓に出す文 (atrest の窓に、数えた範囲と、外すと読めなくなる写しを足す) *)
+iNBEPurgeNote["nbcell", e_Association, bk_] := "ノートブックのセルの組 nbcell: $onWork・$offWork の " <> ToString[e["Files"]] <>
+  " 冊を Doctor の走査の結果と照らし (走査のあとで大きさも更新時刻も変わっていない)、外す版の置物はありません。" <>
+  If[AssociationQ[bk], "置物のある " <> ToString[bk["Files"]] <> " 冊は、BitLocker で守られた置き場に今の写しがあります。", ""] <>
+  "外すと、2 つのフォルダの外にあるノートブックの写し (ほかのフォルダ・メールの添付・同期していない別の機の写し)、Dropbox の版の履歴、" <>
+  "USB のバックアップのうち暗号化し直す前に取った写し、にある古い版の置物は、二度と読めなくなります。";
+iNBEPurgeNote["nbindex", e_Association, _] := "ノートブックの索引の組 nbindex: 索引のファイル " <> ToString[e["Files"]] <>
+  " 個に、外す版のものはありません。外すと、古い版で書いた索引の写しは読めなくなります (索引はノートブックから作り直せます)。";
+iNBEPurgeNote[___] := "";
+
+$iNBEPurgeAdvice = <|
+  "InUse:nbcell" -> "古い版の置物が残っています。SourceVaultNBEncRekey[] で今の版に暗号化し直し、SourceVaultNBEncDoctorScanStart[] で調べ直してから試します。",
+  "InUse:nbindex" -> "古い版の索引のファイルが残っています。SourceVaultNBIndexScan[] を済ませてから SourceVaultNBIndexMerge[\"DropAbsent\" -> True, \"Rekey\" -> True] で書き直します。",
+  "NoRoots" -> "$onWork・$offWork のフォルダが見つからないので、nbcell は数えられません。",
+  "NoScan" -> "Doctor の走査の結果がありません。SourceVaultNBEncDoctorScanStart[] で 2 つのフォルダを調べます。",
+  "ScanNotCurrent" -> "Doctor の走査のあとで変わった (か、まだ調べていない) ノートブックがあります。SourceVaultNBEncDoctorScanStart[] で調べ直し、終わったらすぐに試します。",
+  "FilesNotRead" -> "読めなかった・大きすぎて調べなかったノートブックがあります (SourceVaultNBEncDoctorReport[] の Skipped)。調べられるようにしてから試します。",
+  "InvalidPlaceholders" -> "確かめに通らない置物があります (SourceVaultNBEncDoctorReport[] の Invalid)。古い写しから戻すには古い版の鍵が要りうるので、外す前に直します。",
+  "UnreadableMarks" -> "版の読めない機密の印のセルがあります。SourceVaultNBEncDoctorReport[] で場所を見て直してから試します。",
+  "IndexNotLoaded" -> "SourceVault_nbindex.wl が読み込まれていないので、nbindex は数えられません。",
+  "IndexStatusFailed" -> "索引のファイルを数えられませんでした。SourceVaultNBIndexStatus[\"KeyVersions\" -> True] を確かめます。",
+  "UnreadableIndexFiles" -> "見出しを確かめられない索引のファイルがあります (この機に MAC の鍵が無ければ、SourceVaultAtRestUnlock[] のあとで試します)。",
+  "StrayIndexFiles" -> "索引のフォルダに、名前の合わないファイルがあります (SourceVaultNBIndexStatus[] の StrayFiles)。",
+  "NotReady" -> "今の版の準備 (鍵・紙の回復・訓練) が済んでいません。SourceVaultRecoveryDrill[] を済ませます。"|>;
+
+Options[SourceVaultNBEncPurgeOldKeys] = {"DryRun" -> True, "Backup" -> None, "Groups" -> Automatic, "AllowScript" -> False};
+SourceVaultNBEncPurgeOldKeys[OptionsPattern[]] := Module[
+  {dry = TrueQ[OptionValue["DryRun"]], dest = OptionValue["Backup"], groups = OptionValue["Groups"], pd, vers, ev = <||>, per, cellQ, any,
+   bk = "NotChecked", need = Missing["NotChecked"], evOut, next, inl, now, r, runId},
+  (* 本番は、台帳を読む前に、FE の外 (台本) からの呼び出しを断る *)
+  If[! dry && ! TrueQ[$Notebooks] && ! TrueQ[OptionValue["AllowScript"]] && ! iNBESeamQ[],
+    Return[iNBEFail["RunInFrontEnd", "古い版の鍵を外すのは、所有者の FE のノートブックで評価してください (確認の窓とキーのタッチが要ります)。"]]];
+  groups = Replace[groups, Automatic -> $iNBEPurgeGroups];
+  If[StringQ[groups], groups = {groups}];
+  If[! ListQ[groups] || groups === {} || ! SubsetQ[$iNBEPurgeGroups, groups],
+    Return[iNBEFail["BadGroups", "\"Groups\" は {\"nbcell\"}・{\"nbindex\"}・{\"nbcell\", \"nbindex\"} のどれかです。"]]];
+  If[Length[DownValues[SourceVault`SourceVaultAtRestPurgeRetiredKeys]] === 0,
+    Return[iNBEFail["AtRestNotLoaded", "SourceVault_atrest.wl が読み込まれていません。"]]];
+  (* 退役した版 (台帳から。キーは要らない) *)
+  pd = Quiet @ Check[SourceVault`SourceVaultAtRestPurgeRetiredKeys["Groups" -> groups], $Failed];
+  If[! AssociationQ[pd], Return[If[FailureQ[pd], pd, iNBEFail["KeyringUnreadable", "鍵の台帳を読めません。"]]]];
+  vers = Select[Lookup[pd, "Versions", {}], AssociationQ[#] && MemberQ[groups, Lookup[#, "KeyGroup", None]] && IntegerQ[Lookup[#, "KeyVersion", None]] &];
+  If[vers === {},
+    Return[<|"Status" -> "NothingToDo", "Versions" -> {}, "Next" -> "外す古い版はありません (鍵の組を交代させていないか、もう外してあります)。"|>]];
+  (* 数える (セルの中身は読まない) *)
+  Scan[Function[g, ev[g] = Switch[g, "nbcell", iNBEPurgeCellEvidence[], "nbindex", iNBEPurgeIndexEvidence[]]],
+    Intersection[groups, Lookup[vers, "KeyGroup"]]];
+  per = Function[v, Module[{g = v["KeyGroup"], e, n, why},
+      e = Lookup[ev, g, <||>];
+      n = If[TrueQ[Lookup[e, "Complete", False]],
+        iNBEIntOr0[Lookup[e["Usage"], IntegerString[v["KeyVersion"]], Lookup[e["Usage"], v["KeyVersion"], 0]]], Missing["NotCounted"]];
+      why = Which[
+        ! TrueQ[Lookup[e, "Complete", False]], Lookup[e, "Reason", "NotCounted"],
+        n > 0, "InUse",
+        ! TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ[g], False]], "NotReady",
+        True, None];
+      <|"KeyGroup" -> g, "KeyVersion" -> v["KeyVersion"], "Uses" -> n, "Result" -> If[why === None, "WouldPurge", why]|>]] /@ vers;
+  any = AnyTrue[per, #Result === "WouldPurge" &];
+  cellQ = AnyTrue[per, #KeyGroup === "nbcell" && #Result === "WouldPurge" &];
+  (* nbcell の版を外すなら、置物のあるすべての .nb に今の写しがあるか *)
+  If[cellQ && StringQ[dest],
+    dest = ExpandFileName[dest];
+    bk = iNBEPurgeBackupCheck[dest, ev["nbcell"]["WithPlaceholders"]];
+    need = bk["NeedBackup"]; bk = KeyDrop[bk, "NeedBackup"]];
+  evOut = KeyDrop[#, "WithPlaceholders"] & /@ ev;
+  If[KeyExistsQ[ev, "nbcell"], evOut["nbcell"] = Append[evOut["nbcell"], "FilesWithPlaceholders" -> Length[Lookup[ev["nbcell"], "WithPlaceholders", {}]]]];
+  next = StringRiffle[DeleteDuplicates[Join[
+      Function[p, Switch[p["Result"],
+          "WouldPurge", Nothing,
+          "InUse", $iNBEPurgeAdvice["InUse:" <> p["KeyGroup"]],
+          _, Lookup[$iNBEPurgeAdvice, p["Result"], p["Result"]]]] /@ per,
+      Which[
+        ! cellQ, {},
+        ! StringQ[dest], {"nbcell の版を外すには、\"Backup\" -> BitLocker で守られた置き場 を付けて試し、写しの要るファイル (\"NeedBackup\") を SourceVaultNBEncBackup で写します (外すと、暗号化し直す前に取った写しの置物は読めなくなるため)。"},
+        bk["BitLockerProtection"] =!= 1, {"置き場が BitLocker で守られていません (ロック中か、BitLocker が無いか、ファイルと同じドライブ)。"},
+        need =!= {}, {ToString[Length[need]] <> " 冊は、今のファイルと同じ写しが置き場にありません。SourceVaultNBEncBackup[結果[\"NeedBackup\"], \"Destination\" -> 置き場] で写してから、もう一度試します。"},
+        True, {}],
+      If[any && (! cellQ || (StringQ[dest] && bk["BitLockerProtection"] === 1 && need === {})),
+        {"\"DryRun\" -> False" <> If[cellQ, " と同じ \"Backup\"", ""] <> " を付けて所有者の FE で評価すると外します (確認の窓 + PIN + タッチ 1 回。取り消せません)。" <>
+          "もう 1 台の機では、台帳が同期してから SourceVaultAtRestPurgeRetiredKeys[\"DryRun\" -> False] を評価します (その機に残る鍵を外します。タッチは要りません)。"},
+        {}]]], " "];
+  If[dry || ! any,
+    Return[<|"Status" -> If[dry, "DryRun", "NothingToDo"], "Versions" -> per, "Evidence" -> evOut, "Backup" -> bk, "NeedBackup" -> need, "Next" -> next|>]];
+  (* 本番 *)
+  If[cellQ,
+    If[! StringQ[dest],
+      Return[iNBEFail["BackupRequired", "nbcell の古い版を外すには \"Backup\" -> バックアップの置き場 (SourceVaultNBEncBackup の \"Destination\" と同じフォルダ) が要ります。" <>
+        "外すと、暗号化し直す前に取った写しの古い版の置物は読めなくなるので、置物のあるすべてのノートブックの今の写しを先に取ります。何も外していません。"]]];
+    If[bk["BitLockerProtection"] =!= 1, Return[iNBEBitLockerFail[dest, bk["BitLockerProtection"]]]];
+    If[need =!= {},
+      Return[iNBEFail["BackupNotCurrent", ToString[Length[need]] <> " 冊は、今のファイルと同じ写しが置き場にありません。試し (\"Backup\" -> 置き場) の結果の \"NeedBackup\" を " <>
+        "SourceVaultNBEncBackup で写してから、もう一度評価してください。何も外していません。", <|"NeedBackup" -> Length[need]|>]]]];
+  now = UnixTime[];
+  inl = Association[Function[g, g -> <|"Complete" -> True, "Usage" -> ev[g]["Usage"], "CheckedAtUnix" -> now, "Source" -> "SourceVaultNBEncPurgeOldKeys",
+        "Notes" -> Select[{iNBEPurgeNote[g, ev[g], bk]}, # =!= "" &]|>] /@ Union[Lookup[Select[per, #Result === "WouldPurge" &], "KeyGroup"]]];
+  r = SourceVault`SourceVaultAtRestPurgeRetiredKeys["DryRun" -> False, "Groups" -> Keys[inl], "InlineUsage" -> inl];
+  If[! AssociationQ[r], Return[If[FailureQ[r], r, iNBEFail["PurgeFailed", "鍵を外せませんでした。"]]]];
+  runId = iNBERunId[];
+  (* 手元の記録: 数と組・版だけ (パスは書かない) *)
+  iNBEMigJournal[<|"Event" -> "PurgeOldKeys", "RunId" -> runId, "Purged" -> Lookup[r, "Purged", {}],
+    "Evidence" -> (KeyTake[#, {"Files", "NotCurrent", "NotRead", "Invalid", "Unreadable", "Usage", "FilesWithPlaceholders"}] & /@ evOut),
+    "Backup" -> If[AssociationQ[bk], KeyTake[bk, {"BitLockerProtection", "Backups", "Files", "Results"}], bk]|>];
+  <|"Status" -> Lookup[r, "Status", "Purged"], "RunId" -> runId, "Purged" -> Lookup[r, "Purged", {}], "StaleRemoved" -> Lookup[r, "StaleRemoved", {}],
+    "Versions" -> per, "Evidence" -> evOut, "Backup" -> bk,
+    "Next" -> "もう 1 台の機では、台帳が同期してから SourceVaultAtRestPurgeRetiredKeys[\"DryRun\" -> False] を評価します (その機に残る鍵を外します。タッチは要りません)。" <>
+      "そのあと SourceVaultNBEncDoctorScanStart[] で調べ直し、外した版の置物が見つかれば PlaceholderKeyVersions にその版が出ます (中身はもう読めません)。"|>];
+SourceVaultNBEncPurgeOldKeys[___] := iNBEFail["BadArguments", "SourceVaultNBEncPurgeOldKeys[] か、\"DryRun\" などのオプションを渡してください。"];
 
 (* ------------------------------------------------------------
    振り分けの一覧を別のカーネルで作る (Inc7、2026-12-05。文書 16 の 11.12 節)
@@ -1956,6 +2800,150 @@ SourceVaultNBEncInventoryLoad[id_String] := Module[{st = iNBEInvState[id], inv, 
 SourceVaultNBEncInventoryLoad[___] := iNBEFail["BadArguments", "SourceVaultNBEncInventoryLoad[] か SourceVaultNBEncInventoryLoad[JobId] の形で渡してください。"];
 
 (* ------------------------------------------------------------
+   全部の写しを別のカーネルで (2026-12-12。文書 16 の 11.34 節)
+   - 所有者の決定 (2026-12-12): Inc7 の移行の前の写し (D11) は、$onWork・$offWork のすべての .nb を、文書 13 と同じ D: (BitLocker の SD カード) へ写す。
+   - 約 1,900 冊・24 GB を写して読み直すので、所有者の FE を待たせないよう、一覧・Doctor と同じ台本 (iNBEInvDriverText) で別のカーネルに走らせる。
+   - 写す本体は SourceVaultNBEncBackup そのもの (D11 の関所・空きの確かめ・目録の形は同じ)。別のカーネルがファイルの一覧を作ってから渡す。
+   - 手元 (LocalState) に書くのは数と理由のコードだけ。ノートブックのパスは書かない (写せなかったファイルは USB の目録の Failed にある)。
+   - 回は 1 つだけ持つ (Doctor と同じ)。写しかけのフォルダには目録が無いので、移行の確かめ (iNBELoadBackups) には使われない。
+   ------------------------------------------------------------ *)
+If[! ValueQ[$iNBEBakProc], $iNBEBakProc = None];
+iNBEBakJobDir[] := With[{ls = Quiet @ Check[SourceVault`AtRestPrivate`iATLocalStateDir[], None]},
+  If[StringQ[ls], FileNameJoin[{ls, "atrest", "nbbackup", "job"}], None]];
+
+(* 別のカーネルの中で走る本体 (試験では、同じカーネルの中で呼ぶ)。メッセージは数えるだけ (iNBEInvJobRun と同じ) *)
+iNBEBakJobRun[cfg_Association] := Module[{dir = cfg["Dir"], t0 = AbsoluteTime[], last = -Infinity, msgs = <||>, handler, pf, files, r, ok},
+  handler = Function[m, With[{k = Replace[m, {Hold[Message[MessageName[s_Symbol, t_String], ___], True] :> (SymbolName[Unevaluated[s]] <> "::" <> t), _ -> None}]},
+    If[StringQ[k], msgs[k] = Lookup[msgs, k, 0] + 1]]];
+  Internal`AddHandler["Message", handler];
+  pf = Function[{d, t}, If[d === t || d === 0 || AbsoluteTime[] - last >= 2.,
+    last = AbsoluteTime[];
+    iNBEWriteJSON[FileNameJoin[{dir, "progress.json"}], <|"Done" -> d, "Total" -> t, "AtAbs" -> AbsoluteTime[], "At" -> iNBENowUTC[]|>]]];
+  r = WithCleanup[
+    Block[{$Messages = {}},
+      files = DeleteDuplicatesBy[Join @@ (iNBENotebookFiles /@ cfg["Roots"]), iNBEPathKey];
+      (* 一覧を作ったらすぐ全体の冊数を知らせる (空き・BitLocker の確かめで断っても、何冊を写すはずだったかが残る) *)
+      pf[0, Length[files]];
+      If[files === {}, iNBEFail["NoFiles", "写す .nb がありません。"],
+        SourceVaultNBEncBackup[files, "Destination" -> cfg["Destination"], "ProgressFunction" -> pf]]],
+    Internal`RemoveHandler["Message", handler]];
+  ok = AssociationQ[r] && MemberQ[{"Done", "Partial"}, Lookup[r, "Status", None]];
+  iNBEWriteJSON[FileNameJoin[{dir, "done.json"}], Join[
+    If[ok,
+      <|"Status" -> "OK", "Result" -> r["Status"], "Stamp" -> r["Stamp"], "Files" -> r["Files"], "Bytes" -> r["Bytes"],
+        "FailedCount" -> Length[r["Failed"]], "Failed" -> Counts[Lookup[r["Failed"], "Reason", {}]], "BitLockerProtection" -> r["BitLockerProtection"]|>,
+      <|"Status" -> "Failed", "Reason" -> If[FailureQ[r], First[r], "BackupFailed"],
+        "Message" -> If[FailureQ[r], iNBEFailText[r], ""],
+        "Detail" -> If[FailureQ[r], KeyTake[r[[2]], {"NeedBytes", "FreeBytes", "BitLockerProtection"}], <||>]|>],
+    <|"Seconds" -> Round[AbsoluteTime[] - t0], "FinishedAt" -> iNBENowUTC[], "Messages" -> msgs|>]];
+  ok];
+
+(* 回の様子。読むのは手元の小さい JSON と、このカーネルが起こしたプロセスの状態だけ *)
+iNBEBakJobState[] := Module[{dir = iNBEBakJobDir[], job, done, prog, alive = None, code = Missing[], now = AbsoluteTime[], started, lastAbs, state, dest},
+  If[! StringQ[dir] || ! FileExistsQ[FileNameJoin[{dir, "job.json"}]], Return[<|"Status" -> "None"|>]];
+  job = iNBEAssocOr[iNBEReadJSON[FileNameJoin[{dir, "job.json"}]]];
+  done = iNBEReadJSON[FileNameJoin[{dir, "done.json"}]];
+  prog = iNBEAssocOr[iNBEReadJSON[FileNameJoin[{dir, "progress.json"}]]];
+  If[MatchQ[$iNBEBakProc, _ProcessObject] && done === None,
+    alive = Quiet @ Check[ProcessStatus[$iNBEBakProc], "Unknown"];
+    If[alive === "Finished",
+      done = iNBEReadJSON[FileNameJoin[{dir, "done.json"}]];
+      code = Quiet @ Check[ProcessInformation[$iNBEBakProc, "ExitCode"], Missing[]]]];
+  started = Lookup[job, "StartedAtAbs", None];
+  lastAbs = Max[Select[{Lookup[prog, "AtAbs", None], started}, NumericQ], -Infinity];
+  dest = Lookup[job, "Destination", Missing[]];
+  state = Which[
+    AssociationQ[done] && Lookup[done, "Status", None] === "OK", "Done",
+    AssociationQ[done] && Lookup[done, "Status", None] === "Cancelled", "Cancelled",
+    AssociationQ[done], "Failed",
+    alive === "Running", "Running",
+    alive === "Finished", "Exited",
+    now - lastAbs <= $iNBEInvStaleSeconds, "Running",
+    True, "Unknown"];
+  Join[<|"Status" -> state, "JobId" -> Lookup[job, "JobId", Missing[]], "StartedAt" -> Lookup[job, "StartedAt", Missing[]], "Destination" -> dest,
+      "Done" -> Lookup[prog, "Done", Missing[]], "Total" -> Lookup[prog, "Total", Missing[]],
+      "Seconds" -> Which[AssociationQ[done] && NumericQ[Lookup[done, "Seconds", None]], done["Seconds"], NumericQ[started], Round[now - started], True, Missing[]]|>,
+    Switch[state,
+      "Done", Join[KeyTake[done, {"Result", "Stamp", "Files", "Bytes", "FailedCount", "Failed", "BitLockerProtection"}],
+        <|"Next" -> StringJoin[
+          If[IntegerQ[Lookup[done, "FailedCount", 0]] && done["FailedCount"] > 0,
+            "写せなかったファイルが " <> ToString[done["FailedCount"]] <> " 冊あります (理由ごとの数は \"Failed\"、パスは置き場の " <> ToString[Lookup[done, "Stamp", "<Stamp>"]] <>
+              "\\MANIFEST.json の Failed)。そのファイルは移行で断られます (NotInBackup)。" <>
+              "写し足すときは SourceVaultNBEncBackup[目録の Failed のパス, \"Destination\" -> 置き場] で、別の回として写します (移行はどの回の写しも探します。文書 16 の 11.36 節)。", ""],
+          "次は SourceVaultNBEncInventoryStart[] で振り分けの一覧を作ります。移行の \"Backup\" には、この置き場 (" <> ToString[dest] <> ") を渡します。"]|>],
+      "Running", <|"Next" -> "写している最中です (このカーネルは待ちません)。止めるときは SourceVaultNBEncBackupCancel[]。"|>,
+      "Cancelled", <|"Next" -> "止めました。写しかけのフォルダには目録が無いので、移行の確かめには使われません (要らなければ置き場から消してください)。やり直すときは SourceVaultNBEncBackupStart[\"Destination\" -> 置き場]。"|>,
+      "Failed", With[{why = ToString[Lookup[done, "Reason", "Unknown"]], msg = Lookup[done, "Message", ""]},
+        <|"Reason" -> why, "Detail" -> iNBEAssocOr[Lookup[done, "Detail", <||>]],
+          "Next" -> Which[why === "KernelNotStarted", "別のカーネルを起こせませんでした。" <> $iNBESeatAdvice,
+            StringQ[msg] && msg =!= "", msg,
+            True, "写せませんでした (" <> why <> ")。SourceVaultNBEncBackupStart[\"Destination\" -> 置き場] でやり直してください。"]|>],
+      "Exited", <|"ExitCode" -> code, "Next" -> "別のカーネルが結果を残さずに終わりました。" <> $iNBESeatAdvice|>,
+      _, <|"Next" -> "このカーネルからは別のカーネルの様子が見えず (カーネルを起動し直した後など)、進みの知らせも途絶えています。止まっている可能性が高いので、" <>
+        "SourceVaultNBEncBackupCancel[] のあと SourceVaultNBEncBackupStart[\"Destination\" -> 置き場] でやり直してください。"|>]]];
+
+Options[SourceVaultNBEncBackupStart] = {"Destination" -> None, "DeadlineSeconds" -> 21600};
+SourceVaultNBEncBackupStart[opts : OptionsPattern[]] := With[{roots = iNBEDefaultRoots[]},
+  If[roots === {}, iNBEFail["NoRoots", "$onWork・$offWork のフォルダが見つかりません。フォルダを渡してください: SourceVaultNBEncBackupStart[{dir..}, \"Destination\" -> 置き場]。"],
+    SourceVaultNBEncBackupStart[roots, opts]]];
+SourceVaultNBEncBackupStart[p_String, opts : OptionsPattern[]] := SourceVaultNBEncBackupStart[{p}, opts];
+SourceVaultNBEncBackupStart[ps : {__String}, OptionsPattern[]] := Module[
+  {dir = iNBEBakJobDir[], roots = ExpandFileName /@ ps, dest = OptionValue["Destination"], bl, st, id, cfg, run, proc},
+  If[! StringQ[dir], Return[iNBEFail["NoLocalState", "手元の状態の置き場 (LocalState) が決まっていません。SourceVault を読み込んでから呼んでください。"]]];
+  If[! StringQ[dest] || StringTrim[dest] === "",
+    Return[iNBEFail["DestinationRequired", "\"Destination\" に、BitLocker で守られた USB の上のフォルダを渡してください (例: \"D:\\\\NBEncBackup\")。"]]];
+  dest = ExpandFileName[dest];
+  If[! AllTrue[roots, DirectoryQ[#] || FileExistsQ[#] &],
+    Return[iNBEFail["NotFound", "渡した場所のうち " <> ToString[Count[roots, _?(! (DirectoryQ[#] || FileExistsQ[#]) &)]] <> " 件が見つかりません。"]]];
+  If[MemberQ[iNBEDriveOf /@ roots, iNBEDriveOf[dest]],
+    Return[iNBEFail["SameVolume", "バックアップの置き場が、写す場所と同じドライブです。BitLocker で守られた USB (別のドライブ) の上のフォルダを渡してください。"]]];
+  (* 始める前に確かめる (別のカーネルの中でも SourceVaultNBEncBackup がもう一度確かめる) *)
+  bl = iNBEBitLockerStatus[dest];
+  If[bl =!= 1, Return[iNBEBitLockerFail[dest, bl]]];
+  If[! StringQ[$iNBEPackageDir] || ! AllTrue[$iNBEInvLoadChain, FileExistsQ[FileNameJoin[{$iNBEPackageDir, #}]] &],
+    Return[iNBEFail["PackageNotFound", "パッケージのフォルダが分かりません。SourceVault_nbenc.wl をファイルから読み込み直してください。"]]];
+  st = iNBEBakJobState[];
+  If[st["Status"] === "Running", Return[<|"Status" -> "AlreadyRunning", "JobId" -> st["JobId"],
+    "Next" -> "写している最中です。様子は SourceVaultNBEncBackupStatus[]、止めるときは SourceVaultNBEncBackupCancel[]。"|>]];
+  If[DirectoryQ[dir], Quiet @ DeleteDirectory[dir, DeleteContents -> True]];
+  If[! DirectoryQ[dir] && ! DirectoryQ[Quiet @ Check[CreateDirectory[dir, CreateIntermediateDirectories -> True], $Failed]],
+    Return[iNBEFail["JobDirFailed", "手元の置き場にフォルダを作れませんでした。"]]];
+  Scan[Quiet @ DeleteFile[#] &, Select[FileNameJoin[{dir, #}] & /@ {"done.json", "progress.json"}, FileExistsQ]];
+  id = "bak-" <> iNBERunId[];
+  cfg = <|"JobId" -> id, "Dir" -> dir, "Roots" -> roots, "Destination" -> dest, "PackageDir" -> $iNBEPackageDir, "Load" -> $iNBEInvLoadChain,
+    "RunFunction" -> "iNBEBakJobRun", "SupervisorTag" -> "nbenc-backup", "Purpose" -> "copies the notebooks to the BitLocker drive before the migration (document 16, D11)"|>;
+  run = FileNameJoin[{dir, "run.wls"}];
+  If[iNBEWriteJSON[FileNameJoin[{dir, "job.json"}], <|"Kind" -> "SourceVaultNBEncBackupJob", "JobId" -> id, "StartedAt" -> iNBENowUTC[],
+        "StartedAtAbs" -> AbsoluteTime[], "Roots" -> Length[roots], "Destination" -> dest|>] === $Failed ||
+      iNBEWriteBytesAtomic[run, StringToByteArray[iNBEInvDriverText[cfg], "ISO8859-1"]] === $Failed,
+    Return[iNBEFail["JobDirFailed", "手元の置き場に台本を書けませんでした。"]]];
+  proc = iNBEInvSpawn[iNBEInvKernelCommand[run], dir, OptionValue["DeadlineSeconds"], cfg];
+  If[proc === $Failed,
+    iNBEWriteJSON[FileNameJoin[{dir, "done.json"}], <|"Status" -> "Failed", "Reason" -> "KernelNotStarted", "FinishedAt" -> iNBENowUTC[]|>];
+    Return[iNBEFail["KernelNotStarted", "別のカーネルを起こせませんでした。" <> $iNBESeatAdvice, <|"JobId" -> id|>]]];
+  $iNBEBakProc = If[MatchQ[proc, _ProcessObject], proc, None];
+  <|"Status" -> "Started", "JobId" -> id, "Roots" -> Length[roots], "Destination" -> dest,
+    "Next" -> "別のカーネルで写しています (このカーネルは待ちません)。様子は SourceVaultNBEncBackupStatus[]、止めるときは SourceVaultNBEncBackupCancel[]。"|>];
+SourceVaultNBEncBackupStart[___] := iNBEFail["BadArguments", "SourceVaultNBEncBackupStart[\"Destination\" -> 置き場] か SourceVaultNBEncBackupStart[{フォルダ..}, \"Destination\" -> 置き場] の形で渡してください。"];
+
+SourceVaultNBEncBackupStatus[] := With[{s = iNBEBakJobState[]},
+  If[s["Status"] === "None", <|"Status" -> "None", "Next" -> "まだ写していません。SourceVaultNBEncBackupStart[\"Destination\" -> 置き場] で始めます (別のカーネルで写します)。"|>, s]];
+SourceVaultNBEncBackupStatus[___] := iNBEFail["BadArguments", "SourceVaultNBEncBackupStatus[] の形で呼んでください。"];
+
+SourceVaultNBEncBackupCancel[] := Module[{st = iNBEBakJobState[], dir = iNBEBakJobDir[]},
+  Which[
+    st["Status"] === "None", iNBEFail["NoJob", "止める写しがありません。"],
+    MemberQ[{"Done", "Failed", "Cancelled", "Exited"}, st["Status"]], <|"Status" -> "NotRunning", "JobId" -> st["JobId"], "State" -> st["Status"]|>,
+    st["Status"] === "Running" && ! MatchQ[$iNBEBakProc, _ProcessObject],
+      iNBEFail["NotInThisKernel", "この写しの別のカーネルは、このカーネルが起こしたものではないので止められません (カーネルを起動し直した後など)。" <>
+        "終わるのを待つか、端末で tasklist /FI \"IMAGENAME eq WolframKernel.exe\" を見て止めてください。", <|"JobId" -> st["JobId"]|>],
+    True,
+      If[MatchQ[$iNBEBakProc, _ProcessObject], Quiet @ Check[KillProcess[$iNBEBakProc], Null]];
+      iNBEWriteJSON[FileNameJoin[{dir, "done.json"}], <|"Status" -> "Cancelled", "FinishedAt" -> iNBENowUTC[]|>];
+      <|"Status" -> "Cancelled", "JobId" -> st["JobId"]|>]];
+SourceVaultNBEncBackupCancel[___] := iNBEFail["BadArguments", "SourceVaultNBEncBackupCancel[] の形で呼んでください。"];
+
+(* ------------------------------------------------------------
    振り分けの View (Inc7、2026-12-05。文書 16 の 11.12 節)
    - 所有者が移すファイル・セルを選ぶ。既定は何も選ばない (D4: 出どころの無い既存のセルは自動では段 1 に入れない)。選ぶだけでは何も変わらない。
    - データは View の関数の主評価と Queued のボタンで作り、このカーネルの表 $iNBEInvViews に置く。Dynamic は表を描くだけで、一覧を計算しない
@@ -1971,8 +2959,8 @@ If[! AssociationQ[$iNBEInvViews], $iNBEInvViews = <||>];
 If[! IntegerQ[$iNBEInvViewTick], $iNBEInvViewTick = 0];
 If[! ValueQ[$iNBEInvLastMsg], $iNBEInvLastMsg = None];
 
-$iNBEInvReasonText = <|"BelowTier1" -> "PL が 0.95 未満 (段 1 でない)", "EvaluationOnly" -> "評価で付いた印だけ (数の宣言なし)",
-  "Structural" -> "構造を担うセル (見出し・メタデータ)", "InputCell" -> "入力セル (D3 で暗号化しない)", "TooLarge" -> "大きすぎる",
+$iNBEInvReasonText = <|"BelowTier1" -> "PL が 0.95 未満 (秘匿 1 でない)", "EvaluationOnly" -> "評価で付いた印だけ (数の宣言なし)",
+  "Structural" -> "構造を担うセル (見出し・メタデータ)", "InputCell" -> "入力セル (D3。選んだものだけ移す)", "TooLarge" -> "大きすぎる",
   "Unreadable" -> "印を値に戻せない"|>;
 $iNBEInvMarkText = <|"Number" -> "数の宣言", "Confidential" -> "confidential だけ"|>;
 
@@ -1990,26 +2978,30 @@ iNBEInvFolderLabel[p_String, roots_List] := Module[{d = DirectoryName[p], r},
   If[StringQ[r], FileNameTake[ExpandFileName[r]] <> StringDrop[ExpandFileName[d], StringLength[ExpandFileName[r]]], d]];
 
 iNBEInvRowsOf[inv_Association] := Module[{roots = Select[Lookup[inv, "Roots", {}], StringQ]},
-  SortBy[Function[f, With[{c = Select[Lookup[f, "Candidates", {}], AssociationQ]},
+  SortBy[Function[f, With[{c = Select[Lookup[f, "Candidates", {}], AssociationQ],
+      (* 所有者が選べば移す入力セル (2026-12-12、文書 16 の 11.39 節。既定は選ばない) *)
+      in = Select[Replace[Lookup[f, "InputCandidates", {}], Except[_List] -> {}], AssociationQ[#] && MatchQ[Lookup[#, "CellPath", None], {__Integer?Positive}] &]},
       <|"Key" -> iNBEPathKey[f["Path"]], "Path" -> f["Path"], "SHA256" -> Lookup[f, "SHA256", None], "Name" -> FileBaseName[f["Path"]],
-        "Folder" -> iNBEInvFolderLabel[f["Path"], roots], "Candidates" -> c,
+        "Folder" -> iNBEInvFolderLabel[f["Path"], roots], "Candidates" -> c, "Inputs" -> in,
         "NNum" -> Count[c, _?(Lookup[#, "Mark", None] === "Number" &)], "NConf" -> Count[c, _?(Lookup[#, "Mark", None] =!= "Number" &)],
-        "MaxPL" -> Max[Append[Select[Lookup[c, "PrivacyLevel", 0], NumericQ], 0]], "Private" -> TrueQ[Lookup[f, "NotebookPrivate", False]],
+        (* 入力セルだけの冊は候補が {} (Lookup[{}, k, 0] は 0 を返すので、セルごとに読む) *)
+        "MaxPL" -> Max[Append[Select[Lookup[#, "PrivacyLevel", None] & /@ Join[c, in], NumericQ], 0]], "Private" -> TrueQ[Lookup[f, "NotebookPrivate", False]],
         "Excluded" -> Total[Select[Values[iNBEAssocOr[Lookup[f, "Excluded", <||>]]], IntegerQ]], "Bytes" -> Lookup[f, "Bytes", 0]|>]] /@
-      Select[inv["Files"], AssociationQ[#] && Lookup[#, "Candidates", {}] =!= {} &],
-    {-Length[#Candidates] &, #Path &}]];
+      Select[inv["Files"], AssociationQ[#] && (Lookup[#, "Candidates", {}] =!= {} || Replace[Lookup[#, "InputCandidates", {}], Except[_List] -> {}] =!= {}) &],
+    {-Length[#Candidates] &, -Length[#Inputs] &, #Path &}]];
 
 iNBEInvSavedFromFile[id_String] := With[{s = iNBEReadJSON[iNBEJobFile[id, "selection.json"]]},
   If[AssociationQ[s] && ListQ[Lookup[s, "Files", None]], s, None]];
-iNBEInvSelFromSaved[saved_] := If[! AssociationQ[saved], <||>,
-  Association[Function[f, iNBEPathKey[f["Path"]] -> Select[Lookup[f, "Cells", {}], MatchQ[#, {__Integer?Positive}] &]] /@
-    Select[saved["Files"], AssociationQ[#] && StringQ[Lookup[#, "Path", None]] &]]];
+iNBEInvSelFromSaved[saved_, key_String : "Cells"] := If[! AssociationQ[saved], <||>,
+  Select[Association[Function[f, iNBEPathKey[f["Path"]] -> Select[Replace[Lookup[f, key, {}], Except[_List] -> {}], MatchQ[#, {__Integer?Positive}] &]] /@
+    Select[saved["Files"], AssociationQ[#] && StringQ[Lookup[#, "Path", None]] &]], # =!= {} &]];
 
 (* 表に置く (主評価かボタンから)。別のカーネルの回なら、保存した選択を読み戻す *)
 iNBEInvPut[vid_String, inv_Association, jobId_] := Module[{rows = iNBEInvRowsOf[inv], saved},
   saved = If[StringQ[jobId], iNBEInvSavedFromFile[jobId], None];
   $iNBEInvViews[vid] = <|"Inv" -> KeyDrop[inv, "Files"], "Rows" -> rows, "RowIndex" -> Association[(#Key -> #) & /@ rows],
-    "JobId" -> jobId, "Sel" -> KeySelect[iNBEInvSelFromSaved[saved], MemberQ[Lookup[rows, "Key", {}], #] &], "Saved" -> saved,
+    "JobId" -> jobId, "Sel" -> KeySelect[iNBEInvSelFromSaved[saved], MemberQ[Lookup[rows, "Key", {}], #] &],
+    "SelIn" -> KeySelect[iNBEInvSelFromSaved[saved, "InputCells"], MemberQ[Lookup[rows, "Key", {}], #] &], "Saved" -> saved,
     "Dirty" -> False, "Open" -> {}, "At" -> AbsoluteTime[]|>;
   If[Length[$iNBEInvViews] > $iNBEInvViewsKeep,
     $iNBEInvViews = KeyTake[$iNBEInvViews, Keys[TakeLargestBy[$iNBEInvViews, #["At"] &, $iNBEInvViewsKeep]]]];
@@ -2028,10 +3020,20 @@ iNBEInvSetSel[vid_, key_, cps_List] := If[KeyExistsQ[$iNBEInvViews, vid],
   $iNBEInvViews[[vid, "Sel"]] = If[cps === {}, KeyDrop[$iNBEInvViews[[vid, "Sel"]], key], Append[$iNBEInvViews[[vid, "Sel"]], key -> cps]];
   $iNBEInvViews[[vid, "Dirty"]] = True];
 iNBEInvSetFile[vid_, key_, v_] := iNBEInvSetSel[vid, key, If[TrueQ[v], iNBEInvRowCells[vid, key], {}]];
+(* 入力セルの選択は別に持つ (冊のチェックと [候補を全部]・[数の宣言] では選ばない。2026-12-12、文書 16 の 11.39 節) *)
+iNBEInvRowInputs[vid_, key_] := Lookup[Lookup[Lookup[Lookup[$iNBEInvViews, vid, <||>], "RowIndex", <||>], key, <||>], "Inputs", {}][[All, "CellPath"]];
+iNBEInvSelInOf[vid_, key_] := Lookup[Lookup[Lookup[$iNBEInvViews, vid, <||>], "SelIn", <||>], key, {}];
+iNBEInvSelQInput[vid_, key_, cp_] := MemberQ[iNBEInvSelInOf[vid, key], cp];
+iNBEInvSetInput[vid_, key_, cp_, v_] := If[KeyExistsQ[$iNBEInvViews, vid],
+  With[{cur = iNBEInvSelInOf[vid, key]},
+    With[{new = If[TrueQ[v], Select[iNBEInvRowInputs[vid, key], MemberQ[Append[cur, cp], #] &], DeleteCases[cur, cp]]},
+      $iNBEInvViews[[vid, "SelIn"]] = If[new === {}, KeyDrop[Lookup[$iNBEInvViews[vid], "SelIn", <||>], key], Append[Lookup[$iNBEInvViews[vid], "SelIn", <||>], key -> new]];
+      $iNBEInvViews[[vid, "Dirty"]] = True]]];
 iNBEInvSetCell[vid_, key_, cp_, v_] := With[{cur = iNBEInvSelOf[vid, key]},
   iNBEInvSetSel[vid, key, If[TrueQ[v], Select[iNBEInvRowCells[vid, key], MemberQ[Append[cur, cp], #] &], DeleteCases[cur, cp]]]];
 (* まとめて選ぶ: "None" (外す)・"All" (候補を全部)・"Number" (数の宣言のセルだけ) *)
 iNBEInvSelectBy[vid_String, which_String] := If[KeyExistsQ[$iNBEInvViews, vid],
+  If[which === "None", $iNBEInvViews[[vid, "SelIn"]] = <||>];
   $iNBEInvViews[[vid, "Sel"]] = If[which === "None", <||>,
     Association[DeleteCases[Function[r, r["Key"] -> Lookup[Select[r["Candidates"], which === "All" || Lookup[#, "Mark", None] === "Number" &], "CellPath", {}]] /@
       $iNBEInvViews[[vid, "Rows"]], _ -> {}]]];
@@ -2039,19 +3041,24 @@ iNBEInvSelectBy[vid_String, which_String] := If[KeyExistsQ[$iNBEInvViews, vid],
 iNBEInvToggleOpen[vid_String, key_String] := If[KeyExistsQ[$iNBEInvViews, vid],
   $iNBEInvViews[[vid, "Open"]] = If[MemberQ[$iNBEInvViews[[vid, "Open"]], key], DeleteCases[$iNBEInvViews[[vid, "Open"]], key], Append[$iNBEInvViews[[vid, "Open"]], key]];
   $iNBEInvViewTick++];
-iNBEInvSelCounts[vid_] := With[{s = Select[Lookup[Lookup[$iNBEInvViews, vid, <||>], "Sel", <||>], # =!= {} &]}, {Length[s], Total[Length /@ Values[s]]}];
+iNBEInvSelCounts[vid_] := With[{s = Select[Lookup[Lookup[$iNBEInvViews, vid, <||>], "Sel", <||>], # =!= {} &],
+    si = Select[Lookup[Lookup[$iNBEInvViews, vid, <||>], "SelIn", <||>], # =!= {} &]},
+  {Length[Union[Keys[s], Keys[si]]], Total[Length /@ Values[s]] + Total[Length /@ Values[si]], Total[Length /@ Values[si]]}];
 
 (* ---- 保存と式のひな形 ---- *)
 iNBEInvSave[vid_String] := Module[{e = Lookup[$iNBEInvViews, vid, None], files, saved},
   If[! AssociationQ[e], Return[iNBEFail["NoView", "この View の一覧がこのカーネルのメモリにありません。View を作り直してください。"]]];
-  files = KeyValueMap[Function[{k, cps}, With[{r = Lookup[e["RowIndex"], k, None]},
-      If[AssociationQ[r] && cps =!= {}, <|"Path" -> r["Path"], "SHA256" -> r["SHA256"], "Cells" -> cps|>, Nothing]]], e["Sel"]];
+  files = Function[k, With[{r = Lookup[e["RowIndex"], k, None], cps = Lookup[e["Sel"], k, {}], ips = Lookup[Lookup[e, "SelIn", <||>], k, {}]},
+      If[AssociationQ[r] && (cps =!= {} || ips =!= {}),
+        Join[<|"Path" -> r["Path"], "SHA256" -> r["SHA256"], "Cells" -> cps|>, If[ips === {}, <||>, <|"InputCells" -> ips|>]], Nothing]]] /@
+    Union[Keys[e["Sel"]], Keys[Lookup[e, "SelIn", <||>]]];
   If[files === {}, Return[iNBEFail["NothingSelected", "何も選んでいません。移すファイルかセルにチェックを付けてください。"]]];
   saved = <|"Kind" -> "SourceVaultNBEncSelection", "SelectionId" -> vid, "JobId" -> e["JobId"], "SavedAt" -> iNBENowUTC[], "Files" -> files|>;
   If[StringQ[e["JobId"]] && iNBEWriteJSON[iNBEJobFile[e["JobId"], "selection.json"], saved] === $Failed,
     Return[iNBEFail["SaveFailed", "選択を手元の置き場に書けませんでした。"]]];
   $iNBEInvViews[[vid, "Saved"]] = saved; $iNBEInvViews[[vid, "Dirty"]] = False;
-  <|"Status" -> "Saved", "SelectionId" -> vid, "Files" -> Length[files], "Cells" -> Total[Length[#Cells] & /@ files]|>];
+  <|"Status" -> "Saved", "SelectionId" -> vid, "Files" -> Length[files], "Cells" -> Total[Length[#Cells] & /@ files],
+    "InputCells" -> Total[Length[Lookup[#, "InputCells", {}]] & /@ files]|>];
 
 iNBEInvTemplate[vid_String] := {
   "nbSel = SourceVaultNBEncInventorySelection[\"" <> vid <> "\"];\n" <>
@@ -2090,6 +3097,8 @@ iNBEInvSummary[e_Association] := Module[{t = iNBEAssocOr[Lookup[e["Inv"], "Total
       Style["  \:5019\:88dc ", 11, Gray], Style[ToString[Lookup[t, "Candidates", "-"]] <> " \:30bb\:30eb (" <> ToString[Lookup[t, "CandidateFiles", "-"]] <> " \:518a)", 11, Bold],
       Style["  \:3082\:3046\:7f6e\:7269 ", 11, Gray], Style[ToString[Lookup[t, "Encrypted", "-"]], 11], Style["  \:4fdd\:7559 ", 11, Gray], Style[ToString[Lookup[t, "Pending", "-"]], 11],
       Style["  Private \:306e\:5ba3\:8a00 ", 11, Gray], Style[ToString[Lookup[t, "PrivateNotebooks", "-"]] <> " \:518a", 11]}],
+    If[IntegerQ[Lookup[t, "InputCandidates", None]] && t["InputCandidates"] > 0,
+      Style["選べる入力セル " <> ToString[t["InputCandidates"]] <> " (D3: 入力セルは、所有者がチェックしたものだけ、宣言として移す。既定は選ばない。▸ セル で選ぶ)", 10, GrayLevel[0.3]], Nothing],
     If[ex === <||>, Nothing,
       Style["\:5019\:88dc\:306b\:3057\:306a\:304b\:3063\:305f\:5370\:306e\:30bb\:30eb: " <> StringRiffle[KeyValueMap[Lookup[$iNBEInvReasonText, #1, #1] <> " " <> ToString[#2] &, ex], "\:30fb"], 10, GrayLevel[0.4]]],
     With[{sk = iNBEAssocOr[Lookup[e["Inv"], "Skipped", <||>]]},
@@ -2100,20 +3109,31 @@ iNBEInvCellLine[vid_, key_, c_Association] := With[{cp = c["CellPath"]},
    Style[ToString[cp], 10], Style[ToString[Lookup[c, "Style", "-"]], 10], Style["PL " <> iNBEInvPL[Lookup[c, "PrivacyLevel", None]], 10],
    Style[ToString[Lookup[c, "PLOrigin", "-"]], 10], Style[Lookup[$iNBEInvMarkText, Lookup[c, "Mark", None], "-"], 10], Style[iNBEInvSize[Lookup[c, "Bytes", None]], 10, Gray]}];
 
+(* 入力セルの行 (既定は外す。チェックすると、所有者の宣言として移す。2026-12-12、文書 16 の 11.39 節) *)
+iNBEInvInputLine[vid_, key_, c_Association] := With[{cp = c["CellPath"]},
+  {Checkbox[Dynamic[iNBEInvSelQInput[vid, key, cp], iNBEInvSetInput[vid, key, cp, #] &]],
+   Style[ToString[cp], 10], Style[ToString[Lookup[c, "Style", "-"]], 10, RGBColor[0.45, 0.3, 0.05]], Style["PL " <> iNBEInvPL[Lookup[c, "PrivacyLevel", None]], 10],
+   Style["入力 (選べば宣言)", 10, RGBColor[0.45, 0.3, 0.05]], Style[Lookup[$iNBEInvMarkText, Lookup[c, "Mark", None], "-"], 10], Style[iNBEInvSize[Lookup[c, "Bytes", None]], 10, Gray]}];
+
 iNBEInvFileRows[vid_, r_Association, open_List] := With[{key = r["Key"]},
   Join[
     {{Checkbox[Dynamic[iNBEInvSelQFile[vid, key], iNBEInvSetFile[vid, key, #] &]],
       Tooltip[Style[iNBEInvClip[r["Name"], 36], 11], r["Path"]],
       Style[iNBEInvClip[r["Folder"], 40], 10, GrayLevel[0.4]],
-      Style[ToString[Length[r["Candidates"]]] <> " (\:6570 " <> ToString[r["NNum"]] <> "\:30fbconf " <> ToString[r["NConf"]] <> ")", 11],
+      Row[{Style[ToString[Length[r["Candidates"]]] <> " (\:6570 " <> ToString[r["NNum"]] <> "\:30fbconf " <> ToString[r["NConf"]] <> ")", 11],
+        If[Lookup[r, "Inputs", {}] =!= {}, Style["  + 入力 " <> ToString[Length[r["Inputs"]]], 10, RGBColor[0.45, 0.3, 0.05]], Nothing]}],
       Style[iNBEInvPL[r["MaxPL"]], 11],
       Style[If[r["Private"], "Private", ""], 10, RGBColor[0.6, 0.1, 0.1]],
       Style[If[r["Excluded"] > 0, ToString[r["Excluded"]], ""], 10, Gray],
       Style[iNBEInvSize[r["Bytes"]], 10, Gray],
-      Row[{Dynamic[With[{n = Length[iNBEInvSelOf[vid, key]]}, Style[If[n > 0, ToString[n] <> " \:9078\:629e", ""], 10, RGBColor[0.1, 0.35, 0.7]]]], " ",
+      Row[{Dynamic[With[{n = Length[iNBEInvSelOf[vid, key]] + Length[iNBEInvSelInOf[vid, key]]}, Style[If[n > 0, ToString[n] <> " \:9078\:629e", ""], 10, RGBColor[0.1, 0.35, 0.7]]]], " ",
         iNBEInvBtn[If[MemberQ[open, key], "\:25be \:30bb\:30eb", "\:25b8 \:30bb\:30eb"], iNBEInvToggleOpen[vid, key], Method -> "Preemptive"]}]}},
     If[MemberQ[open, key],
       {{"", Grid[Join[iNBEInvCellLine[vid, key, #] & /@ Take[r["Candidates"], UpTo[$iNBEInvViewMaxCells]],
+          If[Lookup[r, "Inputs", {}] === {}, {},
+            Prepend[iNBEInvInputLine[vid, key, #] & /@ Take[r["Inputs"], UpTo[$iNBEInvViewMaxCells]],
+              {"", Style["入力セル (D3。既定は選ばない。チェックしたものだけ、所有者の宣言として移す。移すと、評価し直すたびに解錠が要る)", 10, RGBColor[0.45, 0.3, 0.05]],
+                SpanFromLeft, SpanFromLeft, SpanFromLeft, SpanFromLeft, SpanFromLeft}]],
           If[Length[r["Candidates"]] > $iNBEInvViewMaxCells, {{"", Style["\:307b\:304b " <> ToString[Length[r["Candidates"]] - $iNBEInvViewMaxCells] <> " \:30bb\:30eb (\:30d5\:30a1\:30a4\:30eb\:306e\:30c1\:30a7\:30c3\:30af\:3067\:307e\:3068\:3081\:3066\:9078\:3079\:307e\:3059)", 10, Gray], SpanFromLeft}}, {}]],
           Alignment -> Left, Spacings -> {1, 0.3}], SpanFromLeft, SpanFromLeft, SpanFromLeft, SpanFromLeft, SpanFromLeft, SpanFromLeft, SpanFromLeft}}, {}]]];
 
@@ -2138,7 +3158,8 @@ iNBEInvShow[vid_String] := Module[{e = Lookup[$iNBEInvViews, vid, None], rows, s
         ImageSize -> {Full, UpTo[520]}, Scrollbars -> Automatic]],
     If[Length[rows] > Length[shown], Style["\:5148\:982d\:306e " <> ToString[Length[shown]] <> " \:518a\:3092\:8868\:793a\:3057\:3066\:3044\:307e\:3059 (\:5168 " <> ToString[Length[rows]] <> " \:518a\:3001\:5019\:88dc\:306e\:591a\:3044\:9806)\:3002", 10, Gray], Nothing],
     Dynamic[With[{c = iNBEInvSelCounts[vid], d = TrueQ[Lookup[Lookup[$iNBEInvViews, vid, <||>], "Dirty", False]]},
-      Style["\:9078\:3093\:3060\:3082\:306e: " <> ToString[c[[2]]] <> " \:30bb\:30eb (" <> ToString[c[[1]]] <> " \:518a)" <> If[d, "  \:30fb \:307e\:3060\:4fdd\:5b58\:3057\:3066\:3044\:307e\:305b\:3093", ""], 11, Bold, If[d, Orange, Darker[Green]]]]],
+      Style["\:9078\:3093\:3060\:3082\:306e: " <> ToString[c[[2]]] <> " \:30bb\:30eb (" <> ToString[c[[1]]] <> " \:518a)" <>
+        If[c[[3]] > 0, " \:3046\:3061\:5165\:529b\:30bb\:30eb " <> ToString[c[[3]]], ""] <> If[d, "  \:30fb \:307e\:3060\:4fdd\:5b58\:3057\:3066\:3044\:307e\:305b\:3093", ""], 11, Bold, If[d, Orange, Darker[Green]]]]],
     Row[{iNBEInvBtn["\:9078\:3093\:3060\:3082\:306e\:3092\:4fdd\:5b58\:3057\:3066\:3001\:6b21\:306e\:5f0f\:3092\:51fa\:3059", iNBEInvDoSave[vid]],
       Style["  \:9078\:3076\:3060\:3051\:3067\:306f\:4f55\:3082\:5909\:308f\:308a\:307e\:305b\:3093\:3002\:4fdd\:5b58\:3059\:308b\:3068\:3001\:3053\:306e\:4e0b\:306b\:30d0\:30c3\:30af\:30a2\:30c3\:30d7\:3068\:79fb\:884c\:306e\:8a66\:3057\:306e\:5f0f\:3092\:7f6e\:304d\:307e\:3059\:3002", 10, Gray]}],
     iNBEInvMsgLine[]}, Spacings -> 0.7]];
@@ -2168,26 +3189,31 @@ iNBEInvJobLine[] := Module[{ids = iNBEInvJobIds[], st},
 
 iNBEInvTop[] := With[{ids = iNBEInvJobIds[]},
   If[ids =!= {} && KeyExistsQ[$iNBEInvViews, Last[ids]], iNBEInvShow[Last[ids]],
-    Column[{Dynamic[iNBEInvJobLine[], UpdateInterval -> 3, TrackedSymbols :> {$iNBEInvViewTick}], iNBEInvMsgLine[]}, Spacings -> 0.5]]];
+    Column[{Dynamic[$iNBEInvViewTick; iNBEInvJobLine[], UpdateInterval -> 3, TrackedSymbols :> {$iNBEInvViewTick}], iNBEInvMsgLine[]}, Spacings -> 0.5]]];
 
-iNBEInvFrame[body_] := With[{v = Column[{Style["\:6a5f\:5bc6\:306e\:5370\:306e\:3042\:308b\:30bb\:30eb\:306e\:632f\:308a\:5206\:3051 (\:6587\:66f8 16 \:306e Inc7)", Bold, 14], body}, Spacings -> 0.8]},
-  If[Length[DownValues[SourceVault`SourceVaultPrivateView]] > 0, Quiet @ Check[SourceVault`SourceVaultPrivateView[v, 1.0], v],
-    Framed[Column[{Style["\:26a0 \:6a5f\:5bc6 / Confidential  PrivacyLevel 1.00", RGBColor[0.75, 0.1, 0.1], Bold], v}], FrameStyle -> RGBColor[0.8, 0.1, 0.1]]]];
+(* 赤い枠は、ここで描く (2026-12-10、文書 16 の 11.31 節)。以前は SourceVaultPrivateView[v, 1.0] で包んでいたが、それでは作る評価が PL 1.0 を記録し、
+   評価の出力の置き換え (Inc4) が入った FE では、View の出力そのものが置物に替わる。一覧はこのカーネルのメモリ ($iNBEInvViews) にあり、
+   出力セルの式には View の名前と描く関数しか入らない (検索の View と同じ形)。機密を生むヘッドとしての登録 (契約の Exit "Head") はそのまま *)
+iNBEInvFrame[body_] := Framed[Column[{
+    Style["\[WarningSign] 機密 / Confidential  PrivacyLevel 1.00", RGBColor[0.75, 0.1, 0.1], Bold],
+    Style["一覧はこのカーネルのメモリにだけあり、ノートには保存されません。", 10, GrayLevel[0.4]],
+    Style["機密の印のあるセルの振り分け (文書 16 の Inc7)", Bold, 14], body}, Spacings -> 0.8],
+  FrameStyle -> RGBColor[0.75, 0.1, 0.1], Background -> RGBColor[1, 0.97, 0.97], FrameMargins -> 8, RoundingRadius -> 4];
 
 SourceVaultNBEncInventoryView[] := Module[{ids = iNBEInvJobIds[], st},
   (* 結果の読み込みは主評価で (Dynamic の中ではしない) *)
   If[ids =!= {} && ! KeyExistsQ[$iNBEInvViews, Last[ids]],
     st = iNBEInvState[Last[ids]];
     If[st["Status"] === "Done", iNBEInvOpenJob[Last[ids]]]];
-  iNBEInvFrame[Dynamic[iNBEInvTop[], TrackedSymbols :> {$iNBEInvViewTick}, DynamicEvaluationTimeout -> 30]]];
+  iNBEInvFrame[Dynamic[$iNBEInvViewTick; iNBEInvTop[], TrackedSymbols :> {$iNBEInvViewTick}, DynamicEvaluationTimeout -> 30]]];
 SourceVaultNBEncInventoryView[id_String] := Module[{r = iNBEInvOpenJob[id]},
   If[r === $Failed, $iNBEInvLastMsg,
-    With[{v = id}, iNBEInvFrame[Dynamic[iNBEInvShow[v], TrackedSymbols :> {$iNBEInvViewTick}, DynamicEvaluationTimeout -> 30]]]]];
+    With[{v = id}, iNBEInvFrame[Dynamic[$iNBEInvViewTick; iNBEInvShow[v], TrackedSymbols :> {$iNBEInvViewTick}, DynamicEvaluationTimeout -> 30]]]]];
 SourceVaultNBEncInventoryView[inv_Association] /; KeyExistsQ[inv, "Files"] := Module[{vid, job = Lookup[inv, "JobId", None]},
   If[! iNBEInvShapeQ[KeyTake[inv, {"Status", "Files"}]], Return[iNBEFail["BadInventory", "SourceVaultNBEncInventory (か SourceVaultNBEncInventoryLoad) の戻り値を渡してください。"]]];
   vid = If[StringQ[job] && StringQ[iNBEInvJobDir[job]], job, "local-" <> IntegerString[Hash[Lookup[inv["Files"], "Path"]], 36]];
   iNBEInvPut[vid, inv, If[StringQ[job] && StringQ[iNBEInvJobDir[job]] && DirectoryQ[iNBEInvJobDir[job]], job, None]];
-  With[{v = vid}, iNBEInvFrame[Dynamic[iNBEInvShow[v], TrackedSymbols :> {$iNBEInvViewTick}, DynamicEvaluationTimeout -> 30]]]];
+  With[{v = vid}, iNBEInvFrame[Dynamic[$iNBEInvViewTick; iNBEInvShow[v], TrackedSymbols :> {$iNBEInvViewTick}, DynamicEvaluationTimeout -> 30]]]];
 SourceVaultNBEncInventoryView[___] := iNBEFail["BadArguments", "SourceVaultNBEncInventoryView[] か SourceVaultNBEncInventoryView[一覧] の形で渡してください。"];
 
 (* 保存した選択を、移行の道具に渡せる形で返す (SourceVaultNBEncBackup・Migrate・VerifyMigration の一覧の形) *)
@@ -2196,10 +3222,14 @@ SourceVaultNBEncInventorySelection[id_String] := Module[{e = Lookup[$iNBEInvView
   If[! AssociationQ[saved],
     Return[iNBEFail["NoSelection", "保存した選択がありません。SourceVaultNBEncInventoryView[] で選び、[選んだものを保存して、次の式を出す] を押してください。"]]];
   files = Select[saved["Files"], AssociationQ[#] && StringQ[Lookup[#, "Path", None]] && ListQ[Lookup[#, "Cells", None]] &];
-  files = Select[Join[#, <|"Cells" -> Select[#Cells, MatchQ[#, {__Integer?Positive}] &]|>] & /@ files, #Cells =!= {} &];
+  (* "InputCells": 所有者が選んだ入力セル (2026-12-12、文書 16 の 11.39 節)。移行は、ここに挙げた入力セルだけを宣言として移す *)
+  files = Select[Join[#, <|"Cells" -> Select[#Cells, MatchQ[#, {__Integer?Positive}] &],
+      "InputCells" -> Select[Replace[Lookup[#, "InputCells", {}], Except[_List] -> {}], MatchQ[#, {__Integer?Positive}] &]|>] & /@ files,
+    #Cells =!= {} || #InputCells =!= {} &];
   <|"Status" -> "OK", "Kind" -> "NBEncSelection", "SelectionId" -> id, "SavedAt" -> Lookup[saved, "SavedAt", Missing[]],
-    "Files" -> (<|"Path" -> #Path, "SHA256" -> Replace[Lookup[#, "SHA256", None], Null -> None], "Candidates" -> (<|"CellPath" -> #|> & /@ #Cells)|> & /@ files),
-    "Totals" -> <|"Files" -> Length[files], "Cells" -> Total[Length[#Cells] & /@ files]|>|>];
+    "Files" -> (Join[<|"Path" -> #Path, "SHA256" -> Replace[Lookup[#, "SHA256", None], Null -> None], "Candidates" -> (<|"CellPath" -> #|> & /@ #Cells)|>,
+      If[#InputCells === {}, <||>, <|"InputCells" -> #InputCells|>]] & /@ files),
+    "Totals" -> <|"Files" -> Length[files], "Cells" -> Total[Length[#Cells] & /@ files], "InputCells" -> Total[Length[#InputCells] & /@ files]|>|>];
 SourceVaultNBEncInventorySelection[___] := iNBEFail["BadArguments", "SourceVaultNBEncInventorySelection[\"JobId\"] の形で渡してください (View の [選んだものを保存して、次の式を出す] が置く式)。"];
 
 (* ------------------------------------------------------------
@@ -2285,9 +3315,11 @@ iNBEDocEntry[{hc_HoldComplete, path_List}, firstInputQ_] := Module[{tr = iNBEHel
       <|"Kind" -> "Pending", "CellPath" -> path, "CellUUID" -> v["CellUUID"]|>]]];
   If[SourceVaultNBEncPlaceholderQ[light],
     v = Quiet @ Check[SourceVaultNBEncVerifyCell[light], $Failed];
+    (* 鍵の版も数える (2026-12-08。古い版の置物を SourceVaultNBEncRekey で暗号化し直すときの目安) *)
+    (* 2026-12-12: 鍵の組も持つ (版の数は nbcell だけを数える。段 2 の nbcell2 は別に数える。11.40 節) *)
     Return[Switch[If[AssociationQ[v], Lookup[v, "Status", None], None],
-      "Verified", <|"Kind" -> "Verified"|>,
-      "Unverified", <|"Kind" -> "Unverified"|>,
+      "Verified", <|"Kind" -> "Verified", "KeyVersion" -> Lookup[iNBERaw[light], "KeyVersion", None], "KeyGroup" -> Lookup[iNBERaw[light], "KeyGroup", None]|>,
+      "Unverified", <|"Kind" -> "Unverified", "KeyVersion" -> Lookup[iNBERaw[light], "KeyVersion", None], "KeyGroup" -> Lookup[iNBERaw[light], "KeyGroup", None]|>,
       _, <|"Kind" -> "Invalid", "CellPath" -> path, "Codes" -> If[AssociationQ[v], iNBEDocCodes[v], {"VerifyFailed"}]|>]]];
   If[MatchQ[iNBEHeldOpt[hc, InitializationCell], HoldComplete[True]], light = Append[light, InitializationCell -> True]];
   s = iNBEDocStructural[light, style, firstInputQ, path];
@@ -2321,7 +3353,17 @@ iNBEDocFileCheck[f_String, maxParse_] := Module[{hit, n, b, held, es, firstIn, r
   pick = Function[kind, KeyDrop[#, "Kind"] & /@ Select[rows, #Kind === kind &]];
   <|"Tier1Plain" -> pick["Tier1Plain"], "Invalid" -> pick["Invalid"], "Pending" -> pick["Pending"], "Structural" -> pick["Structural"],
     "Verified" -> Count[rows, _?(#Kind === "Verified" &)], "Unverified" -> Count[rows, _?(#Kind === "Unverified" &)],
-    "Unreadable" -> Count[rows, _?(#Kind === "Unreadable" &)]|>];
+    "Unreadable" -> Count[rows, _?(#Kind === "Unreadable" &)],
+    (* 確かめに通った置物の鍵の版ごとの数 (JSON に書くので、版は文字列のキー)。暗号化し直しと古い版を外す裏付けに使うので、
+       段 1 の nbcell の置物だけ。段 2 の nbcell2 の置物は "Tier2" に数だけ (2026-12-12、11.40 節) *)
+    "KeyVersions" -> iNBEDocVersionCounts[Lookup[Select[rows, MemberQ[{"Verified", "Unverified"}, #Kind] && Lookup[#, "KeyGroup", $iNBEGroup] =!= $iNBEGroup2 &],
+      "KeyVersion", {}]],
+    "Tier2" -> Count[rows, _?(MemberQ[{"Verified", "Unverified"}, #Kind] && Lookup[#, "KeyGroup", None] === $iNBEGroup2 &)]|>];
+iNBEDocVersionCounts[vs_List] := KeySort[Counts[If[IntegerQ[#], IntegerString[#], "Unknown"] & /@ vs]];
+iNBEDocVersionCounts[_] := <||>;
+(* 前の回の結果に鍵の版の数が無い (2026-12-08 より前の版で調べた) のに、置物があったファイルは、読み直す *)
+iNBEDocNeedsVersionsQ[r_Association] := ! KeyExistsQ[r, "KeyVersions"] && (Lookup[r, "Verified", 0] + Lookup[r, "Unverified", 0]) > 0;
+iNBEDocNeedsVersionsQ[_] := False;
 
 (* 要約 (数だけ。保留の置物は CellUUID とファイルの更新時刻だけ: 検査がこのカーネルのメモリと照らす) *)
 iNBEDocSummarize[entries_Association, meta_Association] := Module[{rs = Values[entries], res, t1, inv, pend, st},
@@ -2339,6 +3381,8 @@ iNBEDocSummarize[entries_Association, meta_Association] := Module[{rs = Values[e
     "InvalidPlaceholders" -> Total[Length /@ inv], "InvalidFiles" -> Count[inv, {__}],
     "InvalidCodes" -> Counts[Flatten[Lookup[#, "Codes", {}] & /@ (Join @@ inv)]],
     "VerifiedPlaceholders" -> Total[Lookup[#, "Verified", 0] & /@ res], "UnverifiedPlaceholders" -> Total[Lookup[#, "Unverified", 0] & /@ res],
+    "PlaceholderKeyVersions" -> KeySort[Merge[Select[Lookup[#, "KeyVersions", <||>] & /@ res, AssociationQ], Total]],
+    "Tier2Placeholders" -> Total[Replace[Lookup[#, "Tier2", 0] & /@ res, Except[_Integer] -> 0, {1}]],
     "PendingCells" -> Length[pend], "Pending" -> Take[pend, UpTo[$iNBEDocPendingListMax]],
     "UnreadableCells" -> Total[Lookup[#, "Unreadable", 0] & /@ res],
     "StructuralCells" -> Total[Length /@ st], "StructuralFiles" -> Count[st, {__}],
@@ -2379,7 +3423,7 @@ SourceVaultNBEncDoctorScan[ps : {__String}, OptionsPattern[]] := Module[
       Which[
         (* 大きさと更新時刻が前の回と同じファイルは読まない。ただし、前の回に読めなかったファイルと、上限を上げた回の「大きすぎて読まなかった」ファイルは読む *)
         AssociationQ[o] && Lookup[o, "Version", None] === $iNBEDocVersion && Lookup[o, "Size", None] === sz && Lookup[o, "MTime", None] === mt &&
-            AssociationQ[Lookup[o, "Result", None]] && ! TrueQ[Lookup[o, "Stale", False]] &&
+            AssociationQ[Lookup[o, "Result", None]] && ! TrueQ[Lookup[o, "Stale", False]] && ! iNBEDocNeedsVersionsQ[o["Result"]] &&
             With[{sk = Lookup[o["Result"], "Skipped", None]}, ! (MemberQ[{"ReadFailed", "NotANotebook"}, sk] || (sk === "TooLargeToScan" && IntegerQ[sz] && ! (NumericQ[maxp] && sz > maxp)))],
           entries[key] = o,
         (* 時間の予算を使い切った: 前の結果があれば古い印を付けて残す (次の回で読む) *)
@@ -2557,6 +3601,9 @@ iNBEDocVerdict[s_, job_Association] := Module[{now = UnixTime[], failed, why, pe
     "InvalidPlaceholders" -> inv, "InvalidFiles" -> Lookup[s, "InvalidFiles", 0], "InvalidCodes" -> Lookup[s, "InvalidCodes", <||>],
     "PendingLeft" -> left, "PendingInMemory" -> live, "PendingRecent" -> recent,
     "VerifiedPlaceholders" -> Lookup[s, "VerifiedPlaceholders", 0], "UnverifiedPlaceholders" -> Lookup[s, "UnverifiedPlaceholders", 0],
+    "PlaceholderKeyVersions" -> Replace[Lookup[s, "PlaceholderKeyVersions", <||>], Except[_Association] -> <||>],
+    (* 段 2 (nbcell2) の置物の数 (2026-12-12、11.40 節)。前の版の結果には無いので 0 *)
+    "Tier2Placeholders" -> Replace[Lookup[s, "Tier2Placeholders", 0], Except[_Integer] -> 0],
     "StructuralCells" -> sc, "StructuralFiles" -> Lookup[s, "StructuralFiles", 0], "StructuralTier1" -> s1,
     "StructuralRoles" -> Lookup[s, "StructuralRoles", <||>],
     "UnreadableCells" -> Lookup[s, "UnreadableCells", 0], "Files" -> Lookup[s, "Files", 0], "Complete" -> TrueQ[Lookup[s, "Complete", True]],
@@ -2616,6 +3663,1027 @@ Quiet @ Check[If[Length[DownValues[SourceVault`SourceVaultDiagnosticsRegisterPro
   SourceVault`SourceVaultDiagnosticsRegisterProbe["NBEnc", Function[iNBEDocProbe[]]]], Null];
 
 (* ------------------------------------------------------------
+   評価の出力を置物に替える (Inc4、2026-12-09。文書 16 の 5.6 節、所有者の決定 D9・D10)
+   - 評価の終わり (SourceVault_privacy.wl の CellEpilog) が、透かしが 0.95 以上の評価の出力セルごとに
+     SourceVaultNBEncSealOutputCell を呼ぶ。暗号化できればその置物に、できなければ保留の置物に替え、中身はメモリの表に入れる
+     (所有者は結果をそのまま見続けられる。期間は解錠と同じ決まり D8)。暗号化できたら索引 I3 の断片も書く (6.4 節)。
+   - 替えるのは、$SourceVaultNBEncReplaceOutputs が True で、セルの暗号化を始めた保管先のときだけ (D10):
+     台帳に鍵の組 nbcell の記録がある・台帳があるのに読めない・確かめられない (保留の側に倒す)・そのノートに置物がある。
+     始める前の保管先・切り替えが False のときは "Mark" を返し、呼び出し側が今までどおり印を付ける。
+   - 切り替えの既定は False: 評価の終わりの置き換えが所有者の FE で動くこと (Inc0 の U4) を確かめるまで。
+     守りを決める設定なので、$SourceVaultAtRestEnforce と同じく承認の要る記号に入れる (モデルの提案コードが黙って変えない。
+     値は SystemDoctor の Policy の基準に入る。所有者が自分の評価で変えるのはそのまま通る)。
+   - FE を書き換えるのは FE の通常の評価 (主リンク) からだけ (R1・R2)。0.4 秒後のタスク・Dynamic・tick からは替えない
+     (判定は atrest の尋ねてよい評価と同じ: FE につながり、Dynamic の同期の評価でも先取りの評価でもない)。
+   - 置き換えが失敗したら ("WriteFailed")、平文の出力セルは残り、呼び出し側が印 (出どころ Derived) を付ける。
+     Doctor の検出 (同期フォルダの段 1 の平文セル) がそれを数える (7 章の 1: 平文が残るのは評価の途中と置き換えの失敗だけ)
+   ------------------------------------------------------------ *)
+If[! BooleanQ[$SourceVaultNBEncReplaceOutputs], $SourceVaultNBEncReplaceOutputs = False];
+If[! ListQ[$iNBEStartedCache], $iNBEStartedCache = {0, None}];
+$iNBEStartedCacheSeconds = 10;
+
+(* セルの暗号化を始めた保管先か (台帳だけで決まる分)。読むのは 10 秒に 1 回まで (評価の終わりのたびに呼ばれる) *)
+iNBEStoreStarted[] := Module[{now = AbsoluteTime[], rd, r},
+  If[now - $iNBEStartedCache[[1]] < $iNBEStartedCacheSeconds && AssociationQ[$iNBEStartedCache[[2]]], Return[$iNBEStartedCache[[2]]]];
+  rd = If[Length[DownValues[SourceVault`AtRestPrivate`iATReadKeyring]] > 0, Quiet @ Check[SourceVault`AtRestPrivate`iATReadKeyring[], $Failed], $Failed];
+  r = Which[
+    FailureQ[rd] || ! AssociationQ[rd],
+      <|"Started" -> True, "Why" -> "KeyringUnreadable", "Code" -> If[MatchQ[rd, _Failure], First[rd], "Unavailable"]|>,
+    Lookup[rd, "Status", ""] === "Empty", <|"Started" -> False, "Why" -> "NoKeyring"|>,
+    KeyExistsQ[Replace[Lookup[Lookup[rd, "Ring", <||>], "KeyGroups", <||>], Except[_Association] -> <||>], $iNBEGroup],
+      <|"Started" -> True, "Why" -> "Keyring"|>,
+    True, <|"Started" -> False, "Why" -> "NoGroup"|>];
+  $iNBEStartedCache = {now, r};
+  r];
+iNBEResetStartedCache[] := ($iNBEStartedCache = {0, None});
+
+(* 判定は atrest の「尋ねてよい評価」と同じ (試験は atrest の差し替え口 $iATEvalSeam の "Preemptive" で切り替える) *)
+iNBESealAllowedQ[] := Length[DownValues[SourceVault`AtRestPrivate`iATAskableQ]] > 0 &&
+  TrueQ[Quiet @ Check[SourceVault`AtRestPrivate`iATAskableQ[], False]];
+
+(* 索引 I3 の断片 (6.4 節)。索引の部品が無い・鍵の組 nbindex の準備ができていないときは書かない (平文はどこにも書かない) *)
+iNBEWriteShard[plain_Cell, ph_Cell] := If[Length[DownValues[SourceVault`SourceVaultNBIndexWriteShard]] === 0, "NoIndex",
+  With[{r = Quiet @ Check[SourceVault`SourceVaultNBIndexWriteShard[plain, ph], $Failed]},
+    Which[AssociationQ[r], ToString @ Lookup[r, "Status", "Unknown"], MatchQ[r, _Failure], First[r], True, "Failed"]]];
+
+(* 核 (FE に依らない): 出力セル cell を置物・保留の置物にして、中身をメモリの表に入れる。key はノートブック (の身元)。
+   hasPh は、そのノートに置物がすでにあるか (台帳で始めていなくても、置物のあるノートでは替える)。
+   索引の断片は、ノートブックに書けたあとで呼び出し側が書く (書けなかった置物の断片を残さない) *)
+iNBESealOutput[cell_Cell, pl_?NumericQ, key_, hasPh_ : False] := Module[{st, style, enc, p, reason},
+  If[! iNBEKeyQ[key], Return[iNBEFail["BadArguments", "ノートブック (か、その名前) を渡してください。"]]];
+  If[N[pl] < 0.95, Return[<|"Action" -> "Mark", "Reason" -> "NotTier1"|>]];
+  If[SourceVaultNBEncPlaceholderQ[cell] || SourceVaultNBEncPendingQ[cell], Return[<|"Action" -> "Skip", "Reason" -> "AlreadyPlaceholder"|>]];
+  style = iNBECellStyle[cell];
+  If[! MemberQ[$iNBEGeneratedStyles, style], Return[<|"Action" -> "Mark", "Reason" -> "NotOutput", "Style" -> style|>]];
+  st = iNBEStoreStarted[];
+  If[! TrueQ[st["Started"]] && ! TrueQ[hasPh], Return[<|"Action" -> "Mark", "Reason" -> "NotStarted", "Why" -> st["Why"]|>]];
+  enc = SourceVaultNBEncEncodeCell[cell, "PrivacyLevel" -> pl, "PLOrigin" -> "Derived"];
+  If[AssociationQ[enc] && Lookup[enc, "Status", ""] === "Encoded",
+    iNBERemember[key, enc["Cell"], cell];
+    Return[<|"Action" -> "Replace", "Status" -> "Encoded", "Cell" -> enc["Cell"], "CellUUID" -> enc["CellUUID"]|>]];
+  (* 暗号化できなかった: 平文のセルを残さず、保留の置物に替える (D9)。理由は失敗の種類の名前だけ *)
+  reason = If[MatchQ[enc, _Failure], iNBEReasonTag[enc], "Other"];
+  p = SourceVaultNBEncPendingCell[cell, "PrivacyLevel" -> pl, "Reason" -> reason];
+  If[AssociationQ[p] && Lookup[p, "Status", ""] === "Pending",
+    iNBERemember[key, p["Cell"], cell];
+    Return[<|"Action" -> "Replace", "Status" -> "Pending", "Cell" -> p["Cell"], "CellUUID" -> p["CellUUID"], "PendingReason" -> reason|>]];
+  <|"Action" -> "Mark", "Reason" -> "PendingFailed", "EncodeReason" -> reason, "PendingError" -> If[MatchQ[p, _Failure], First[p], "Other"]|>];
+iNBESealOutput[___] := iNBEFail["BadArguments", "iNBESealOutput[cell, pl, key] の形で渡してください。"];
+
+iNBENotebookHasPlaceholdersQ[nb_NotebookObject] := With[{idx = iNBENotebookTaggedIndices[nb]}, ListQ[idx] && idx =!= {}];
+
+iNBEBarPresentQ[nb_NotebookObject] := With[{d = Quiet @ Check[CurrentValue[nb, DockedCells], $Failed]},
+  ! FreeQ[Replace[d, Except[_List | _Cell] -> {}], $iNBEBarTag]];
+(* 置物が増えたあとにバーの数を合わせる。評価し直しで古い出力 (置物) が消えることもあるので、足さずに数え直す。
+   数えるのは目印のタグ 2 つだけ (FE との往復は 4 回。小さい項目も読まない)。バーが無ければ置く *)
+iNBEBarRefresh[nb_NotebookObject] := Module[{all, pend, uns},
+  Quiet @ Check[NBAccess`NBInvalidateCellsCache[nb], Null];
+  all = Quiet @ Check[NBAccess`NBCellIndicesByTag[nb, $iNBECellTag], $Failed];
+  pend = Quiet @ Check[NBAccess`NBCellIndicesByTag[nb, $iNBEPendingCellTag], $Failed];
+  (* Inc5b: 宣言したが暗号化できていないセル (目印のタグ) *)
+  uns = iNBEDeclUnsealedIndices[nb];
+  If[! ListQ[all] || ! ListQ[pend], Return["BarFailed"]];
+  If[iNBEBarPresentQ[nb],
+    iNBESetBarState[nb, <|"Encrypted" -> Length[Complement[all, pend]], "Pending" -> Length[pend], "Unsealed" -> If[ListQ[uns], Length[uns], 0]|>]; "Present",
+    With[{r = Quiet @ Check[SourceVaultNBEncInstallBar[nb], $Failed]}, If[AssociationQ[r], r["Status"], "BarFailed"]]]];
+
+(* セルの読み書きは NBAccess の公開 API を通す (rules/10。セルは NBAccess のセルの番号で指す)。
+   書き込みの口 NBAccess`NBCellWriteEncrypted は、置物だけを、評価の出力か同じ CellUUID の保留の置物の上にだけ書き、
+   書いたあとに読み戻して確かめる。選択 (カーソル) は動かさない *)
+iNBEWriteCell[nb_NotebookObject, idx_Integer, ph_Cell] := With[{w = Quiet @ Check[NBAccess`NBCellWriteEncrypted[nb, idx, ph], $Failed]},
+  AssociationQ[w] && Lookup[w, "Status", ""] === "Written"];
+
+SourceVaultNBEncSealOutputCell[nb_NotebookObject, idx_Integer, pl_?NumericQ] := Module[{expr, hasPh, r, ok, bar, shard},
+  If[! TrueQ[$SourceVaultNBEncReplaceOutputs], Return[<|"Status" -> "Off"|>]];
+  (* Inc5: 編集の窓 (ファイルを持たない作業用のノート) の出力は置物にしない (印だけ)。反映のときに中身から外す *)
+  If[KeyExistsQ[$iNBEEdits, nb], Return[<|"Status" -> "Mark", "Reason" -> "EditWindow"|>]];
+  If[N[pl] < 0.95, Return[<|"Status" -> "NotTier1"|>]];
+  If[! iNBESealAllowedQ[], Return[<|"Status" -> "NotMainLink"|>]];
+  expr = Quiet @ Check[NBAccess`NBCellRead[nb, idx], $Failed];
+  If[Head[expr] =!= Cell, Return[<|"Status" -> "Unreadable"|>]];
+  hasPh = If[TrueQ[iNBEStoreStarted[]["Started"]], False, iNBENotebookHasPlaceholdersQ[nb]];
+  r = iNBESealOutput[expr, pl, nb, hasPh];
+  If[! AssociationQ[r], Return[<|"Status" -> "Mark", "Reason" -> If[MatchQ[r, _Failure], First[r], "Failed"]|>]];
+  If[r["Action"] =!= "Replace", Return[Join[<|"Status" -> r["Action"]|>, KeyDrop[r, "Action"]]]];
+  ok = iNBEWriteCell[nb, idx, r["Cell"]];
+  iNBEJournal[<|"Event" -> "Sealed", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[nb], "Result" -> If[TrueQ[ok], r["Status"], "WriteFailed"],
+    "Reason" -> Lookup[r, "PendingReason", Null]|>];
+  (* 書けなかった: 平文の出力セルが残る。呼び出し側が印を付ける。メモリの表に入れた分は、どこにも置物が無いので消す *)
+  If[! TrueQ[ok],
+    $iNBEMem = KeyDrop[$iNBEMem, iNBEMemKeyOfCell[r["Cell"]]]; $SourceVaultNBEncEpoch++;
+    Return[<|"Status" -> "WriteFailed", "Kind" -> r["Status"]|>]];
+  iNBETouch[nb];
+  shard = If[r["Status"] === "Encoded", iNBEWriteShard[expr, r["Cell"]], None];
+  bar = iNBEBarRefresh[nb];
+  <|"Status" -> "Replaced", "Kind" -> r["Status"], "CellUUID" -> r["CellUUID"], "PendingReason" -> Lookup[r, "PendingReason", None],
+    "Index" -> shard, "Bar" -> bar|>];
+SourceVaultNBEncSealOutputCell[___] := <|"Status" -> "Mark", "Reason" -> "BadArguments"|>;
+
+(* ---- 保留の置物をもう一度暗号化する ---- *)
+(* 核 (FE に依らない): 保留の置物 ph の中身がメモリにあれば暗号化して、新しい置物を返す。メモリはまだ動かさない (書けてから動かす) *)
+iNBERetryOne[ph_Cell] := Module[{k = iNBEMemKeyOfCell[ph], e, enc},
+  If[! SourceVaultNBEncPendingQ[ph], Return[<|"Status" -> "NotPending"|>]];
+  If[! iNBEMemLiveQ[k], Return[<|"Status" -> "Lost", "MemKey" -> k|>]];
+  e = $iNBEMem[k];
+  enc = SourceVaultNBEncEncodeCell[e["Cell"], "Replacing" -> ph];
+  If[AssociationQ[enc] && Lookup[enc, "Status", ""] === "Encoded",
+    <|"Status" -> "Encoded", "Cell" -> enc["Cell"], "Content" -> e["Cell"], "MemKey" -> k, "CellUUID" -> enc["CellUUID"]|>,
+    <|"Status" -> "StillPending", "Reason" -> If[MatchQ[enc, _Failure], iNBEReasonTag[enc], "Other"], "MemKey" -> k|>]];
+
+(* 書けたあと: 中身を新しい置物の項目に移す。同じ保留の中身を持つ写しのノートブックがあれば、その分は残す *)
+iNBERetryCommit[key_, r_Association] := Module[{old = Lookup[$iNBEMem, r["MemKey"], None]},
+  iNBEMemPut[key, r["Cell"], r["Content"]];
+  If[AssociationQ[old],
+    If[DeleteCases[old["Notebooks"], key] === {}, $iNBEMem = KeyDrop[$iNBEMem, r["MemKey"]],
+      $iNBEMem[r["MemKey"]] = Append[old, "Notebooks" -> DeleteCases[old["Notebooks"], key]]]];
+  $SourceVaultNBEncEpoch++;];
+
+iNBEPendingInMemoryQ[key_] := AnyTrue[Values[iNBEMemOwned[key]], #["Kind"] === "Pending" &];
+
+Options[SourceVaultNBEncRetryPending] = {"Notify" -> False, "OnlyIfReady" -> False};
+SourceVaultNBEncRetryPending[nb_NotebookObject, OptionsPattern[]] := Module[{idx, n = 0, still = 0, lost = 0, reasons = <||>, res},
+  If[TrueQ[OptionValue["OnlyIfReady"]] &&
+      ! (iNBEPendingInMemoryQ[nb] && TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ[$iNBEGroup], False]]),
+    Return[<|"Status" -> "NotReady", "Encrypted" -> 0, "StillPending" -> 0, "Lost" -> 0, "Reasons" -> <||>|>]];
+  If[! iNBESealAllowedQ[],
+    Return[iNBEFail["NotMainLink", "保留の置物の暗号化は、FE の通常の評価かバーのボタンからだけ行います (Dynamic・タスクからは書き換えません)。"]]];
+  idx = If[iNBENotebookOpenQ[nb], Quiet @ Check[NBAccess`NBInvalidateCellsCache[nb]; NBAccess`NBCellIndicesByTag[nb, $iNBEPendingCellTag], $Failed], $Failed];
+  If[! ListQ[idx], Return[iNBEFail["NotebookUnreadable", "ノートブックのセルを読めませんでした (閉じられたか、FE が応えません)。"]]];
+  Scan[Function[i, Module[{ph, r, ok},
+      ph = Quiet @ Check[NBAccess`NBCellRead[nb, i], $Failed];
+      If[Head[ph] === Cell && SourceVaultNBEncPendingQ[ph],
+        r = iNBERetryOne[ph];
+        Switch[r["Status"],
+          "Lost", lost++,
+          "StillPending", still++; reasons[r["Reason"]] = Lookup[reasons, r["Reason"], 0] + 1,
+          "Encoded",
+            ok = iNBEWriteCell[nb, i, r["Cell"]];
+            If[ok,
+              iNBERetryCommit[nb, r]; n++;
+              iNBEWriteShard[r["Content"], r["Cell"]],
+              still++; reasons["WriteFailed"] = Lookup[reasons, "WriteFailed", 0] + 1]]]]],
+    idx];
+  If[n > 0,
+    iNBETouch[nb];
+    iNBEJournal[<|"Event" -> "Sealed", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[nb], "Result" -> "RetryEncoded", "Cells" -> n, "StillPending" -> still|>];
+    iNBEBarRefresh[nb]];
+  res = <|"Status" -> Which[n > 0 && still === 0 && lost === 0, "Encrypted", n > 0, "Partial", still > 0, "StillPending", lost > 0, "Lost", True, "NothingToDo"],
+    "Encrypted" -> n, "StillPending" -> still, "Lost" -> lost, "Reasons" -> reasons|>;
+  If[TrueQ[OptionValue["Notify"]], iNBENotifyRetry[res]];
+  res];
+SourceVaultNBEncRetryPending[___] := iNBEFail["BadArguments", "SourceVaultNBEncRetryPending[nb] の形で、開いているノートブックを渡してください。"];
+
+iNBENotifyRetry[r_Association] := Module[{msg = StringRiffle[DeleteCases[{
+      If[r["Encrypted"] > 0, ToString[r["Encrypted"]] <> " 個を暗号化して保存できる形にしました (ノートブックを保存してください)。", Nothing],
+      If[r["StillPending"] > 0, ToString[r["StillPending"]] <> " 個はまだ暗号化できません (" <>
+        StringRiffle[KeyValueMap[iNBEReasonText[#1] <> " " <> ToString[#2] <> " 個" &, r["Reasons"]], "、"] <> ")。", Nothing],
+      If[r["Lost"] > 0, ToString[r["Lost"]] <> " 個は中身がメモリにありません。入力セルをもう一度評価してください。", Nothing],
+      If[r["Status"] === "NothingToDo", "保存されていない機密セルはありません。", Nothing]}, Nothing], "\n"]},
+  If[StringQ[msg] && msg =!= "",
+    If[iNBESeamQ[] && $iNBENotify =!= Automatic, $iNBENotify[msg], Quiet @ Check[MessageDialog[msg, WindowTitle -> "SourceVault: 機密セル"], Null]]];];
+
+(* ------------------------------------------------------------
+   編集の窓・反映・新しい機密セル・置物の実行 (文書 16 の 5.8 節・5.9 節・5.10 節、Inc5。2026-12-09)
+
+   編集の窓 = ファイルを持たない作業用のノート。CreateDocument で作り、閉じるときに尋ねない
+   (ClosingSaveDialog -> False。U2: 閉じるときの「保存」は Save のフックで止まらないので必須。× は破棄と同じ)。
+   Ctrl+S と「名前を付けて保存」は NotebookEventActions で反映に読み替える (PassEventsDown -> False。
+   2026-12-09 に隠れた FE で、どちらのフックも動き、ファイルができないことを確かめた)。
+   フックは先読みのリンクで走る (所有者の FE、12-09 の 2 回目。Method -> "Queued" を付けても効かない)。フックは書き換えず、
+   窓の末尾に反映を呼ぶ 1 行の入力セルを書いて評価させる。反映はそのセルの評価 (主リンク) で走り、まずそのセルを消す。
+   窓はノート全体を Private と宣言する (TaggingRules の {"SourceVault", "CloudPublishable"} -> False。NBAccess がどのセルも PL 1.0 と読む)。
+
+   $iNBEEdits[窓] = <|"Source" -> 元のノート, "SourcePath" -> ファイル (無ければ None), "SourceId" (パスのハッシュの先頭), "SourceTitle",
+     "Mode" -> "Edit" | "New", "CellUUID", "Digest" (今の置物の暗号文のハッシュ), "MemKey", "PL", "Origin", "Style" (元のセルのスタイル),
+     "ContentSHA" (窓に置いた中身を正規化したバイト列の SHA-256。変わっていない反映を書かないため), "OpenedAt", "Message" (窓のバーの最後の結果)|>
+   - 窓の平文は FE の窓にだけある (カーネルが持つのはハッシュだけ)。反映した中身は、置物と一緒にメモリの表に入れる (元のノートで見える)。
+   - 書き換えるのは主リンクの評価 (Queued のボタン・Ctrl+S のフックが書いた 1 行のセルの評価・FE の通常の評価) からだけ (R1・R2)。
+   - 元の置物は、編集を始めたときの暗号文のハッシュと同じときだけ替える (ほかの窓の反映・評価の置き換えを黙って上書きしない)。
+     暗号化と書き込みが確かめられるまで窓は閉じない (W3)。
+   - 窓のセルはセルごとに読む (NBAccess の口)。グループは 1 段に平らにする (入れ子の節は、反映すると 1 つのグループになる)。
+   - 解錠の期間が時間で終わっても、窓は閉じない (タスクから FE を書き換えない)。施錠の操作 (主リンク) では閉じる。
+   ------------------------------------------------------------ *)
+$iNBEEditBarTag = "SourceVaultNBEncEditBar";
+$iNBEEditBackground = RGBColor[1, 0.95, 0.86];
+(* 試験だけが使う継ぎ目: 編集の窓に足すオプション *)
+If[! ListQ[$iNBEEditWindowOptions], $iNBEEditWindowOptions = {}];
+(* Ctrl+S の反映 (2026-12-09、所有者の FE の 2 回目): 保存のフック (NotebookEventActions) は、Method -> "Queued" を付けても
+   先読みのリンクで走った (反映は NotMainLink で断られた。Inc0 の U3 と同じ。文書に載っている設定は PassEventsDown・PassEventsUp だけ)。
+   フックの中では置物を書き換えない (主リンクだけ)。窓の末尾に、反映を呼ぶ 1 行の入力セル (タグ $iNBEReflectTriggerTag) を書いて
+   評価させる。そのセルの評価は FE の通常の評価 (主リンク) なので、反映はそこで走る (claudecode の ClaudeRuntimeRunPending と同じ形)。
+   反映はまず、そのセルを窓から消す (中身からも外す)。評価が始まらないときは、所有者がそのセルで Shift+Enter を押せば同じ *)
+$iNBEReflectTriggerTag = "SourceVaultNBEncReflectTrigger";
+$iNBEReflectTriggerBoxes = RowBox[{RowBox[{"SourceVault`SourceVaultNBEncReflect", "[",
+  RowBox[{RowBox[{"EvaluationNotebook", "[", "]"}], ",", RowBox[{"\"Notify\"", "->", "True"}]}], "]"}], ";"}];
+(* 試験だけが使う継ぎ目: 1 行のセルを書いたあと評価させるか (隠れた FE では、評価は試験のカーネルに来ないので False にする) *)
+If[! BooleanQ[$iNBEReflectQueueEvaluate], $iNBEReflectQueueEvaluate = True];
+iNBEReflectTriggerCell[] := Cell[BoxData[$iNBEReflectTriggerBoxes], "Input", CellTags -> {$iNBEReflectTriggerTag},
+  ShowCellLabel -> False, CellLabelAutoDelete -> True];
+iNBEReflectTriggerQ[c_Cell] := MemberQ[Flatten[Cases[c, HoldPattern[CellTags -> t_] :> t, {1}]], $iNBEReflectTriggerTag];
+iNBEReflectTriggerQ[_] := False;
+iNBEReflectTriggerDrop[ed_NotebookObject] := Quiet @ Check[NBAccess`NBDeleteCellsByTag[ed, $iNBEReflectTriggerTag], Null];
+
+(* 保存のフックの本体。主リンクなら (Method が効く FE になったとき) そのまま反映、先読みのリンクなら 1 行のセルに回す *)
+iNBEReflectFromSave[ed_NotebookObject] := If[iNBESealAllowedQ[], SourceVaultNBEncReflect[ed, "Notify" -> True], iNBEReflectQueue[ed]];
+iNBEReflectFromSave[___] := Null;
+
+iNBEReflectQueue[ed_NotebookObject] := Module[{r},
+  r = If[! KeyExistsQ[$iNBEEdits, ed],
+    iNBEFail["NotEditWindow", "この窓は、機密セルの編集の窓として覚えていません (閉じたか、カーネルを読み直しました)。中身が要るなら写してから、窓を閉じてください。"],
+    Quiet @ Check[
+      iNBEReflectTriggerDrop[ed];
+      NBAccess`NBMoveToEnd[ed];
+      NBAccess`NBWriteCell[ed, iNBEReflectTriggerCell[], After];
+      If[TrueQ[$iNBEReflectQueueEvaluate], NBAccess`NBEvaluatePreviousCell[ed]];
+      <|"Status" -> "Queued"|>,
+      iNBEFail["QueueFailed", "反映を始められませんでした (窓に 1 行のセルを書けませんでした)。窓の上の [反映] を押してください。"]]];
+  iNBEReflectLog[r];
+  If[KeyExistsQ[$iNBEEdits, ed],
+    $iNBEEdits[ed, "Message"] = If[AssociationQ[r],
+      "Ctrl+S を受け付けました。窓の末尾の 1 行のセルを評価して反映します (始まらないときは、そのセルで Shift+Enter を押すか、上の [反映] を押してください)。",
+      iNBEReflectMessage[r]];
+    $SourceVaultNBEncEpoch++];
+  If[FailureQ[r], iNBENotifyFailure[r]];
+  r];
+
+iNBEEditWindowsOf[key_] := Keys[Select[$iNBEEdits, #["Source"] === key &]];
+
+iNBEConfirmAsk[kind_, text_String, yes_String, no_String] := If[iNBESeamQ[] && $iNBEConfirm =!= Automatic, TrueQ[$iNBEConfirm[kind]],
+  TrueQ[Quiet @ Check[SourceVault`Private`iSVChoiceWindow[text, {yes -> True, no -> False}, WindowTitle -> "SourceVault: 機密セル"], False]]];
+(* r = × で閉じた編集の窓の、反映していない中身の数 (Inc5c)。0 なら今までの文のまま *)
+iNBEConfirmEdits[n_Integer, r_Integer : 0] := iNBEConfirmAsk[If[r === 0, {"EditWindows", n}, {"EditWindows", n, r}],
+  StringJoin[
+    If[n > 0, "このノートの機密セルの編集の窓が " <> ToString[n] <> " 個開いています。\n", ""],
+    If[r > 0, "× で閉じた編集の窓の、反映していない編集が " <> ToString[r] <> " 個あります (カーネルのメモリにだけあります)。\n", ""],
+    "閉じると、反映していない編集は失われます。\n\n閉じますか?"], "閉じる", "やめる"];
+
+iNBENotifyText[msg_String] := If[iNBESeamQ[] && $iNBENotify =!= Automatic, $iNBENotify[msg],
+  Quiet @ Check[MessageDialog[msg, WindowTitle -> "SourceVault: 機密セル"], Null]];
+iNBEFailText[r_] := If[FailureQ[r] && AssociationQ[Quiet @ r[[2]]], ToString @ Lookup[r[[2]], "MessageTemplate", "できませんでした。"], "できませんでした。"];
+(* 取消 (所有者が選んだこと) は知らせない *)
+iNBENotifyFailure[r_] := If[FailureQ[r] && First[r] =!= "AtRestDeclined", iNBENotifyText[iNBEFailText[r]]];
+
+(* 窓を閉じる (主リンクから)。記録には元のノートの身元のハッシュと理由だけ *)
+iNBEEditClose[ed_NotebookObject, reason_String] := Module[{e = Lookup[$iNBEEdits, ed, None]},
+  $iNBEEdits = KeyDrop[$iNBEEdits, ed];
+  If[AssociationQ[e], iNBEJournal[<|"Event" -> "EditClosed", "Kind" -> "Notebook", "Notebook" -> e["SourceId"], "Reason" -> reason|>]];
+  Quiet @ Check[NotebookClose[ed], Null];
+  $SourceVaultNBEncEpoch++;
+  True];
+(* 施錠の操作から: 主リンクなら閉じる。そうでなければ (タスク・Dynamic)、閉じずに窓のバーで知らせる *)
+iNBEEditCloseWindows[eds_List] := Which[
+  eds === {}, 0,
+  iNBESealAllowedQ[], Count[iNBEEditClose[#, "Locked"] & /@ eds, True],
+  True,
+    Scan[If[KeyExistsQ[$iNBEEdits, #], $iNBEEdits[#, "Message"] = "元のノートを施錠しました。この窓を閉じてください (反映はできます)。"] &, eds];
+    $SourceVaultNBEncEpoch++; 0];
+
+(* 開いているノートの、CellUUID が uuid の置物の {番号, 暗号文のハッシュ (保留の置物は None)} の一覧。読めなければ $Failed *)
+iNBEFindPlaceholder[nb_NotebookObject, uuid_String] := Module[{idx = iNBENotebookTaggedIndices[nb], get},
+  If[! ListQ[idx], Return[$Failed]];
+  get[i_, k_String] := Quiet[NBAccess`NBCellGetTaggingRule[nb, i, {"SourceVault", "NBEnc", k}]];
+  Function[i, {i, Replace[get[i, "PayloadDigest"], Except[_String] -> None]}] /@ Select[idx, get[#, "CellUUID"] === uuid &]];
+
+(* 中身の形をそろえる: グループは 1 段に平らにし、1 つならそのセル、2 つ以上なら開いたグループ *)
+iNBEEditFlat[c_Cell] := If[MatchQ[First[c, None], _CellGroupData], Join @@ (iNBEEditFlat /@ Cases[First[First[c]], _Cell]), {c}];
+iNBEEditFlat[_] := {};
+iNBEEditJoin[cs_List] := If[Length[cs] === 1, First[cs], Cell[CellGroupData[cs, Open]]];
+iNBEContentSHA[c_Cell] := With[{b = iNBECanonicalBytes[iNBEEditJoin[iNBEEditFlat[c]]]}, If[ByteArrayQ[b], iNBESha256Hex[b], None]];
+iNBEContentSHA[_] := None;
+
+iNBEEmptyCellQ[c_Cell] := MatchQ[First[c, ""], "" | BoxData["" | {} | RowBox[{}]] | TextData["" | {}]];
+(* 反映に入れるセル: Ctrl+S の 1 行のセル・置物・保留の置物を外す。評価の出力も外す (元のセルが出力のスタイルのときは残す)。空のセルも外す *)
+iNBEEditKeep[cells_List, origStyle_] := Select[cells, Function[c,
+  ! iNBEReflectTriggerQ[c] && ! SourceVaultNBEncPlaceholderQ[c] && ! SourceVaultNBEncPendingQ[c] && ! iNBEContainsPlaceholderQ[c] && ! iNBEEmptyCellQ[c] &&
+  (MemberQ[$iNBEGeneratedStyles, origStyle] || ! MemberQ[$iNBEGeneratedStyles, iNBECellStyle[c]])]];
+
+(* 窓のセル (NBAccess の口で 1 つずつ)。読めなければ $Failed *)
+iNBEEditReadCells[ed_NotebookObject] := Module[{n, cs},
+  n = Quiet @ Check[NBAccess`NBInvalidateCellsCache[ed]; NBAccess`NBCellCount[ed], $Failed];
+  If[! IntegerQ[n], Return[$Failed]];
+  cs = Quiet @ Check[Table[NBAccess`NBCellRead[ed, i], {i, n}], $Failed];
+  If[ListQ[cs] && AllTrue[cs, MatchQ[#, _Cell] &], cs, $Failed]];
+
+iNBEEditBarCell[] := Cell[BoxData[DynamicBox[
+    ToBoxes[If[Length[DownValues[SourceVault`SourceVaultNBEncBarDisplay]] > 0, SourceVault`SourceVaultNBEncBarDisplay[EvaluationNotebook[]],
+      "機密セルの編集の窓です (この窓は保存されません。SourceVault を読み込むと反映できます)"], StandardForm],
+    TrackedSymbols :> {SourceVault`$SourceVaultNBEncEpoch}]],
+  "DockedCell", CellTags -> $iNBEEditBarTag, CellFrameMargins -> {{8, 12}, {4, 4}}, Background -> $iNBEEditBackground];
+
+(* 窓を作る。スタイルシートは元のノートと同じ。保存の操作 (Ctrl+S・名前を付けて保存) は反映に読み替える *)
+iNBEEditCreate[src_NotebookObject, cells_List] := Module[{sd = Quiet @ Check[CurrentValue[src, StyleDefinitions], $Failed], opts},
+  opts = Join[$iNBEEditWindowOptions, {
+    WindowTitle -> "機密セルの編集 (このノートは保存されません) — " <> iNBENotebookTitle[src],
+    (* ClosingSaveDialog は System の記号ではなく FrontEnd` の記号。文脈を付けずに書くと、この私的な文脈の記号になり、FE は知らない
+       オプションとして黙って無視する (2026-12-09 に隠れた FE で確かめた: CurrentValue が False にならない) *)
+    (* Saveable -> False は付けない。所有者の FE (12-09) で、Saveable -> False の窓では Ctrl+S が何も起こさず、保存のフックにも
+       届かなかった (メニューの保存が効かない形になると見ている)。隠れた FE は保存のトークンを直接送るので、この違いが出なかった
+       (V9: Saveable -> False は保存を止めない)。保存を止めるのはフック (PassEventsDown -> False、V5・V14) と、ファイルを持たないこと *)
+    FrontEnd`ClosingSaveDialog -> False},
+    If[sd === $Failed || sd === Inherited, {}, {StyleDefinitions -> sd}],
+    {DockedCells -> {iNBEEditBarCell[]},
+     TaggingRules -> <|"SourceVault" -> <|"CloudPublishable" -> False|>|>,
+     (* フックは先読みのリンクで走る (Method -> "Queued" は効かなかった)。本体は 1 行のセルに回す (iNBEReflectFromSave) *)
+     NotebookEventActions -> {
+       {"MenuCommand", "Save"} :> SourceVault`NBEncPrivate`iNBEReflectFromSave[EvaluationNotebook[]],
+       {"MenuCommand", "SaveRename"} :> SourceVault`NBEncPrivate`iNBEReflectFromSave[EvaluationNotebook[]],
+       (* Inc5c: × で閉じるとき、反映していない中身をカーネルのメモリに拾う。閉じる動きは止まらない (U2。PassEventsDown -> False でも閉じる)。
+          カーネルの NotebookClose (反映して閉じる・破棄・施錠) では発火しない (V7) *)
+       "WindowClose" :> SourceVault`NBEncPrivate`iNBEEditClosing[EvaluationNotebook[]],
+       PassEventsDown -> False}}];
+  Quiet @ Check[CreateDocument[cells, Sequence @@ opts], $Failed]];
+
+iNBEEditEntry[src_NotebookObject, mode_String, rest_Association] := Join[<|"Source" -> src,
+  "SourcePath" -> With[{f = Quiet @ Check[NotebookFileName[src], $Failed]}, If[StringQ[f], f, None]],
+  "SourceId" -> iNBENotebookId[src], "SourceTitle" -> iNBENotebookTitle[src], "Mode" -> mode, "OpenedAt" -> iNBENowAbs[], "Message" -> None|>, rest];
+
+(* 元のノート: 開いていればそれ。閉じていれば、同じファイルを開き直したノート (編集の窓でないもの)。どちらも無ければ None *)
+iNBEEditSource[ed_NotebookObject] := Module[{e = $iNBEEdits[ed], hit},
+  If[iNBENotebookOpenQ[e["Source"]], Return[e["Source"]]];
+  If[! StringQ[e["SourcePath"]], Return[None]];
+  hit = Select[Replace[Quiet @ Check[Notebooks[], {}], Except[_List] -> {}],
+    ! KeyExistsQ[$iNBEEdits, #] && Quiet[Check[NotebookFileName[#], $Failed]] === e["SourcePath"] &, 1];
+  If[hit === {}, None, $iNBEEdits[ed, "Source"] = First[hit]; First[hit]]];
+
+(* ---- 編集の窓を開く ---- *)
+Options[SourceVaultNBEncEdit] = {"Notify" -> False};
+SourceVaultNBEncEdit[nb_NotebookObject, uuid_String, hint_String, OptionsPattern[]] := With[{r = iNBEEditOpen[nb, uuid, hint]},
+  If[TrueQ[OptionValue["Notify"]], iNBENotifyFailure[r]]; r];
+SourceVaultNBEncEdit[___] := iNBEFail["BadArguments", "SourceVaultNBEncEdit[nb, uuid, hint] の形で渡してください (解錠した置物の [編集] が呼びます)。"];
+
+iNBEEditOpen[nb_NotebookObject, uuid_String, hint_String] := Module[{k, e, rows, ed, content},
+  If[KeyExistsQ[$iNBEEdits, nb], Return[iNBEFail["InEditWindow", "編集の窓の中の置物は編集しません。"]]];
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "編集の窓は、置物の [編集] ボタンか FE の通常の評価からだけ開きます。"]]];
+  If[! iNBEHintQ[hint] || StringStartsQ[hint, "Pending:"],
+    Return[iNBEFail["NotEditable", "保存されていない機密セル (暗号化できなかった出力) は編集しません。入力セルをもう一度評価してください。"]]];
+  iNBESweep[True];
+  k = iNBEMemKey[uuid, hint];
+  If[! iNBEMemLiveQ[k] || $iNBEMem[k]["Kind"] =!= "Decoded",
+    Return[iNBEFail["Locked", "このセルは施錠中です。バーの [開く] で開いてから、[編集] を押してください。"]]];
+  If[AnyTrue[Values[$iNBEEdits], #["Source"] === nb && #["CellUUID"] === uuid &],
+    Return[iNBEFail["AlreadyEditing", "このセルの編集の窓は、もう開いています。"]]];
+  rows = iNBEFindPlaceholder[nb, uuid];
+  If[! ListQ[rows], Return[iNBEFail["NotebookUnreadable", "ノートブックのセルを読めませんでした (閉じられたか、FE が応えません)。"]]];
+  If[Length[rows] > 1,
+    Return[iNBEFail["DuplicateUUID", "同じ CellUUID の置物が、このノートに 2 つ以上あります (セルを写したもの)。どちらを替えるか決まらないので、開きません。"]]];
+  If[rows === {} || iNBEHintOfDigest[rows[[1, 2]]] =!= hint,
+    Return[iNBEFail["CellNotFound", "その置物が、このノートに見つかりません (消されたか、替わりました)。"]]];
+  e = $iNBEMem[k];
+  content = e["Cell"];
+  ed = iNBEEditCreate[nb, {content}];
+  If[Head[ed] =!= NotebookObject, Return[iNBEFail["WindowFailed", "編集の窓を開けませんでした。"]]];
+  $iNBEEdits[ed] = iNBEEditEntry[nb, "Edit", <|"CellUUID" -> uuid, "Digest" -> rows[[1, 2]], "MemKey" -> k,
+    "PL" -> Lookup[e, "PL", 1.0], "Origin" -> Lookup[e, "Origin", None], "Style" -> iNBECellStyle[content], "ContentSHA" -> iNBEContentSHA[content]|>];
+  iNBETouch[nb];
+  iNBEJournal[<|"Event" -> "EditOpened", "Kind" -> "Notebook", "Notebook" -> $iNBEEdits[ed]["SourceId"], "Mode" -> "Edit"|>];
+  $SourceVaultNBEncEpoch++;
+  <|"Status" -> "Opened", "EditNotebook" -> ed, "CellUUID" -> uuid|>];
+
+(* ---- 新しい機密セル ---- *)
+Options[SourceVaultNBEncNewCell] = {"PrivacyLevel" -> 1.0, "Style" -> "Text", "Notify" -> False};
+SourceVaultNBEncNewCell[nb_NotebookObject, OptionsPattern[]] := With[{r = iNBENewCellOpen[nb, OptionValue["PrivacyLevel"], OptionValue["Style"]]},
+  If[TrueQ[OptionValue["Notify"]], iNBENotifyFailure[r]]; r];
+SourceVaultNBEncNewCell[___] := iNBEFail["BadArguments", "SourceVaultNBEncNewCell[nb] の形で、開いているノートブックを渡してください。"];
+
+iNBENewCellOpen[nb_NotebookObject, pl_, style_] := Module[{ed},
+  If[KeyExistsQ[$iNBEEdits, nb], Return[iNBEFail["InEditWindow", "編集の窓の中では、新しい機密セルを作りません。元のノートのバーから作ってください。"]]];
+  If[! (NumericQ[pl] && 0.95 <= pl <= 1),
+    Return[iNBEFail["NotTier1", "\"PrivacyLevel\" に 0.95〜1 の数を渡してください (暗号化する機密セルは段 1 だけです)。"]]];
+  If[! StringQ[style] || MemberQ[iNBEHeadingStyles[], style] || MemberQ[$iNBEGeneratedStyles, style],
+    Return[iNBEFail["BadArguments", "\"Style\" には本文か入力のスタイル (\"Text\"・\"Input\" など) を渡してください。見出しと出力のスタイルは使いません。"]]];
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "編集の窓は、バーのボタンか FE の通常の評価からだけ開きます。"]]];
+  If[! TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ[$iNBEGroup], False]],
+    Return[iNBEFail["AtRestNotReady", "鍵の組 nbcell の準備ができていないので、機密セルを作れません (暗号化できないため)。鍵の組の手順 (文書 16 の 11 章) を済ませてください。"]]];
+  ed = iNBEEditCreate[nb, {Cell["", style]}];
+  If[Head[ed] =!= NotebookObject, Return[iNBEFail["WindowFailed", "編集の窓を開けませんでした。"]]];
+  $iNBEEdits[ed] = iNBEEditEntry[nb, "New", <|"CellUUID" -> None, "Digest" -> None, "MemKey" -> None, "PL" -> N[pl], "Origin" -> "Declared",
+    "Style" -> style, "ContentSHA" -> None|>];
+  iNBEJournal[<|"Event" -> "EditOpened", "Kind" -> "Notebook", "Notebook" -> $iNBEEdits[ed]["SourceId"], "Mode" -> "New"|>];
+  $SourceVaultNBEncEpoch++;
+  <|"Status" -> "Opened", "EditNotebook" -> ed|>];
+
+(* ---- 反映 ---- *)
+Options[SourceVaultNBEncReflect] = {"Close" -> False, "Notify" -> False};
+SourceVaultNBEncReflect[ed_NotebookObject, OptionsPattern[]] := Module[{r = iNBEReflect[ed, TrueQ[OptionValue["Close"]]]},
+  iNBEReflectLog[r];
+  If[KeyExistsQ[$iNBEEdits, ed], $iNBEEdits[ed, "Message"] = iNBEReflectMessage[r]; $SourceVaultNBEncEpoch++];
+  If[TrueQ[OptionValue["Notify"]], iNBENotifyFailure[r]];
+  r];
+SourceVaultNBEncReflect[___] := With[{f = iNBEFail["BadArguments", "SourceVaultNBEncReflect[editNb] の形で、編集の窓を渡してください。"]},
+  iNBEReflectLog[f]; f];
+
+iNBEReflectLog[r_] := ($iNBEReflectCalls = Take[Append[$iNBEReflectCalls,
+    <|"At" -> iNBENowAbs[], "MainLink" -> TrueQ[iNBESealAllowedQ[]],
+      "Status" -> Which[AssociationQ[r], ToString[Lookup[r, "Status", "?"]], FailureQ[r], ToString[First[r]], True, "?"]|>],
+  -Min[20, Length[$iNBEReflectCalls] + 1]]);
+
+iNBEReflectMessage[r_] := Which[
+  AssociationQ[r] && r["Status"] === "Reflected",
+    iNBEClockText[iNBENowAbs[]] <> " に反映しました" <>
+      If[TrueQ[Lookup[r, "ClosedFile", False]], " (閉じたファイルに書きました)。", "。元のノートを保存すると、ファイルに入ります。"],
+  AssociationQ[r] && r["Status"] === "Unchanged", iNBEClockText[iNBENowAbs[]] <> " 変わっていないので、書きませんでした。",
+  FailureQ[r], "反映できませんでした: " <> iNBEFailText[r],
+  True, None];
+
+iNBEEncodeFail[enc_] := If[FailureQ[enc], enc, iNBEFail["EncodeFailed", "暗号化できませんでした。この窓は閉じません。"]];
+
+iNBEReflect[ed_NotebookObject, close_] := Module[{e = Lookup[$iNBEEdits, ed, None], cells, content, sha, src, r},
+  If[! AssociationQ[e],
+    Return[iNBEFail["NotEditWindow", "この窓は、機密セルの編集の窓として覚えていません (閉じたか、カーネルを読み直しました)。中身が要るなら写してから、窓を閉じてください。"]]];
+  If[! iNBESealAllowedQ[],
+    Return[iNBEFail["NotMainLink", "反映は、窓の上の [反映] ボタンか、窓での保存 (Ctrl+S) からだけ行います (Dynamic・タスクからは書き換えません)。"]]];
+  (* Ctrl+S が書いた 1 行のセル (いま評価しているセルのこともある) を先に消す。消せなくても中身からは外す (iNBEEditKeep) *)
+  iNBEReflectTriggerDrop[ed];
+  cells = iNBEEditReadCells[ed];
+  If[cells === $Failed, Return[iNBEFail["WindowUnreadable", "編集の窓のセルを読めませんでした。"]]];
+  cells = iNBEEditKeep[cells, e["Style"]];
+  If[cells === {}, Return[iNBEFail["Empty", If[e["Mode"] === "Edit",
+    "窓に中身がありません。反映しませんでした。元のセルを消すときは [元のセルを削除] を押してください。",
+    "窓に中身がありません。書いてから反映してください。"]]]];
+  content = iNBEEditJoin[cells];
+  sha = iNBEContentSHA[content];
+  If[e["Mode"] === "Edit" && StringQ[sha] && sha === e["ContentSHA"],
+    If[TrueQ[close], iNBEEditClose[ed, "Unchanged"]];
+    Return[<|"Status" -> "Unchanged", "Mode" -> "Edit", "Closed" -> TrueQ[close]|>]];
+  src = iNBEEditSource[ed];
+  r = Which[
+    e["Mode"] === "New" && src === None,
+      iNBEFail["SourceClosed", "元のノートが閉じています。新しい機密セルは、元のノートを開いてから反映してください (カーソルの位置に入ります。この窓は閉じません)。"],
+    e["Mode"] === "New", iNBEReflectNew[ed, e, src, content, sha],
+    src === None, iNBEReflectClosedFile[ed, e, content, sha],
+    True, iNBEReflectOpen[ed, e, src, content, sha]];
+  If[AssociationQ[r] && r["Status"] === "Reflected" && TrueQ[close], iNBEEditClose[ed, "Reflected"]; r = Append[r, "Closed" -> True]];
+  r];
+
+(* 開いている元のノートの置物を替える *)
+iNBEReflectOpen[ed_, e_Association, src_NotebookObject, content_Cell, sha_] := Module[{rows, idx, dig, old, enc, w},
+  rows = iNBEFindPlaceholder[src, e["CellUUID"]];
+  If[! ListQ[rows], Return[iNBEFail["NotebookUnreadable", "元のノートのセルを読めませんでした (閉じられたか、FE が応えません)。この窓は閉じません。"]]];
+  If[Length[rows] =!= 1, Return[If[rows === {},
+    iNBEFail["CellNotFound", "元の置物が、元のノートに見つかりません (消されたか、替わりました)。この窓は閉じません。"],
+    iNBEFail["DuplicateUUID", "同じ CellUUID の置物が、元のノートに 2 つ以上あります (セルを写したもの)。どちらを替えるか決まらないので、反映しませんでした。"]]]];
+  {idx, dig} = First[rows];
+  If[dig =!= e["Digest"],
+    Return[iNBEFail["ChangedCell", "元の置物が、編集を始めたときと違います (ほかの窓で反映したか、書き換えられました)。反映しませんでした。この窓は閉じません。"]]];
+  old = Quiet @ Check[NBAccess`NBCellRead[src, idx], $Failed];
+  If[! SourceVaultNBEncPlaceholderQ[old], Return[iNBEFail["CellNotFound", "元の置物を読めませんでした。この窓は閉じません。"]]];
+  enc = SourceVaultNBEncEncodeCell[content, "Replacing" -> old];
+  If[! (AssociationQ[enc] && Lookup[enc, "Status", ""] === "Encoded"), Return[iNBEEncodeFail[enc]]];
+  (* 書いたあとのメッセージで失敗にしない (Check で包まない)。口の中で確かめる *)
+  w = Quiet[NBAccess`NBCellReplaceEncrypted[src, idx, enc["Cell"], e["Digest"]]];
+  If[! (AssociationQ[w] && Lookup[w, "Status", ""] === "Written"),
+    Return[If[FailureQ[w], w, iNBEFail["WriteFailed", "置物を書けませんでした。この窓は閉じません。"]]]];
+  iNBEEditCommit[ed, e, src, enc, content, sha]];
+
+(* 新しい機密セル: 元のノートのカーソルの位置に挿す *)
+iNBEReflectNew[ed_, e_Association, src_NotebookObject, content_Cell, sha_] := Module[{enc, w},
+  enc = SourceVaultNBEncEncodeCell[content, "PrivacyLevel" -> e["PL"], "PLOrigin" -> "Declared"];
+  If[! (AssociationQ[enc] && Lookup[enc, "Status", ""] === "Encoded"), Return[iNBEEncodeFail[enc]]];
+  w = Quiet[NBAccess`NBCellInsertEncrypted[src, enc["Cell"]]];
+  If[! (AssociationQ[w] && Lookup[w, "Status", ""] === "Written"),
+    Return[If[FailureQ[w], w, iNBEFail["WriteFailed", "置物を挿せませんでした。この窓は閉じません。"]]]];
+  iNBEEditCommit[ed, e, src, enc, content, sha]];
+
+(* 書けたあと: 中身を新しい置物の項目でメモリの表に入れ (期間が無ければ "Edit" で作る)、古い項目からこのノートを外す。索引の断片を書く *)
+iNBEEditCommit[ed_, e_Association, src_NotebookObject, enc_Association, content_Cell, sha_] := Module[{st, newK, oldK = e["MemKey"], old, shard, bar},
+  st = iNBESessionEnsure[src, "Edit", Null];
+  If[st === "Opened",
+    iNBEJournal[<|"Event" -> "Opened", "Kind" -> "Notebook", "Method" -> "Edit", "Notebook" -> $iNBESessions[src]["Id"], "Cells" -> 1|>]];
+  newK = iNBEMemPut[src, enc["Cell"], content];
+  If[StringQ[oldK] && oldK =!= newK,
+    old = Lookup[$iNBEMem, oldK, None];
+    If[AssociationQ[old],
+      If[DeleteCases[old["Notebooks"], src] === {}, $iNBEMem = KeyDrop[$iNBEMem, oldK],
+        $iNBEMem[oldK] = Append[old, "Notebooks" -> DeleteCases[old["Notebooks"], src]]]]];
+  shard = iNBEWriteShard[content, enc["Cell"]];
+  $iNBEEdits[ed] = Join[e, <|"Source" -> src, "Mode" -> "Edit", "CellUUID" -> enc["CellUUID"], "Digest" -> enc["PayloadDigest"],
+    "MemKey" -> newK, "ContentSHA" -> sha|>];
+  iNBEJournal[<|"Event" -> "Reflected", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[src], "Mode" -> e["Mode"], "Index" -> shard|>];
+  $SourceVaultNBEncEpoch++;
+  iNBEArmSweep[];
+  bar = iNBEBarRefresh[src];
+  <|"Status" -> "Reflected", "Mode" -> e["Mode"], "CellUUID" -> enc["CellUUID"], "Index" -> shard, "Bar" -> bar|>];
+
+(* 元のノートがどこにも開いていない: 閉じたファイルの置物を替える (5.9 節。書き換えは NBAccess`NBFileMapCells だけ)。
+   読んだときのファイルのハッシュと、置物の CellUUID・暗号文のハッシュが同じときだけ書き、書いたあとに鍵なしで確かめる *)
+iNBEReflectCellFn[uuid_String, digest_String, ph_Cell] := Function[c,
+  If[Lookup[iNBERaw[c], "CellUUID", None] =!= uuid || Lookup[iNBERaw[c], "PayloadDigest", None] =!= digest,
+    iNBEFail["ChangedCell", "置物が、読んだときと違います。ファイルは変えていません。"], ph]];
+iNBEReflectClosedFile[ed_, e_Association, content_Cell, sha_] := Module[{p = e["SourcePath"], scan, rows, row, enc, m, fc, got, shard},
+  If[! StringQ[p] || ! FileExistsQ[p],
+    Return[iNBEFail["SourceClosed", "元のノートが閉じていて、ファイルもありません (保存していないノートでした)。反映できません。この窓は閉じません。"]]];
+  (* 置物の行と、そのファイルのハッシュ (版の数は大きく渡して、どの置物にも鍵なしの軽い写し "Light" を付けさせる) *)
+  scan = iNBERekeyScan[p, 2^30, True];
+  If[! AssociationQ[scan], Return[iNBEFail["FileUnreadable", "元のノートのファイルを読めませんでした (" <> ToString[scan] <> ")。この窓は閉じません。"]]];
+  rows = Select[scan["Rows"], #["CellUUID"] === e["CellUUID"] &];
+  If[Length[rows] =!= 1, Return[If[rows === {},
+    iNBEFail["CellNotFound", "元の置物が、元のノートのファイルに見つかりません。この窓は閉じません。"],
+    iNBEFail["DuplicateUUID", "同じ CellUUID の置物が、元のノートのファイルに 2 つ以上あります。反映しませんでした。"]]]];
+  row = First[rows];
+  If[row["PayloadDigest"] =!= e["Digest"] || ! KeyExistsQ[row, "Light"],
+    Return[iNBEFail["ChangedCell", "元の置物が、編集を始めたときと違います。反映しませんでした。この窓は閉じません。"]]];
+  enc = SourceVaultNBEncEncodeCell[content, "Replacing" -> row["Light"]];
+  If[! (AssociationQ[enc] && Lookup[enc, "Status", ""] === "Encoded"), Return[iNBEEncodeFail[enc]]];
+  m = NBAccess`NBFileMapCells[p, <|row["CellPath"] -> iNBEReflectCellFn[e["CellUUID"], e["Digest"], enc["Cell"]]|>,
+    "ExpectedSHA256" -> scan["SHA256"], "DryRun" -> False,
+    (* :PolicyWaiver: ACC-ELEVATED 編集の窓の反映は段 1 の置物 (PL 0.95 以上) を替えるので書き手の権限 1.0 が要る。定数で、呼び出し側からは上げられない。書くのは所有者が窓に書いた中身の暗号文だけで、読んだときのファイルのハッシュと置物の CellUUID・暗号文のハッシュが同じときだけ書き、書いた後に鍵なしで確かめる *)
+    "AccessSpec" -> <|"AccessLevel" -> 1.0|>];
+  If[! AssociationQ[m] || m["Status"] =!= "OK",
+    Return[iNBEFail["WriteFailed", "閉じたファイルに書けませんでした (" <> If[AssociationQ[m], ToString[Lookup[m, "Reason", "MapFailed"]], "MapFailed"] <> ")。この窓は閉じません。"]]];
+  fc = SourceVaultNBEncFileCells[p, "IncludeCells" -> True];
+  got = If[AssociationQ[fc] && fc["Status"] === "OK", Select[fc["Cells"], #CellUUID === e["CellUUID"] &], {}];
+  If[Length[got] =!= 1 || got[[1, "PayloadDigest"]] =!= enc["PayloadDigest"] ||
+      Lookup[SourceVaultNBEncVerifyCell[got[[1, "Cell"]]], "Status", None] =!= "Verified",
+    Return[iNBEFail["VerifyFailed", "閉じたファイルに書いたあとの確かめに通りませんでした。この窓は閉じません (中身は窓にあります)。"]]];
+  shard = iNBEWriteShard[content, enc["Cell"]];
+  If[Length[DownValues[SourceVault`SourceVaultNBIndexNoteNotebook]] > 0, Quiet @ Check[SourceVault`SourceVaultNBIndexNoteNotebook[p], Null]];
+  $iNBEEdits[ed] = Join[e, <|"Mode" -> "Edit", "Digest" -> enc["PayloadDigest"], "MemKey" -> None, "ContentSHA" -> sha|>];
+  iNBEJournal[<|"Event" -> "Reflected", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[p], "Mode" -> "ClosedFile", "Index" -> shard|>];
+  $SourceVaultNBEncEpoch++;
+  <|"Status" -> "Reflected", "Mode" -> "Edit", "CellUUID" -> e["CellUUID"], "ClosedFile" -> True, "Index" -> shard|>];
+
+(* ---- 破棄 ---- *)
+iNBEEditChangedQ[ed_NotebookObject, e_Association] := With[{cs = iNBEEditReadCells[ed]},
+  If[cs === $Failed, True,
+    With[{k = iNBEEditKeep[cs, e["Style"]]},
+      If[k === {}, e["Mode"] === "Edit", iNBEContentSHA[iNBEEditJoin[k]] =!= e["ContentSHA"]]]]];
+
+Options[SourceVaultNBEncDiscard] = {"Confirm" -> False};
+SourceVaultNBEncDiscard[ed_NotebookObject, OptionsPattern[]] := Module[{e = Lookup[$iNBEEdits, ed, None]},
+  If[! AssociationQ[e], Return[iNBEFail["NotEditWindow", "この窓は、機密セルの編集の窓として覚えていません (閉じたか、カーネルを読み直しました)。"]]];
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "破棄は、窓の上の [破棄] ボタンか FE の通常の評価からだけ行います。"]]];
+  If[TrueQ[OptionValue["Confirm"]] && iNBEEditChangedQ[ed, e] &&
+      ! iNBEConfirmAsk["Discard", "反映していない変更があります。\n破棄すると、その変更は失われます (元のセルは変わりません)。\n\n破棄しますか?", "破棄する", "やめる"],
+    Return[<|"Status" -> "Kept"|>]];
+  iNBEEditClose[ed, "Discarded"];
+  <|"Status" -> "Discarded"|>];
+
+(* ---- × で閉じた窓 (Inc5c、2026-12-11。文書 16 の 11.33 節) ----
+   × は「破棄」と同じだった (11.25.2 節: "WindowClose" のフックは閉じる動きを止められない)。反映していない編集は尋ねずに失われていた。
+   フックは止められないが、閉じる前に窓を読めれば中身は拾える。拾った中身はカーネルのメモリにだけ置き ($iNBEEditRescued)、
+   元のノートのバーに「× で閉じた編集の窓の、反映していない編集」と [開き直す]・[捨てる] を出す。開き直すと同じ記録の編集の窓に戻り、
+   反映は今までの道 (元の置物の暗号文のハッシュが同じときだけ替える) を通る。
+   - フックは先読みのリンクで走る (Ctrl+S のフックと同じ、11.25.8 節)。ここでは窓を出さず、ノートブックに書かない。記録には中身を書かない。
+   - フックが届かない (カーネルが応えない)・届いたときに窓がもう読めない、なら今までどおり失われる (結果 "Unreadable")。
+   - 残すのは閉じてから $iNBEEditRescueSeconds 秒 (30 分)。施錠 (主リンク) でも消える。画面ロック・スリープでは消さない
+     (開いている編集の窓も閉じないのと同じ。11.25.2 節)。開き直すときにセキュリティキーは尋ねない (中身は窓に書いてあったもの)。
+   - 変わっていない (編集の窓) ・空の窓は拾わない *)
+iNBEEditClosing[ed_NotebookObject] := Module[{e = Lookup[$iNBEEdits, ed, None], cs, k = None, st, id = None},
+  If[! AssociationQ[e], iNBEEditCloseLog["NotEditWindow", None]; Return[Null]];
+  $iNBEEdits = KeyDrop[$iNBEEdits, ed];
+  (* 閉じた窓のセルの数は 0 と読まれ、空と見分けられない (NBAccess`NBCellCount)。先に開いているかを見る *)
+  cs = If[iNBENotebookOpenQ[ed], iNBEEditReadCells[ed], $Failed];
+  If[cs =!= $Failed, k = iNBEEditKeep[cs, e["Style"]]];
+  st = Which[
+    cs === $Failed, "Unreadable",
+    k === {}, "Empty",
+    e["Mode"] === "Edit" && iNBEContentSHA[iNBEEditJoin[k]] === e["ContentSHA"], "Unchanged",
+    True, "Rescued"];
+  If[st === "Rescued",
+    id = ++$iNBEEditRescueSeq;
+    $iNBEEditRescued[id] = Join[KeyDrop[e, "Message"], <|"Cells" -> k, "ClosedAt" -> iNBENowAbs[]|>]];
+  iNBEJournal[<|"Event" -> "EditClosed", "Kind" -> "Notebook", "Notebook" -> e["SourceId"], "Reason" -> "Window", "Result" -> st|>];
+  iNBEEditCloseLog[st, If[ListQ[k], Length[k], None]];
+  $SourceVaultNBEncEpoch++;
+  If[id =!= None, Quiet @ Check[iNBEArmSweep[], Null]];
+  Null];
+iNBEEditClosing[___] := Null;
+
+iNBEEditCloseLog[st_String, n_] := ($iNBEEditCloseCalls = Take[Append[$iNBEEditCloseCalls,
+    <|"At" -> iNBENowAbs[], "MainLink" -> TrueQ[iNBESealAllowedQ[]], "Preemptive" -> TrueQ[Quiet[MathLink`IsPreemptive[]]], "Result" -> st, "Cells" -> n|>],
+  -Min[20, Length[$iNBEEditCloseCalls] + 1]]);
+
+iNBERescuedOf[key_] := Keys[Select[$iNBEEditRescued, #["Source"] === key &]];
+(* バーの表示から: 時刻だけで見る (FE を読まない) *)
+iNBERescuedShown[key_] := With[{now = iNBENowAbs[]},
+  Values[Select[$iNBEEditRescued, #["Source"] === key && now - #["ClosedAt"] <= $iNBEEditRescueSeconds &]]];
+
+(* 消す。記録には元のノートの身元のハッシュと理由だけ *)
+iNBERescueDrop[ids_List, reason_String] := Module[{rs = KeyTake[$iNBEEditRescued, ids]},
+  If[Length[rs] === 0, Return[0]];
+  $iNBEEditRescued = KeyDrop[$iNBEEditRescued, ids];
+  Scan[iNBEJournal[<|"Event" -> "EditRescueDropped", "Kind" -> "Notebook", "Notebook" -> #["SourceId"], "Reason" -> reason|>] &, Values[rs]];
+  $SourceVaultNBEncEpoch++;
+  iNBEDisarmSweep[];
+  Length[rs]];
+
+(* 掃除から: 時間の過ぎたものを消す。主リンク (probeQ) なら、元のノートが閉じていて同じファイルのノートが開いていれば、そちらへつなぎ替える *)
+iNBERescueSweep[now_, probeQ_, open_] := Module[{lst = open, gone},
+  gone = Keys[Select[$iNBEEditRescued, now - #["ClosedAt"] > $iNBEEditRescueSeconds &]];
+  If[gone =!= {}, iNBERescueDrop[gone, "Expired"]];
+  If[probeQ && AnyTrue[Values[$iNBEEditRescued], StringQ[#["SourcePath"]] &],
+    If[! ListQ[lst], lst = Quiet @ Check[Notebooks[], $Failed]];
+    If[ListQ[lst],
+      KeyValueMap[Function[{id, r},
+        If[! MemberQ[lst, r["Source"]] && StringQ[r["SourcePath"]],
+          With[{hit = Select[lst, ! KeyExistsQ[$iNBEEdits, #] && Quiet[Check[NotebookFileName[#], $Failed]] === r["SourcePath"] &, 1]},
+            If[hit =!= {}, $iNBEEditRescued[id, "Source"] = First[hit]; $SourceVaultNBEncEpoch++]]]], $iNBEEditRescued]]]];
+
+(* [開き直す] (バーのボタン、主リンク): そのノートの拾った中身を、1 つずつ編集の窓に戻す *)
+iNBERescueOpen[nb_NotebookObject, notify_ : False] := With[{r = iNBERescueOpenCore[nb]},
+  If[TrueQ[notify], iNBENotifyFailure[r]]; r];
+iNBERescueOpen[___] := iNBEFail["BadArguments", "開いているノートブックを渡してください (元のノートのバーの [開き直す] が呼びます)。"];
+iNBERescueOpenCore[nb_NotebookObject] := Module[{ids, opened = {}, failed = 0},
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "開き直しは、バーの [開き直す] ボタンか FE の通常の評価からだけ行います。"]]];
+  iNBESweep[True];
+  ids = iNBERescuedOf[nb];
+  If[ids === {}, Return[iNBEFail["NoRescued", "開き直す編集はありません (× で閉じてから 30 分を過ぎたか、施錠で消えました)。"]]];
+  Scan[Function[id, Module[{r = $iNBEEditRescued[id], ed},
+    ed = iNBEEditCreate[nb, r["Cells"]];
+    If[Head[ed] === NotebookObject,
+      $iNBEEditRescued = KeyDrop[$iNBEEditRescued, id];
+      $iNBEEdits[ed] = Join[KeyDrop[r, {"Cells", "ClosedAt"}], <|"Source" -> nb,
+        "Message" -> iNBEClockText[r["ClosedAt"]] <> " に × で閉じた窓の編集を開き直しました。まだ反映していません。"|>];
+      iNBEJournal[<|"Event" -> "EditRestored", "Kind" -> "Notebook", "Notebook" -> r["SourceId"], "Mode" -> r["Mode"]|>];
+      AppendTo[opened, ed],
+      failed++]]], ids];
+  $SourceVaultNBEncEpoch++;
+  iNBEDisarmSweep[];
+  If[opened === {}, iNBEFail["WindowFailed", "編集の窓を開けませんでした。拾った中身は残っています。"],
+    <|"Status" -> "Reopened", "EditNotebooks" -> opened, "Failed" -> failed|>]];
+
+(* [捨てる] (バーのボタン、主リンク): 尋ねてから消す *)
+iNBERescueDiscard[nb_NotebookObject, confirm_ : False] := Module[{ids},
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "捨てるのは、バーの [捨てる] ボタンか FE の通常の評価からだけ行います。"]]];
+  ids = iNBERescuedOf[nb];
+  If[ids === {}, Return[<|"Status" -> "NoRescued"|>]];
+  If[TrueQ[confirm] && ! iNBEConfirmAsk[{"RescueDiscard", Length[ids]},
+      "× で閉じた編集の窓の、反映していない編集 " <> ToString[Length[ids]] <> " 個を捨てます。\n元のセルは変わりません。\n\n捨てますか?", "捨てる", "やめる"],
+    Return[<|"Status" -> "Kept", "Rescued" -> Length[ids]|>]];
+  <|"Status" -> "Discarded", "Count" -> iNBERescueDrop[ids, "Owner"]|>];
+iNBERescueDiscard[___] := iNBEFail["BadArguments", "開いているノートブックを渡してください (元のノートのバーの [捨てる] が呼びます)。"];
+SourceVaultNBEncDiscard[___] := iNBEFail["BadArguments", "SourceVaultNBEncDiscard[editNb] の形で、編集の窓を渡してください。"];
+
+(* ---- 元のセルを削除 (5.10 節) ---- *)
+Options[SourceVaultNBEncDeleteCell] = {"Confirm" -> True, "Notify" -> False};
+SourceVaultNBEncDeleteCell[ed_NotebookObject, OptionsPattern[]] := With[{r = iNBEDeleteCell[ed, TrueQ[OptionValue["Confirm"]]]},
+  If[FailureQ[r] && KeyExistsQ[$iNBEEdits, ed], $iNBEEdits[ed, "Message"] = "削除できませんでした: " <> iNBEFailText[r]; $SourceVaultNBEncEpoch++];
+  If[TrueQ[OptionValue["Notify"]], iNBENotifyFailure[r]];
+  r];
+(* 2026-12-12 (11.40 節): 置物の [削除]。中身を開かずに消す (施錠中でも。復号しない・キーは要らない) *)
+SourceVaultNBEncDeleteCell[nb_NotebookObject, uuid_String, hint_String, OptionsPattern[]] := With[{r = iNBEDeletePlaced[nb, uuid, hint, TrueQ[OptionValue["Confirm"]]]},
+  If[TrueQ[OptionValue["Notify"]], iNBENotifyFailure[r]];
+  r];
+SourceVaultNBEncDeleteCell[___] := iNBEFail["BadArguments", "SourceVaultNBEncDeleteCell[editNb] (編集の窓) か SourceVaultNBEncDeleteCell[nb, uuid, 手がかり] (置物の [削除]) の形で渡してください。"];
+
+iNBEDeleteCell[ed_NotebookObject, confirm_] := Module[{e = Lookup[$iNBEEdits, ed, None], src, rows, idx, dig, d, old},
+  If[! AssociationQ[e], Return[iNBEFail["NotEditWindow", "この窓は、機密セルの編集の窓として覚えていません (閉じたか、カーネルを読み直しました)。"]]];
+  If[e["Mode"] =!= "Edit", Return[iNBEFail["NothingToDelete", "まだ反映していない新しい機密セルです。やめるときは [破棄] を押してください。"]]];
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "削除は、窓の上の [元のセルを削除] ボタンか FE の通常の評価からだけ行います。"]]];
+  src = iNBEEditSource[ed];
+  If[src === None, Return[iNBEFail["SourceClosed", "元のノートが閉じています。消すときは、元のノートを開いてから押してください。"]]];
+  rows = iNBEFindPlaceholder[src, e["CellUUID"]];
+  If[! ListQ[rows] || Length[rows] =!= 1 || rows[[1, 2]] =!= e["Digest"],
+    Return[iNBEFail["ChangedCell", "消す置物が、元のノートに 1 つだけ見つかりません (替わったか、写しがあります)。消しませんでした。"]]];
+  {idx, dig} = First[rows];
+  If[confirm && ! iNBEConfirmAsk["Delete", "元のノート「" <> e["SourceTitle"] <> "」の機密セル (PL " <> iNBEPLText[e["PL"]] <> ") を削除します。\n" <>
+      "元のノートを保存すると、ファイルからも消えます。\n\n削除しますか?", "削除する", "やめる"],
+    Return[<|"Status" -> "Kept", "CellUUID" -> e["CellUUID"]|>]];
+  d = Quiet[NBAccess`NBCellDeleteEncrypted[src, idx, e["CellUUID"], e["Digest"]]];
+  If[! (AssociationQ[d] && Lookup[d, "Status", ""] === "Deleted"), Return[If[FailureQ[d], d, iNBEFail["DeleteFailed", "置物を消せませんでした。"]]]];
+  old = Lookup[$iNBEMem, e["MemKey"], None];
+  If[AssociationQ[old],
+    If[DeleteCases[old["Notebooks"], src] === {}, $iNBEMem = KeyDrop[$iNBEMem, e["MemKey"]],
+      $iNBEMem[e["MemKey"]] = Append[old, "Notebooks" -> DeleteCases[old["Notebooks"], src]]]];
+  iNBEJournal[<|"Event" -> "Deleted", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[src]|>];
+  iNBEEditClose[ed, "Deleted"];
+  iNBEBarRefresh[src];
+  <|"Status" -> "Deleted", "CellUUID" -> e["CellUUID"]|>];
+
+(* 置物の [削除] (2026-12-12、11.40 節)。宣言した置物は消せない設定 (V13) なので、前は [開く] → [編集] → 窓の [元のセルを削除] からだけ消せた
+   (段 1 のセルを消すにもセキュリティキーが要った)。消すのに中身は要らないので、置物から直接消す。
+   消すのは、CellUUID と表示の手がかり (暗号文のハッシュの先頭) が合う置物が、このノートに 1 つだけのとき。確認の窓のあと、
+   NBAccess の口 (渡した CellUUID・暗号文のハッシュと今のセルを比べてから消す) で消す。メモリの表の中身と、そのセルの編集の窓 (平文) も消す *)
+iNBEDeletePlaced[nb_NotebookObject, uuid_String, hint_String, confirm_] := Module[{rows, idx, dig, get, pl, grp, d, k, old, eds},
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "削除は、置物の [削除] ボタンか FE の通常の評価からだけ行います。"]]];
+  rows = iNBEFindPlaceholder[nb, uuid];
+  If[! ListQ[rows], Return[iNBEFail["NotebookUnreadable", "ノートブックのセルを読めませんでした (閉じられたか、FE が応えません)。"]]];
+  rows = Select[rows, StringQ[#[[2]]] && iNBEHintOfDigest[#[[2]]] === hint &];
+  If[Length[rows] =!= 1,
+    Return[iNBEFail["ChangedCell", "消す置物が、このノートに 1 つだけ見つかりません (替わったか、写しがあります)。消しませんでした。"]]];
+  {idx, dig} = First[rows];
+  get[key_String] := Quiet[NBAccess`NBCellGetTaggingRule[nb, idx, {"SourceVault", "NBEnc", key}]];
+  pl = get["PrivacyLevel"]; grp = get["KeyGroup"];
+  If[confirm && ! iNBEConfirmAsk["Delete", "ノート「" <> iNBENotebookTitle[nb] <> "」の機密セル (" <>
+      If[NumericQ[pl], iNBEStaticLabel[pl, grp], "暗号化したセル"] <> ") を削除します。中身は開きません。\n" <>
+      "ノートを保存すると、ファイルからも消えます。\n\n削除しますか?", "削除する", "やめる"],
+    Return[<|"Status" -> "Kept", "CellUUID" -> uuid|>]];
+  d = Quiet[NBAccess`NBCellDeleteEncrypted[nb, idx, uuid, dig]];
+  If[! (AssociationQ[d] && Lookup[d, "Status", ""] === "Deleted"), Return[If[FailureQ[d], d, iNBEFail["DeleteFailed", "置物を消せませんでした。"]]]];
+  k = iNBEMemKey[uuid, hint];
+  old = Lookup[$iNBEMem, k, None];
+  If[AssociationQ[old],
+    If[DeleteCases[old["Notebooks"], nb] === {}, $iNBEMem = KeyDrop[$iNBEMem, k],
+      $iNBEMem[k] = Append[old, "Notebooks" -> DeleteCases[old["Notebooks"], nb]]]];
+  eds = Select[Keys[$iNBEEdits], Lookup[$iNBEEdits[#], "CellUUID", None] === uuid && iNBEEditSource[#] === nb &];
+  Scan[iNBEEditClose[#, "Deleted"] &, eds];
+  iNBEJournal[<|"Event" -> "Deleted", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[nb]|>];
+  $SourceVaultNBEncEpoch++;
+  iNBEBarRefresh[nb];
+  <|"Status" -> "Deleted", "CellUUID" -> uuid|>];
+
+(* ---- Input の置物の実行 (5.8 節) ----
+   評価したセル (置物) の暗号文のハッシュから表示の手がかりを決める。評価したセルが分からなければ、ノートの中で同じ CellUUID の置物が 1 つのときだけ *)
+iNBERunHint[nb_NotebookObject, uuid_String] := Module[{i, get, rows},
+  get[j_, key_String] := Quiet[NBAccess`NBCellGetTaggingRule[nb, j, {"SourceVault", "NBEnc", key}]];
+  i = Quiet @ Check[NBAccess`NBInvalidateCellsCache[nb]; NBAccess`NBCurrentCellIndex[nb], 0];
+  If[IntegerQ[i] && i > 0 && get[i, "CellUUID"] === uuid && StringQ[get[i, "PayloadDigest"]], Return[iNBEHintOfDigest[get[i, "PayloadDigest"]]]];
+  rows = iNBEFindPlaceholder[nb, uuid];
+  If[ListQ[rows] && Length[rows] === 1 && StringQ[rows[[1, 2]]], iNBEHintOfDigest[rows[[1, 2]]], $Failed]];
+
+(* 中身の入力のセルを、評価しない式の並びにする。複数の行は 1 行ずつ (行の区切りの Null は外す) *)
+iNBERunSplit[h_HoldComplete] := DeleteCases[Cases[h, x_ :> Hold[x], {1}], Hold[Null]];
+iNBERunSplit[_] := $Failed;
+(* BoxData で包んで渡す (行の一覧 {行, "
+", 行} を裸で渡すと、ToExpression が一覧の要素ごとに読み、HoldComplete の一覧になる) *)
+iNBERunHeld[Cell[BoxData[b_], ___]] := iNBERunSplit[Quiet @ Check[ToExpression[BoxData[b], StandardForm, HoldComplete], $Failed]];
+iNBERunHeld[Cell[s_String, ___]] := iNBERunSplit[Quiet @ Check[ToExpression[s, InputForm, HoldComplete], $Failed]];
+iNBERunHeld[_] := $Failed;
+iNBERunParts[c_Cell] := Module[{cs = Select[iNBEEditFlat[c], MemberQ[$iNBEInputStyles, iNBECellStyle[#]] &], hs},
+  If[cs === {}, Return[iNBEFail["NotInput", "このセルは入力のセルではないので、評価しません。"]]];
+  hs = iNBERunHeld /@ cs;
+  If[MemberQ[hs, $Failed], Return[iNBEFail["SyntaxError", "セルの中の式を読めませんでした (書き方の誤り)。[編集] で直してください。"]]];
+  Join @@ hs];
+
+SourceVaultNBEncRun[uuid_String] := Module[{nb, hint, k, e, parts, res = Null},
+  nb = If[TrueQ[$Notebooks], Quiet @ Check[EvaluationNotebook[], $Failed], $Failed];
+  If[Head[nb] =!= NotebookObject, Return[iNBEFail["NoFrontEnd", "機密の Input セルは、FE のノートブックで評価してください。"]]];
+  hint = iNBERunHint[nb, uuid];
+  If[! StringQ[hint],
+    Return[iNBEFail["CellNotFound", "評価した置物が、このノートに見つかりません (同じ CellUUID の置物が 2 つ以上あるか、保存されていない置物です)。"]]];
+  k = iNBEMemKey[uuid, hint];
+  (* 施錠中: その場で解錠を尋ねる (主リンクの評価のときだけ。尋ねられない評価では尋ねない) *)
+  If[! iNBEMemLiveQ[k] && iNBESealAllowedQ[], SourceVaultNBEncUnlock[nb, "Notify" -> True]];
+  If[! iNBEMemLiveQ[k], Return[iNBEFail["Locked", "このセルは施錠中なので、評価しませんでした。バーの [開く] で開いてから、もう一度評価してください。"]]];
+  e = $iNBEMem[k];
+  parts = iNBERunParts[e["Cell"]];
+  If[FailureQ[parts], Return[parts]];
+  (* 評価の透かしに置物の PL を記録する (評価の出力は、評価の終わりに置物になる。5.6 節) *)
+  If[Length[DownValues[SourceVault`SourceVaultNotePrivacy]] > 0, Quiet @ Check[SourceVault`SourceVaultNotePrivacy[Lookup[e, "PL", 1.0]], Null]];
+  iNBETouch[nb];
+  Scan[(res = ReleaseHold[#]) &, parts];
+  res];
+SourceVaultNBEncRun[___] := iNBEFail["BadArguments", "SourceVaultNBEncRun[uuid] の形で呼びます (Input の置物を評価すると、この形になります)。"];
+
+(* ---- 元のフォルダ (5.9 節: 編集の窓では NotebookDirectory[] が使えない) ---- *)
+SourceVaultNBEncSourceDirectory[] := Module[{nb = If[TrueQ[$Notebooks], Quiet @ Check[EvaluationNotebook[], $Failed], $Failed], e, p},
+  If[Head[nb] =!= NotebookObject, Return[iNBEFail["NoFrontEnd", "FE のノートブックで評価してください。"]]];
+  e = Lookup[$iNBEEdits, nb, None];
+  p = If[AssociationQ[e], e["SourcePath"], Quiet @ Check[NotebookFileName[nb], $Failed]];
+  If[StringQ[p], DirectoryName[p], iNBEFail["NoDirectory", "元のノートはまだ保存されていないので、フォルダがありません。"]]];
+SourceVaultNBEncSourceDirectory[___] := iNBEFail["BadArguments", "SourceVaultNBEncSourceDirectory[] の形で呼びます。"];
+
+(* ---- 宣言した普通のセルを、その場で置物に替える (5.9 節の最後・Inc5b、2026-12-09) ---- *)
+(* 所有者が書いた平文のセル (本文・入力) に段 1 を宣言して、その場で暗号化する。
+   - 書き込みは NBAccess`NBCellSealDeclared (出どころ Declared の置物だけを、読んだときと同じ中身のセルの上にだけ書く。書く前に、評価を元に戻すの履歴に残さない設定にする)。
+   - 暗号化できなかったセル (鍵の組の準備がまだ・大きすぎる・書けなかった) は替えず、保留の置物にもしない (W3・D9: 保留の置物は中身をファイルに残さないので、所有者の書いた中身を失いうる)。
+     宣言の印 (NBMarkCellConfidential、出どころ Declared) と目印のタグを付けて残す。経路は印で機密と扱い、Doctor が段 1 の平文セルとして見つけ、バーが数と理由を出す。
+   - 宣言の前に平文のまま保存されたことがあるか (セルのいちばん早い編集の時刻が、ファイルの保存の時刻より前か) を見て、知らせる。
+   - 返すのは数・結果のコード・セルの番号・CellUUID だけ (中身は返さない) *)
+$iNBEDeclUnsealedTag = "SourceVaultDeclaredUnsealed";
+If[! AssociationQ[$iNBEDeclUnsealedWhy], $iNBEDeclUnsealedWhy = <||>];
+
+iNBEDeclUnsealedIndices[nb_NotebookObject] := Quiet @ Check[NBAccess`NBCellIndicesByTag[nb, $iNBEDeclUnsealedTag], $Failed];
+
+iNBECellTagsOf[c_Cell] := Flatten[{Cases[c, HoldPattern[CellTags -> t_] :> t, {1}]}];
+(* 置物の中身に入れるセル: 目印のタグだけを外す *)
+iNBEDeclContent[c_Cell] := Module[{t = iNBECellTagsOf[c], rest},
+  If[! MemberQ[t, $iNBEDeclUnsealedTag], Return[c]];
+  rest = DeleteCases[t, $iNBEDeclUnsealedTag];
+  If[rest === {}, DeleteCases[c, HoldPattern[CellTags -> _], {1}], Replace[c, HoldPattern[CellTags -> _] :> (CellTags -> rest), {1}]]];
+(* 目印のタグを付ける・外す (cur はそのセルの今の Cell 式。タグは NBMarkCellConfidential では変わらない) *)
+iNBEDeclSetUnsealedTag[nb_NotebookObject, idx_Integer, cur_Cell, on_] := Module[{t = iNBECellTagsOf[cur], new},
+  new = If[TrueQ[on], Append[DeleteCases[t, $iNBEDeclUnsealedTag], $iNBEDeclUnsealedTag], DeleteCases[t, $iNBEDeclUnsealedTag]];
+  If[new =!= t, Quiet @ Check[NBAccess`NBCellSetOptions[nb, idx, CellTags -> new], Null]];];
+
+iNBEDeclEmptyQ[c_Cell] := MatchQ[First[c], "" | BoxData["" | {} | RowBox[{}]] | TextData["" | {}]];
+
+(* ファイルの最後の保存の時刻 (AbsoluteTime。FE の CellChangeTimes と同じ物差し)。ファイルが無ければ None *)
+iNBEDeclFile[nb_NotebookObject] := With[{f = Quiet @ Check[NotebookFileName[nb], $Failed]}, If[StringQ[f] && FileExistsQ[f], f, None]];
+iNBEDeclFileTime[f_String] := With[{d = Quiet @ Check[FileDate[f, "Modification"], $Failed]}, If[DateObjectQ[d], AbsoluteTime[d], None]];
+iNBEDeclFileTime[_] := None;
+
+(* ノートブックの保管先と AccessLevel (段を決める。2026-12-12、文書 16 の 11.40 節)。
+   atrest の保管先の表にある場所はその値。表に無い On Work・Off Work と Dropbox のフォルダはスライドの「Dropbox 0.5」。
+   保存していないノート・ほかの場所は不明 (0)。ファイルの名前は見るが、中身は読まない *)
+iNBENormDir[p_String] := ToLowerCase[StringTrim[StringReplace[p, "/" -> "\\"], "\\"]];
+iNBEUnderQ[p_String, root_String] := root =!= "" && StringStartsQ[iNBENormDir[p], iNBENormDir[root] <> "\\"];
+iNBEUnderQ[___] := False;
+iNBEDropboxPathQ[p_String] := AnyTrue[Most[FileNameSplit[p]], StringStartsQ[ToLowerCase[#], "dropbox"] &];
+iNBEStoreLevel[file_String] := Module[{st = If[Length[DownValues[SourceVaultAtRestStoreOf]] > 0, Quiet @ Check[SourceVaultAtRestStoreOf[file], $Failed], $Failed]},
+  Which[
+    AssociationQ[st] && StringQ[Lookup[st, "Store", None]] && st["Store"] =!= "Unknown" && NumericQ[Lookup[st, "AccessLevel", None]],
+      <|"Store" -> st["Store"], "AccessLevel" -> N[st["AccessLevel"]]|>,
+    AnyTrue[iNBEDefaultRoots[], iNBEUnderQ[file, #] &], <|"Store" -> "OnWork", "AccessLevel" -> 0.5|>,
+    iNBEDropboxPathQ[file], <|"Store" -> "Dropbox", "AccessLevel" -> 0.5|>,
+    True, <|"Store" -> "Unknown", "AccessLevel" -> 0.|>]];
+iNBEStoreLevel[_] := <|"Store" -> "Unsaved", "AccessLevel" -> 0.|>;
+$iNBEStoreText = <|"PrivateVault" -> "SourceVault の保管先", "WebReports" -> "SourceVault の保管先", "LocalState" -> "この PC の LocalState",
+  "OnWork" -> "On Work・Off Work (Dropbox)", "Dropbox" -> "Dropbox", "Unknown" -> "保管先の表に無い場所", "Unsaved" -> "保存していないノート"|>;
+iNBEStoreText[s_String] := Lookup[$iNBEStoreText, s, s];
+iNBEStoreText[_] := "不明";
+(* 宣言の前に平文のまま保存されたことがあるか: "Saved"・"No" (ファイルが無い・セルが最後の保存の後に書かれた)・"Unknown" (セルに編集の時刻が無い) *)
+iNBEDeclPlainHistory[c_Cell, fileTime_] := With[{t = iNBETimeStart /@ iNBECellTimes[c]},
+  Which[
+    ! NumericQ[fileTime], "No",
+    t === {} || ! AllTrue[t, NumericQ], "Unknown",
+    Min[t] <= fileTime, "Saved",
+    True, "No"]];
+
+(* バーと知らせに出す、暗号化できなかった理由と次の手 *)
+iNBEDeclReasonText[r_String] := Switch[r,
+  "AtRestNotReady", "鍵の組の準備ができていません (秘匿 1 は nbcell、秘匿 2 は nbcell2)。秘匿 2 の鍵は SourceVaultEnsureClassKey[\"nbcell2\"] と SourceVaultRecoveryDrill[] で用意します " <>
+    "(文書 16 の 11.40 節。秘匿 1 は 11 章の手順)。済ませてから、[もう一度暗号化する] を押してください。",
+  "TooLarge", "中身が大きすぎます (上限 " <> ToString[$SourceVaultNBEncMaxBytes] <> " バイト)。大きいデータは保管先に置き、セルには読み込む式だけを書いてから、もう一度宣言してください。",
+  "ChangedCell", "暗号化している間にセルが書き換えられました。[もう一度暗号化する] を押してください。",
+  "WriteFailed" | "CellNotFound", "置物を書けませんでした。[もう一度暗号化する] を押してください。",
+  "NestedPlaceholder", "置物を中に含むセルは暗号化しません。置物でない部分を別のセルに分けてください。",
+  _, "理由のコード " <> r <> "。[もう一度暗号化する] を押してください。"];
+iNBEDeclReasonText[_] := "理由の記録がありません (カーネルを読み直したか、別の PC で宣言しました)。[もう一度暗号化する] を押してください。";
+
+(* 1 つのセル。pl0 が Automatic なら、セルの今の印の PL ([もう一度暗号化する] のとき)。
+   ready は鍵の組 → 準備ができているか。al はノートブックの保管先の AccessLevel (2026-12-12、11.40 節: 段 1・段 2 は暗号化、段 3 は印だけ) *)
+iNBEDeclareOne[nb_NotebookObject, idx_Integer, pl0_, fileTime_, ready_Association, al_?NumericQ] := Module[
+  {cur, style, role, pl, tier, group, hist, content, enc, w, reason, mk},
+  cur = Quiet @ Check[NBAccess`NBCellRead[nb, idx], $Failed];
+  If[Head[cur] =!= Cell, Return[<|"CellIdx" -> idx, "Result" -> "Unreadable"|>]];
+  If[SourceVaultNBEncPlaceholderQ[cur], Return[<|"CellIdx" -> idx, "Result" -> "AlreadyEncrypted"|>]];
+  If[SourceVaultNBEncPendingQ[cur], Return[<|"CellIdx" -> idx, "Result" -> "Pending"|>]];
+  style = iNBECellStyle[cur];
+  If[iNBEDeclEmptyQ[cur], Return[<|"CellIdx" -> idx, "Result" -> "Empty"|>]];
+  pl = If[NumericQ[pl0], N[pl0], With[{v = Quiet @ Check[NBAccess`NBCellPrivacyLevel[nb, idx], 0.]}, If[NumericQ[v], N[v], 0.]]];
+  pl = N[Clip[pl, {0, 1}]];
+  tier = iNBETier[pl, al];
+  If[tier === 3,
+    (* [もう一度暗号化する] のとき、もう暗号化の要らないセル (印を下げた・保管先の AccessLevel 以下): 目印のタグだけを外す *)
+    If[! NumericQ[pl0], iNBEDeclSetUnsealedTag[nb, idx, cur, False]; Return[<|"CellIdx" -> idx, "Result" -> "NotTier1"|>]];
+    (* 段 3・公開: 平文のまま、出どころ Declared の印だけ (0.95 未満の印は、評価の出力・構造を担うセルにも付けられる)。
+       前に段 1・段 2 で宣言して暗号化できなかったセルなら、目印のタグも外す *)
+    mk = Quiet @ Check[NBAccess`NBMarkCellConfidential[nb, idx, pl, "PLOrigin" -> "Declared"], $Failed];
+    If[! NumericQ[mk], Return[<|"CellIdx" -> idx, "Result" -> "Refused", "Reason" -> If[FailureQ[mk], First[mk], "MarkFailed"]|>]];
+    iNBEDeclSetUnsealedTag[nb, idx, cur, False];
+    Return[<|"CellIdx" -> idx, "Result" -> "Marked", "Tier" -> 3, "PL" -> pl|>]];
+  (* 段 1・段 2 (暗号化する): 評価の出力と構造を担うセルは替えない (今までどおり) *)
+  If[MemberQ[$iNBEGeneratedStyles, style], Return[<|"CellIdx" -> idx, "Result" -> "Refused", "Reason" -> "OutputCell"|>]];
+  role = Quiet @ Check[NBAccess`NBCellStructuralRole[nb, idx], None];
+  If[MemberQ[iNBEHeadingStyles[], style] || StringQ[role],
+    Return[<|"CellIdx" -> idx, "Result" -> "Refused", "Reason" -> "StructuralCell", "Role" -> If[StringQ[role], role, "Heading"]|>]];
+  group = If[tier === 1, $iNBEGroup, $iNBEGroup2];
+  If[tier === 1, pl = Min[Max[pl, 0.95], 1.]];
+  hist = iNBEDeclPlainHistory[cur, fileTime];
+  content = iNBEDeclContent[cur];
+  enc = If[TrueQ[Lookup[ready, group, False]], SourceVaultNBEncEncodeCell[content, "PrivacyLevel" -> pl, "PLOrigin" -> "Declared"],
+    iNBEFail["AtRestNotReady", "鍵の組 " <> group <> " の準備ができていません。"]];
+  If[AssociationQ[enc] && Lookup[enc, "Status", ""] === "Encoded",
+    w = Quiet @ Check[NBAccess`NBCellSealDeclared[nb, idx, enc["Cell"], cur], $Failed];
+    If[AssociationQ[w] && Lookup[w, "Status", ""] === "Written",
+      (* 解錠の期間の表にも入れる (所有者が今書いた中身なので、置物はそのまま中身を表示する。使わなければ期間とともに消える)。
+         索引の断片は段 2 のセルも鍵の組 nbindex (段 1) に書く (11.40 節) *)
+      iNBERemember[nb, enc["Cell"], content, "Declare"];
+      Return[<|"CellIdx" -> idx, "Result" -> "Sealed", "Tier" -> tier, "KeyGroup" -> group, "CellUUID" -> enc["CellUUID"], "PlainSaved" -> hist,
+        "Index" -> iNBEWriteShard[content, enc["Cell"]]|>]];
+    reason = If[FailureQ[w], iNBEReasonTag[w], "WriteFailed"],
+    reason = If[FailureQ[enc], iNBEReasonTag[enc], "Other"]];
+  (* 構造を担うセル・置物 (NBAccess の判定で分かったとき) には印も付けない *)
+  If[MemberQ[{"StructuralCell", "EncryptedCell", "OutputCell"}, reason], Return[<|"CellIdx" -> idx, "Result" -> "Refused", "Reason" -> reason|>]];
+  (* 暗号化できなかった: セルは替えず、宣言の印と目印のタグを付けて残す (W3・D9) *)
+  mk = Quiet @ Check[NBAccess`NBMarkCellConfidential[nb, idx, pl, "PLOrigin" -> "Declared"], $Failed];
+  If[! NumericQ[mk], Return[<|"CellIdx" -> idx, "Result" -> "Refused", "Reason" -> If[FailureQ[mk], First[mk], "MarkFailed"]|>]];
+  iNBEDeclSetUnsealedTag[nb, idx, cur, True];
+  <|"CellIdx" -> idx, "Result" -> "NotEncrypted", "Tier" -> tier, "Reason" -> reason, "PlainSaved" -> hist|>];
+
+iNBEDeclare[nb_NotebookObject, which_, plOpt_, confirm_] := Module[
+  {idx, pl0, ready, file, fileTime, res, cnt, nSeal, nNot, nRef, nMark, why, bar, lv, tier0, ask},
+  If[KeyExistsQ[$iNBEEdits, nb], Return[iNBEFail["InEditWindow", "編集の窓のセルは、反映すると暗号化されます。ここでは宣言しません。"]]];
+  (* 2026-12-12 (11.40 節): 0〜1 を受け付ける。段は保管先で決まる (段 1・段 2 は暗号化、段 3 は印だけ) *)
+  If[! (plOpt === Automatic || (NumericQ[plOpt] && 0 <= plOpt <= 1)),
+    Return[iNBEFail["BadArguments", "\"PrivacyLevel\" に 0〜1 の数を渡してください (0.95 以上は秘匿 1。それ未満は、ノートブックの保管先で秘匿 2 (OS の鍵で暗号化) か秘匿 3 (印だけ) になります)。"]]];
+  If[! iNBESealAllowedQ[], Return[iNBEFail["NotMainLink", "セルの宣言は、バーのボタンか FE の通常の評価からだけ行います。"]]];
+  idx = Switch[which,
+    Automatic, Quiet @ Check[NBAccess`NBSelectedCellIndices[nb, "CursorFallback" -> False], $Failed],
+    "Unsealed", iNBEDeclUnsealedIndices[nb],
+    (* 評価しているセルのすぐ上のセル (番号で。CellObject は公開の口に出さない: rules/10) *)
+    "Previous", With[{e = Quiet @ Check[NBAccess`NBCurrentCellIndex[nb], 0]}, If[IntegerQ[e] && e > 1, {e - 1}, {}]],
+    _Integer, {which},
+    _, which];
+  If[! ListQ[idx], Return[iNBEFail["NotebookUnreadable", "ノートブックのセルを読めませんでした (閉じられたか、FE が応えません)。"]]];
+  idx = Union[Select[idx, IntegerQ[#] && # > 0 &]];
+  If[idx === {},
+    Return[iNBEFail["NoCells", Switch[which,
+      "Unsealed", "宣言したが暗号化できていないセルはありません。",
+      "Previous", "評価しているセルの上にセルがありません (\"Previous\" は、ノートブックで評価したセルのすぐ上のセルを選びます)。",
+      _, "機密にするセルを選んでください (セルの右の括弧をクリックして選ぶか、セルの中にカーソルを置きます)。"]]]];
+  pl0 = Which[NumericQ[plOpt], N[plOpt], which === "Unsealed", Automatic, True, 1.0];
+  file = iNBEDeclFile[nb];
+  fileTime = iNBEDeclFileTime[file];
+  lv = iNBEStoreLevel[file];
+  tier0 = If[NumericQ[pl0], iNBETier[pl0, lv["AccessLevel"]], Automatic];
+  (* 尋ねるのは暗号化するときだけ (段 3・公開は印だけなので尋ねない) *)
+  ask = Switch[tier0,
+    1, "選んだセル " <> ToString[Length[idx]] <> " 個を秘匿 1 (PL " <> iNBEPLText[pl0] <> ") の機密セルにして、その場で暗号化します (セキュリティキーの鍵)。\n",
+    2, "選んだセル " <> ToString[Length[idx]] <> " 個を秘匿 2 (PL " <> iNBEPLText[pl0] <> ") の機密セルにして、その場で OS の鍵で暗号化します。\n" <>
+      "このノートの保管先は " <> iNBEStoreText[lv["Store"]] <> " (AccessLevel " <> iNBEPLText[lv["AccessLevel"]] <> ") です。開くときにセキュリティキーは要りません。\n",
+    Automatic, "宣言したが暗号化できていないセル " <> ToString[Length[idx]] <> " 個を、もう一度暗号化します。\n",
+    _, None];
+  If[TrueQ[confirm] && StringQ[ask] && ! iNBEConfirmAsk[{"Declare", Length[idx]},
+      ask <> "見出し・先頭のメタデータ・todo・ヘッダと評価の出力は替えません。\n" <>
+      "暗号化したセルは、バーの [開く] で表示し、表示の [編集] で直します。\n\n機密にしますか?", "機密にする", "やめる"],
+    Return[<|"Status" -> "Kept", "Cells" -> Length[idx]|>]];
+  ready = AssociationMap[TrueQ[Quiet @ Check[SourceVaultAtRestReadyQ[#], False]] &, $iNBEGroups];
+  res = iNBEDeclareOne[nb, #, pl0, fileTime, ready, lv["AccessLevel"]] & /@ idx;
+  cnt = Counts[Lookup[res, "Result"]];
+  {nSeal, nNot, nRef, nMark} = Lookup[cnt, {"Sealed", "NotEncrypted", "Refused", "Marked"}, 0];
+  (* 暗号化できなかった理由は、このカーネルの表に置く (バーの行に出す。中身は入れない) *)
+  why = Cases[res, a_ /; a["Result"] === "NotEncrypted" :> a["Reason"]];
+  If[why =!= {}, $iNBEDeclUnsealedWhy[nb] = Last[why]];
+  If[nSeal > 0, iNBETouch[nb]];
+  (* 印だけの宣言 (段 3・公開) では、バーの無いノートにバーを置かない (2026-12-12)。バーがあれば数を合わせる *)
+  bar = If[nSeal + nNot > 0 || iNBEBarPresentQ[nb], iNBEBarRefresh[nb], "NotNeeded"];
+  If[MatchQ[iNBEDeclUnsealedIndices[nb], {}], $iNBEDeclUnsealedWhy = KeyDrop[$iNBEDeclUnsealedWhy, nb]];
+  $SourceVaultNBEncEpoch++;
+  iNBEJournal[<|"Event" -> "Declared", "Kind" -> "Notebook", "Notebook" -> iNBENotebookId[nb], "Sealed" -> nSeal, "NotEncrypted" -> nNot,
+    "Refused" -> nRef, "Marked" -> nMark, "SealedTier2" -> Count[res, a_ /; a["Result"] === "Sealed" && Lookup[a, "Tier", 1] === 2],
+    "Reasons" -> DeleteDuplicates[Cases[res, a_ /; KeyExistsQ[a, "Reason"] :> a["Reason"]]],
+    "PlainSaved" -> Count[res, a_ /; Lookup[a, "PlainSaved", None] === "Saved"]|>];
+  <|"Status" -> Which[nSeal + nMark > 0 && nNot + nRef === 0, "Declared", nSeal + nMark > 0, "Partial", nNot > 0, "NotEncrypted", True, "Nothing"],
+    "Sealed" -> nSeal, "SealedTier2" -> Count[res, a_ /; a["Result"] === "Sealed" && Lookup[a, "Tier", 1] === 2],
+    "Marked" -> nMark, "NotEncrypted" -> nNot, "Refused" -> nRef, "Skipped" -> Length[res] - nSeal - nNot - nRef - nMark,
+    "AlreadyEncrypted" -> Lookup[cnt, "AlreadyEncrypted", 0],
+    "PlainSaved" -> Count[res, a_ /; Lookup[a, "PlainSaved", None] === "Saved"],
+    "PlainUnknown" -> Count[res, a_ /; Lookup[a, "PlainSaved", None] === "Unknown"],
+    "File" -> Which[file === None, "None", StringContainsQ[file, "Dropbox", IgnoreCase -> True], "Dropbox", True, "Local"],
+    "PrivacyLevel" -> pl0, "Store" -> lv["Store"], "AccessLevel" -> lv["AccessLevel"], "Tier" -> tier0,
+    "Cells" -> res, "Bar" -> bar|>];
+
+(* 結果を窓で知らせる (所有者がボタンで宣言したとき)。全部を暗号化でき、平文の保存も無ければ知らせない (置物とバーが見える) *)
+iNBEDeclNotifyResult[r_] := Module[{lines = {}, res, refusedOut, refusedStruct, n2, tierNote = False, pl0, t0, tD},
+  If[FailureQ[r], Return[iNBENotifyFailure[r]]];
+  If[! AssociationQ[r] || r["Status"] === "Kept", Return[Null]];
+  res = r["Cells"];
+  (* 2026-12-12 (11.40 節): ボタンの段 (Dropbox のノートでの段) と、このノートの保管先での段が違えば、先に書いて必ず知らせる *)
+  pl0 = Lookup[r, "PrivacyLevel", None]; t0 = Lookup[r, "Tier", None];
+  If[NumericQ[pl0] && IntegerQ[t0] && (tD = iNBETier[pl0, 0.5]) =!= t0,
+    tierNote = True;
+    AppendTo[lines, "このノートの保管先は " <> iNBEStoreText[Lookup[r, "Store", None]] <> " (AccessLevel " <> iNBEPLText[Lookup[r, "AccessLevel", 0]] <> ") なので、" <>
+      "PL " <> iNBEPLText[pl0] <> " は秘匿 " <> ToString[t0] <> " です (Dropbox のノートなら秘匿 " <> ToString[tD] <> ")。" <>
+      Switch[t0, 2, "OS の鍵で暗号化します。", 3, "暗号化せず、印だけを付けます。", _, ""]]];
+  If[r["Sealed"] > 0,
+    n2 = Lookup[r, "SealedTier2", 0];
+    AppendTo[lines, ToString[r["Sealed"]] <> " 個のセルを暗号化して置物に替えました。" <>
+      If[n2 > 0, "このうち " <> ToString[n2] <> " 個は秘匿 2 (OS の鍵) で、開くときにセキュリティキーは要りません。", ""] <>
+      If[r["File"] =!= "None", "ファイルには、保存するまで前の平文が残っています。保存すると、ファイルの中も置物になります。", ""]]];
+  If[Lookup[r, "Marked", 0] > 0 && tierNote,
+    AppendTo[lines, ToString[r["Marked"]] <> " 個のセルに PL " <> iNBEPLText[pl0] <> " の印を付けました (平文のまま)。"]];
+  If[r["PlainSaved"] > 0,
+    AppendTo[lines, "このうち " <> ToString[r["PlainSaved"]] <> " 個は、宣言する前に平文のまま保存されたことがあります (セルを書いた時刻がファイルの保存より前)。" <>
+      If[r["File"] === "Dropbox", "Dropbox のファイルの履歴 (以前のバージョン) には平文が残っています。", "前に保存したファイルの写しには平文が残っています。"] <>
+      " ほかの PC やバックアップの写しにも残っていることがあります。"]];
+  If[r["PlainUnknown"] > 0,
+    AppendTo[lines, ToString[r["PlainUnknown"]] <> " 個は、セルに編集の時刻が無いので、平文で保存されたことがあるかを確かめられませんでした。"]];
+  If[r["NotEncrypted"] > 0,
+    AppendTo[lines, ToString[r["NotEncrypted"]] <> " 個は暗号化できませんでした。セルは替えず、機密の印を付けて残しました (バーに数と理由が出ます)。" <>
+      iNBEDeclReasonText[Last[Cases[res, a_ /; a["Result"] === "NotEncrypted" :> a["Reason"]]]]]];
+  refusedOut = Count[res, a_ /; a["Result"] === "Refused" && a["Reason"] === "OutputCell"];
+  refusedStruct = Count[res, a_ /; a["Result"] === "Refused" && a["Reason"] === "StructuralCell"];
+  If[refusedStruct > 0,
+    AppendTo[lines, ToString[refusedStruct] <> " 個は見出し・先頭のメタデータ・todo・ヘッダなので暗号化しませんでした (要約・todo・今日の予定の取り込みが読むため)。機密の中身は本文のセルに分けて、そのセルを宣言してください。"]];
+  If[refusedOut > 0,
+    AppendTo[lines, ToString[refusedOut] <> " 個は評価の出力なので替えませんでした。入力のセルを秘匿 1 で宣言して評価し直すと、出力は評価の終わりに置物になります " <>
+      "(秘匿 2 の入力の出力は、まだ印だけです。文書 16 の 11.40 節)。"]];
+  If[r["Refused"] - refusedOut - refusedStruct > 0,
+    AppendTo[lines, ToString[r["Refused"] - refusedOut - refusedStruct] <> " 個は印を付けられませんでした。"]];
+  If[lines === {} && r["Sealed"] + Lookup[r, "Marked", 0] === 0,
+    AppendTo[lines, "替えたセルはありません (選んだセルは置物か、空のセルでした。暗号化したセルの秘匿の区分は、ここでは変えられません)。"]];
+  (* 全部を暗号化か印にでき、平文の保存も段の違いも無ければ知らせない (置物・バー・印が見える) *)
+  If[tierNote || r["PlainSaved"] + r["PlainUnknown"] + r["NotEncrypted"] + r["Refused"] > 0 || r["Sealed"] + Lookup[r, "Marked", 0] === 0,
+    iNBENotifyText[StringRiffle[lines, "\n\n"]]]];
+
+Options[SourceVaultNBEncDeclare] = {"PrivacyLevel" -> Automatic, "Confirm" -> False, "Notify" -> False};
+SourceVaultNBEncDeclare[nb_NotebookObject, which : (Automatic | "Unsealed" | "Previous" | _Integer | {___Integer}), opts : OptionsPattern[]] :=
+  Module[{r = iNBEDeclare[nb, which, OptionValue["PrivacyLevel"], TrueQ[OptionValue["Confirm"]]]},
+    If[TrueQ[OptionValue["Notify"]], iNBEDeclNotifyResult[r]];
+    r];
+SourceVaultNBEncDeclare[nb_NotebookObject, opts : OptionsPattern[]] := SourceVaultNBEncDeclare[nb, Automatic, opts];
+SourceVaultNBEncDeclare[___] := iNBEFail["BadArguments",
+  "SourceVaultNBEncDeclare[nb] (選んだセル)・SourceVaultNBEncDeclare[nb, セルの番号か番号の一覧]・SourceVaultNBEncDeclare[nb, \"Previous\"] (評価しているセルのすぐ上) の形で渡してください。"];
+
+(* ---- 編集の窓のバー ---- *)
+iNBEEditBarCore[ed_, e_Association] := Module[{new = e["Mode"] === "New", msg = e["Message"], line1, btns, line2},
+  line1 = Row[{Style["機密セルの編集  PL " <> iNBEPLText[e["PL"]], Bold, $iNBEWarnColor],
+    Style["   「" <> ToString[e["SourceTitle"]] <> "」の" <> If[new, "新しい機密セル", "機密セル"] <>
+      "。この窓は保存されません (保存の操作は反映になります)。閉じると、反映していない編集は失われます。", GrayLevel[0.35]]}];
+  btns = Row[Riffle[Join[{
+      Button["反映", SourceVault`SourceVaultNBEncReflect[ButtonNotebook[], "Notify" -> True], Method -> "Queued"],
+      Button["反映して閉じる", SourceVault`SourceVaultNBEncReflect[ButtonNotebook[], "Close" -> True, "Notify" -> True], Method -> "Queued"],
+      Button["破棄", SourceVault`SourceVaultNBEncDiscard[ButtonNotebook[], "Confirm" -> True], Method -> "Queued"]},
+      If[new, {}, {Button["元のセルを削除", SourceVault`SourceVaultNBEncDeleteCell[ButtonNotebook[], "Confirm" -> True, "Notify" -> True], Method -> "Queued"]}]], "  "]];
+  line2 = Which[
+    StringQ[msg], Style[msg, If[StringStartsQ[msg, "反映できません" | "削除できません" | "元のノートを施錠"], $iNBEWarnColor, GrayLevel[0.25]]],
+    new, Style["反映すると、元のノートのカーソルの位置 (カーソルのあるセルの後ろ) に入ります。", GrayLevel[0.35]],
+    True, Nothing];
+  iNBEUIText[Column[{line1, btns, line2}, Spacings -> 0.3]]];
+
+(* ------------------------------------------------------------
    NBAccess の承認の対象・機密を生むヘッド・privacy の契約
    ------------------------------------------------------------ *)
 $iNBEPrivateHeads = {
@@ -2631,12 +4699,30 @@ $iNBEPrivateHeads = {
   {"SourceVaultNBEncInventoryLoad", 1.0, "別のカーネルが作った振り分けの一覧 (ノートブックのパス・SHA-256・機密の印のあるセルの位置・スタイル・PL・大きさ) を返す。セルの中身は入っていない。"},
   {"SourceVaultNBEncInventoryView", 1.0, "振り分けの一覧を表に描く。ノートブックの名前とフォルダが見える。セルの中身は描かない。"},
   {"SourceVaultNBEncInventorySelection", 1.0, "View で保存した選択 (ノートブックのパス・SHA-256・セルの位置) を返す。セルの中身は入っていない。"},
+  (* 2026-12-12: 移行の記録から、移したノートブックのパスを返す。セルの中身は返さないが、パスを返すので Private にした *)
+  {"SourceVaultNBEncMigratedFiles", 1.0, "バックアップの置き場の移行の記録から、移したノートブックのパスの一覧を返す。セルの中身・ハッシュは返さない。"},
   (* Doctor の検出 (2026-12-05)。セルの中身は返さないが、ノートブックのパスを返すので Private にした *)
   {"SourceVaultNBEncDoctorScan", 1.0, "閉じた .nb を評価せずに読み、段 1 の平文セル・確かめに通らない置物・保留の置物の位置 (ノートブックのパスと CellPath)・理由のコード・CellUUID と数を返す。セルの中身は返さない。"},
-  {"SourceVaultNBEncDoctorReport", 1.0, "最後に調べた結果 (手元の cache.json) のうち、見つけたことのあるファイルのパスとセルの位置・理由のコード・CellUUID と数を返す。セルの中身は返さない。"}};
+  {"SourceVaultNBEncDoctorReport", 1.0, "最後に調べた結果 (手元の cache.json) のうち、見つけたことのあるファイルのパスとセルの位置・理由のコード・CellUUID と数を返す。セルの中身は返さない。"},
+  (* 鍵の版の切り替え (2026-12-08)。セルの中身は返さないが、ノートブックのパスを返すので Private にした *)
+  {"SourceVaultNBEncRekey", 1.0, "古い版の鍵で暗号化した置物を復号して、今の版で暗号化し直す (既定は試し)。返すのはファイルのパスと結果のコード・数・鍵の版だけで、セルの中身は返さない (平文はこの関数の中で暗号化し直すのと索引の断片に使うだけ)。"},
+  (* 古い版の鍵を外す (2026-12-09)。復号はしないが、写しの要るノートブックのパス (NeedBackup) を返すので Private にした *)
+  {"SourceVaultNBEncPurgeOldKeys", 1.0, "鍵の組 nbcell・nbindex の退役した版を、Doctor の走査の結果と索引の見出しで版ごとに数えてから外す (既定は試し)。復号しない。返すのは組・版・数・理由のコードと、写しの要るノートブックのパス (NeedBackup) だけで、セルの中身は返さない。"},
+  (* Inc5 (2026-12-09) *)
+  {"SourceVaultNBEncRun", 1.0, "Input の置物の中身 (メモリの表にある復号済みの式) を評価して、最後の式の値をそのまま返す。値は段 1 の中身から作られる。"},
+  {"SourceVaultNBEncSourceDirectory", 1.0, "評価しているノートブック (編集の窓なら元のノート) のフォルダのパスを返す (名前に人の名前が入りうる)。セルの中身は返さない。"}};
 
 Quiet @ Check[
-  NBAccess`NBRegisterApprovalHeads[{"SourceVaultNBEncDecodeCells", "SourceVaultNBEncDisplay"}],
+  NBAccess`NBRegisterApprovalHeads[{"SourceVaultNBEncDecodeCells", "SourceVaultNBEncDisplay",
+    (* Inc5: 段 1 の式を評価する口と、元のノートの置物を消す口。モデルの提案コードが黙って呼ばない *)
+    "SourceVaultNBEncRun", "SourceVaultNBEncDeleteCell",
+    (* Inc5b: 所有者のセルをその場で暗号化して置物に替える口。モデルの提案コードが黙って呼ばない *)
+    "SourceVaultNBEncDeclare"}],
+  Null];
+(* Inc4 (2026-12-09): 評価の出力を置物に替える切り替え。守りを決める設定なので承認の要る記号に入れる *)
+Quiet @ Check[
+  If[Length[DownValues[NBAccess`NBRegisterApprovalSetSymbols]] > 0,
+    NBAccess`NBRegisterApprovalSetSymbols[{"$SourceVaultNBEncReplaceOutputs"}]],
   Null];
 
 iNBERegisterPrivacyContracts[] := Quiet @ Check[
@@ -2662,9 +4748,25 @@ iNBERegisterPrivacyContracts[] := Quiet @ Check[
        {"SourceVaultNBEncInventoryStart", "別のカーネルを起こして振り分けの一覧を作り始める。戻り値は状態・JobId・根の数・次の手だけで、パスとセルの中身は返さない。"},
        {"SourceVaultNBEncInventoryStatus", "別のカーネルの進み (読んだ冊数・全体)・状態・数の合計・次の手を返す。パスとセルの中身は返さない。"},
        {"SourceVaultNBEncInventoryCancel", "作っている最中の別のカーネルを止める。戻り値は状態と JobId だけ。"},
+       (* 全部の写し (2026-12-12、文書 16 の 11.34 節) *)
+       {"SourceVaultNBEncBackupStart", "別のカーネルを起こして、所有者が渡した BitLocker で守られた置き場へ .nb のバイト列を写し始める (D11)。戻り値は状態・JobId・根の数・所有者が渡した置き場・次の手だけで、ノートブックのパスとセルの中身は返さない。"},
+       {"SourceVaultNBEncBackupStatus", "写しの回の進み (写した冊数・全体)・状態・数の合計・理由ごとの数・次の手を返す。ノートブックのパスとセルの中身は返さない。"},
+       {"SourceVaultNBEncBackupCancel", "写している最中の別のカーネルを止める。戻り値は状態と JobId だけ。"},
        {"SourceVaultNBEncDoctorScanStart", "別のカーネルを起こして Doctor の検出を始める。戻り値は状態・JobId・根の数・次の手だけで、パスとセルの中身は返さない。"},
        {"SourceVaultNBEncDoctorStatus", "Doctor の検出の結果を数だけで返す (段 1 の平文セル・確かめに通らない置物・保留の置物の数、理由のコード、調べた時刻、別のカーネルの様子)。パスとセルの中身は返さない。"},
        {"$SourceVaultNBEncDoctorAutoScan", "設定値。SystemDoctor の検査が走査を自動で起こすかどうか。"},
+       (* Inc4 (2026-12-09) *)
+       {"SourceVaultNBEncSealOutputCell", "開いているノートブックの評価の出力セルを置物・保留の置物に替え、中身をこのカーネルのメモリの表に入れる。戻り値は状態・種類・CellUUID・理由のコードだけで、セルの中身は返さない。"},
+       {"SourceVaultNBEncRetryPending", "保留の置物を、メモリの表にある中身で暗号化して普通の置物に替える。戻り値は数と理由のコードだけで、セルの中身は返さない。"},
+       (* Inc5 (2026-12-09) *)
+       {"SourceVaultNBEncEdit", "解錠した置物の中身を、ファイルを持たない編集の窓 (FE の窓。保存できない) に置く。戻り値は状態・編集の窓の NotebookObject・CellUUID だけで、セルの中身は返さない。"},
+       {"SourceVaultNBEncNewCell", "空の編集の窓を開く。戻り値は状態と編集の窓の NotebookObject だけ。"},
+       {"SourceVaultNBEncReflect", "編集の窓のセルを暗号化して、元のノート (かそのファイル) の置物を替える・挿す。戻り値は状態・CellUUID・索引の断片の結果のコードだけで、セルの中身は返さない。"},
+       {"SourceVaultNBEncDiscard", "編集の窓を反映せずに閉じる。戻り値は状態だけ。"},
+       {"SourceVaultNBEncDeleteCell", "編集の窓の元の置物を元のノートから消し、窓を閉じる。戻り値は状態と CellUUID だけ。"},
+       (* Inc5b (2026-12-09) *)
+       {"SourceVaultNBEncDeclare", "開いているノートブックの選んだ平文のセルを、その場で暗号化した置物に替える (暗号化できなければ宣言の印を付けて残す)。段 3・公開の PL では印だけを付ける。戻り値は数・結果のコード・セルの番号・CellUUID・保管先の種類と AccessLevel だけで、セルの中身は返さない。"},
+       {"$SourceVaultNBEncReplaceOutputs", "設定値。評価の終わりに、段 1 の評価の出力を置物に替えるかどうか。"},
        {"$SourceVaultNBEncEpoch", "表示が追う数。データは入らない。"},
        {"$SourceVaultNBEncDisplayMaxBytes", "設定値。解錠したセルをすぐに描く大きさの上限。"},
        {"$SourceVaultNBEncMaxBytes", "設定値。1 つのセルの中身の上限のバイト数。"}}]],

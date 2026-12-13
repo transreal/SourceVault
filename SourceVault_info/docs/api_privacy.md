@@ -62,6 +62,7 @@ data (Association / 行リスト / snapshot 群) から PrivacyLevel を収集�
 - 同一 CellObject の要求は 1 件に統合され Level は Max になる。
 - 出力セルが現れないまま `$svPPendingTTL` (20 秒) 経過した要求は破棄する (末尾 `;` の抑制評価で無限ポーリングしないため)。
 - パレット型ノートブック (`WindowFrame -> "Palette"`) はマーク対象から除外する。パレットのボタン経由で機密 View を開くと `EvaluationNotebook[]` がパレット自身に解決され、パレット全体が赤背景になる不具合 (2026-09-01 実機報告) の回避。機密表示自体は `SourceVaultPrivate` の赤枠バッジが必ず伴うので、セルマークだけ抑止しても機密性は失われない。`CurrentValue` 失敗時はマーク可扱い。
+- 出力の置物化 (2026-12-09, 文書 16 の Inc4): `SourceVault`$SourceVaultNBEncReplaceOutputs` (SourceVault_nbenc.wl, 既定 False) が True かつ `SourceVaultNBEncSealOutputCell` が定義済みのときだけ有効 (内部 `iPSealOnQ`)。有効時、評価の終わり (CellEpilog) の flush に限り PL >= 0.95 の出力セルを `SourceVaultNBEncSealOutputCell[nb, i, lv]` で置物へ替える (Status "Replaced" なら完了)。替えられなかった出力は出どころ `"Derived"`、入力セルは `"Evaluation"` の `PLOrigin` 付きで印を付ける。0.4 秒タスク・stale flush は常に印だけ (タスク/Dynamic から FE のセルを書き換えない)。False の間は従来どおり印のみ。公開シンボル・戻り値は不変。
 
 ### 変数
 ### $SourceVaultPrivacyMarkThreshold
@@ -234,5 +235,12 @@ claudecode の共有 tick (ScheduledTask) は評価に割り込み、handler の
 
 - 2026-11-30: Internal 表に `SourceVaultMailStructServiceWarm` / `SourceVaultMailStructServiceTick` を追加 (`SourceVault_mailstructure.wl`)。サービス起動時と保守フックで `EnsureIndex` と同じ作成を行い、返すのは Status と件数のみ。
 - 2026-12-04 Source 監査レビュー: promptrouter のリクエスト述語 `SourceVaultPromptRequestQ` / `SourceVaultSchedulePromptQ` を Class `"Public"` で登録 (`SourceVault_promptrouter.wl`)。プロンプト文字列を固定正規表現で判定するだけで、ストア・ファイル・ネットワークを読まない。値は True / False / `Missing["UnknownIntent"]` のみでプロンプトの内容は載らない (NoDataFlow 理由付き)。
+
+## 2026-12-09 の追補 (出力の置物化 Inc4)
+
+評価の出力セルを機密マークだけでなく置物 (seal) に替える経路を追加 (文書 16 の Inc4)。切り替えは `SourceVault_nbenc.wl` の `$SourceVaultNBEncReplaceOutputs` (既定 False) で、privacy 側は内部 `iPSealOnQ` / `iPSealOrMarkOutput` / `$svPSealContext` を持つ。
+- 置物化は評価の終わり (CellEpilog) の流し込みでだけ行い (`$svPSealContext`)、PL >= 0.95 の出力に `SourceVaultNBEncSealOutputCell[nb, i, lv]` を呼ぶ。0.4 秒タスクと stale flush は印だけ (タスク・Dynamic から FE のセルを書き換えない)。
+- 切り替えが有効なとき、入力セルの印は出どころ `"Evaluation"`、置物化できなかった出力の印は `"Derived"` (`NBMarkCellConfidential` の `"PLOrigin"` オプション。Doctor の検出が数える)。無効時は従来どおり出どころなしで印を付ける。
+- 公開シンボル・戻り値・オプションの変更はない。
 
 privacy モジュール自身の新規 public 関数・オプションの追加はない。

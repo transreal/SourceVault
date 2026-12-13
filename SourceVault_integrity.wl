@@ -1998,9 +1998,21 @@ iSVIPolicyItems[] := Module[{ex},
     "PublishFailClosed" -> $SourceVaultIntegrityPublishFailClosed,
     "AutoTriggerEnforcePermit" -> iSVIValueByName["$SourceVaultAutoTriggerEnforcePermit"],
     "ProvSpoolRoot" -> iSVIValueByName["$SourceVaultProvSpoolRoot"],
-    (* 承認対象の変数 (SourceVault と NBAccess の一覧の和) から監視対象を導出する。呼出しごとに変わる主体は除く。literal: の鍵は値を残さない *)
+    (* 承認対象の変数 (SourceVault と NBAccess の一覧の和) から監視対象を導出する。呼出しごとに変わる主体は除く。literal: の鍵は値を残さない。
+       動いている間に書き換わる状態 ($iSVIPolicyRuntimeStateSymbols、2026-12-09) は値でなく "RuntimeState" を置く *)
     "ApprovalGatedSettings" -> iSVIApprovalGatedSettings[]|>];
 $iSVIPolicyDynamicSymbols = {"$SourceVaultPrincipal", "$SourceVaultProvSessionKey"};
+(* 2026-12-09: 承認対象の変数のうち、モジュール自身が動いている間に書き換える状態 (キャッシュ・速さの制限・確認の時刻・会話や来歴の記録・
+   今のセッション・呼び出しごとの文脈)。値は設定ではないので、要約には値でなく "RuntimeState" を置く (キーは残す。承認対象の一覧から
+   外れたことは ApprovalSetSymbols・SourceVaultApprovalSetSymbols の項目が捉える)。値をそのまま要約に入れていたため、service の
+   再起動・web の利用・評判リストの更新 (1 時間〜1 日ごと) のたびに ApprovalGatedSettings の digest が変わり、設定を何も変えなくても
+   PolicyChanged (Failing) になっていた。提案コードからの代入は、今までどおり NBAccess の承認の関所が止める。
+   新しい状態の変数を承認対象に足すときは、ここにも足す (test codes/SourceVault_integrity_policy_runtime_state_test.wls が確かめる) *)
+$iSVIPolicyRuntimeStateSymbols = {
+  (* SourceVault_webingest.wl: 補助の検索の取得のキャッシュ・速さの制限・止まっているサイト・公式サイトの実体名 *)
+  "$iFBCache", "$iFBRate", "$iFBSiteDown", "$iFBEntityName",
+  (* SourceVault_webguard.wl: 評判リスト (読み込んだ集合と確認の時刻)・会話の記録・来歴・公開の語の集まり・今のセッション・回答の文脈 (Block) *)
+  "$iWGRep", "$iWGConversations", "$iWGProvenance", "$iWGPublicCorpus", "$SourceVaultWebGuardSession", "$iWGDecisionContext"};
 (* 値の要約: literal: の鍵とバイト列は値を残さない。関数・記号はモジュールの局所名の番号 (x$123) を落として、カーネルごとに変わらない形にする *)
 iSVIPolicyStable[a_Association] := iSVIPolicyStable /@ a;
 iSVIPolicyStable[l_List] := iSVIPolicyStable /@ l;
@@ -2013,7 +2025,8 @@ iSVIApprovalGatedSettings[] := Module[{names},
   names = Complement[Union[Select[Flatten[{$SourceVaultApprovalSetSymbols}], StringQ],
     With[{v = iSVIValueByName["$NBApprovalSetSymbols"]}, If[ListQ[v], Select[v, StringQ], {}]]], $iSVIPolicyDynamicSymbols];
   (* 記号がまだ無い ("Absent") と値が無い ("Unset") は同じ扱い: 後から別のコードが記号に触れただけで要約が変わらないように *)
-  Association[(# -> iSVIPolicyStable[With[{v = iSVIValueByName[#]}, If[v === "Absent", "Unset", v]]]) & /@ names]];
+  Association[(# -> If[MemberQ[$iSVIPolicyRuntimeStateSymbols, #], "RuntimeState",
+      iSVIPolicyStable[With[{v = iSVIValueByName[#]}, If[v === "Absent", "Unset", v]]]]) & /@ names]];
 SourceVaultIntegrityPolicySnapshot[] := Module[{items = iSVIPolicyItems[], dig},
   dig = Hash[#, "SHA256", "HexString"] & /@ items;
   <|"Format" -> "SourceVaultPolicySnapshot/1", "Role" -> iSVIRole[], "Items" -> dig, "Digest" -> Hash[KeySort[dig], "SHA256", "HexString"],

@@ -2252,6 +2252,26 @@ iWGDialogItems[req_Association] := Module[{kind, host, target, reasons, prof, ac
         If[StringQ @ Lookup[prof, "LastSeen", None], " / 最終 " <> iWGLocalTimeString[prof["LastSeen"]], ""]}],
       Nothing]}];
 iWGDialogItems[_] := {};
+(* web の関所の窓 (2026-12-11、文書 16 の 11.32.13 節。所有者の確認の窓 iSVOTChoose と同じ形)。
+   - ChoiceDialog は窓の幅を WindowSize -> {350, FitAll} に決め打ちするので、所有者の画面で URL や理由の行が右で切れた。
+     行ごとにテキストのセル (TextData) にして、幅 560 の窓で折り返す。窓は、評価したセルと設定で DialogInput に渡す。
+   - ChoiceDialog は 2 番目の選択肢を取消のボタン (Esc) にするので、Esc が「このホストを許可」に当たっていた。
+     ここでは、Enter は 1 番目 (今までどおり「今回だけ許可」)、Esc と窓を閉じるのは「拒否」に当てる。 *)
+iWGChoose[items_List, choices : {(_Rule | _RuleDelayed) ..}, opts___?OptionQ] :=
+  DialogInput[Evaluate[Append[iWGDialogCells[items], iWGDialogButtons[choices, "Deny"]]],
+    Evaluate[Sequence @@ Join[{opts}, $iWGDialogWindow]]];
+$iWGDialogWindow = {WindowSize -> {560, All}, WindowElements -> {"VerticalScrollBar"}, WindowFrameElements -> {"CloseBox", "ResizeArea"}};
+iWGDialogCells[items_List] := Flatten[iWGDialogCell /@ items];
+iWGDialogCell[Pane[x_, ___]] := iWGDialogCell[x];
+iWGDialogCell[Column[xs_List, ___]] := iWGDialogCell /@ xs;
+iWGDialogCell[r_Row] := TextCell[r, "Text"];
+iWGDialogCell[x_] := TextCell[Row[{x}], "Text"];
+iWGDialogButtons[choices_List, cancel_] := ExpressionCell[Row[Flatten[{Spacer[{2.5, 42, 16}], #} & /@ MapIndexed[
+    Function[{c, pos}, With[{lab = First[c], val = Last[c]}, Which[
+      pos === {1}, DefaultButton[lab, DialogReturn[val]],
+      val === cancel, CancelButton[lab, DialogReturn[val]],
+      True, Button[lab, DialogReturn[val], ImageSize -> Dynamic[CurrentValue["DefaultButtonSize"]]]]]], choices]]],
+  TextAlignment -> Right];
 iWGDialogPrompt[req_Association] := Module[{kind, items, choices, res},
   kind = ToString @ Lookup[req, "Kind", "Fetch"];
   items = iWGDialogItems[req];
@@ -2259,7 +2279,7 @@ iWGDialogPrompt[req_Association] := Module[{kind, items, choices, res},
     {"今回だけ許可" -> "AllowOnce", "拒否" -> "Deny"},
     {"今回だけ許可" -> "AllowOnce", "このホストを許可" -> "AllowHost", "拒否" -> "Deny", "このホストを遮断" -> "BlockHost"}];
   res = Quiet @ Check[
-    ChoiceDialog[Column[items, Spacings -> 0.8], choices, WindowTitle -> "SourceVault Web guard"],
+    iWGChoose[items, choices, WindowTitle -> "SourceVault Web guard"],
     $Canceled];
   If[MemberQ[$iWGDecisions, res], res, "Deny"]];
 

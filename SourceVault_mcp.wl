@@ -1002,6 +1002,11 @@ SourceVaultRecordMCPCall[spec_Association] := Module[{rec, path},
   If[! StringQ[Lookup[rec, "FinishedAtUTC", Missing[]]], rec["FinishedAtUTC"] = rec["StartedAtUTC"]];
   path = iSVMCPCallsMonthFile[];
   If[StringQ[path], Quiet @ iSVAppendJSONL[path, rec]];
+  (* 2026-12-09: 書いた CallId を tools/call 1 回の記録点 (iSVMCPCallToolRecorded) に渡す。渡さないと、記録点の Execute は CallId を持たず、
+     mcp_calls の adapter が hotlog の同じ呼び出しを「まだ無い分」として 2 回目の Execute を作る。無効ツールの拒否
+     (iSVMCPDenyDisabledTool) と web 本文の解放 (iMCPRecordWebRelease) が渡していなかった。ここで渡せば、記録の箇所を足しても漏れない。
+     記録点の外で呼ばれたときは大域の値が残るだけで、次の記録点の Block が None に戻す *)
+  If[StringQ[Lookup[rec, "CallId", None]], $iSVMCPLastCallId = rec["CallId"]];
   <|"CallId" -> Lookup[rec, "CallId"], "Recorded" -> StringQ[path],
     "MaxReleasedPrivacy" -> Lookup[rec, "MaxReleasedPrivacy"]|>];
 

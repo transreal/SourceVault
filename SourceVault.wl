@@ -11452,7 +11452,8 @@ iSVUpcomingMatches[record_Association, today_, deadline_, includeOverdue_] :=
 (* \:30ed\:30fc\:30ab\:30eb LLM \:4e0d\:5728\:6642\:306e\:78ba\:8a8d\:30c0\:30a4\:30a2\:30ed\:30b0 *)
 iSVAskCloudFallback[path_String, localErr_] :=
   Module[{decision},
-    decision = Quiet @ ChoiceDialog[
+    (* \:7a93\:306f autotrigger \:306e\:5171\:901a\:306e\:7a93 iSVChoiceWindow (\:6587\:66f8 16 \:306e 11.32.14 \:7bc0) *)
+    decision = Quiet @ iSVChoiceWindow[
       Column[{
         Style["\:30ed\:30fc\:30ab\:30eb LLM \:304c\:5fdc\:7b54\:3057\:307e\:305b\:3093\:3067\:3057\:305f",
           Bold, RGBColor[0.7, 0.3, 0.1]],
@@ -11465,7 +11466,8 @@ iSVAskCloudFallback[path_String, localErr_] :=
         "(\:30ad\:30e3\:30f3\:30bb\:30eb\:6642\:306f\:300cInconsistent\:300d\:30b9\:30c6\:30fc\:30bf\:30b9\:3067\:7d50\:679c\:3092\:6b8b\:3057\:307e\:3059)"
       }],
       {"\:30af\:30e9\:30a6\:30c9\:3067\:8981\:7d04" -> True,
-       "\:30ad\:30e3\:30f3\:30bb\:30eb" -> False}];
+       "\:30ad\:30e3\:30f3\:30bb\:30eb" -> False},
+      WindowTitle -> "SourceVault: \:30af\:30e9\:30a6\:30c9 LLM"];
     TrueQ[decision]
   ];
 

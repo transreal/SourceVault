@@ -102,7 +102,9 @@ need = Difficulty − known (<|id -> Real|>、0 以下は既知)。Scores は `<
 Options: `"Strategy" -> "Source"`, `"MaxDepth" -> Automatic` (整数でなければ 3 + クラスタ段数), `"DepthPenalty" -> 0.02`, `"UseToc" -> True` (v1.46: 目次があれば `SourceVaultKGTocTree` を返す。False で資料の木)
 → `<|"Root", "Order", "Parent", "Children", "Depth", "Score", "Strategy", "Diagnostics"|>`。空なら Failure (EmptyGraph)。
 
-### SourceVaultKGOrderedTrees[kg, "Strategies" -> {...}] → {tree..} (Score 降順)
+### SourceVaultKGOrderedTrees[kg, opts] → {tree..} (Score 降順)
+複数戦略で順序木候補を作る。
+Options: `"Strategies" -> {"Source", "Coherent", "Importance", "Difficulty"}`, `"MaxDepth" -> Automatic`, `"DepthPenalty" -> 0.02`
 
 ### SourceVaultKGOverDegree[kg, d, opts] → {<|"Node","Children","Degree","Depth"|>..}
 順序木で子 (隠す・非公開を除く) が d 個を超えるノードの一覧。

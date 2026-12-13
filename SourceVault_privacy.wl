@@ -326,8 +326,8 @@ SourceVault`SourceVaultNotePrivacy[pl_] :=
       cell = iPEvalCell[]; nb = iPEvalNotebook[];
       If[MatchQ[cell, _CellObject] && MatchQ[nb, _NotebookObject] &&
           iPMarkableNotebookQ[nb],
-        (* 入力セルは同期でマーク (確実に効く) *)
-        Quiet @ Check[iPMarkCellObject[nb, cell, lv], Null];
+        (* 入力セルは同期でマーク (確実に効く)。評価の出力の置き換え (Inc4) が入っているときは、出どころ "Evaluation" も書く *)
+        Quiet @ Check[iPMarkCellObject[nb, cell, lv, If[iPSealOnQ[], "Evaluation", Automatic]], Null];
         (* 出力セルは CellObject 同一性ベースの遅延マーカーへ登録 *)
         Quiet @ Check[iPRegisterPending[nb, cell, lv], Null];
         iPFlushStale[cell];
@@ -403,23 +403,42 @@ iPCellCurrentLevel[nb_NotebookObject, idx_Integer] :=
       If[NumericQ[v], N[v], 0.]]];
 iPCellCurrentLevel[___] := 0.;
 
-(* 単一セルを PL でマーク。既存 PL 以下なら何もしない (非降下)。 *)
-iPMarkCellIndex[nb_NotebookObject, idx_Integer, lv_?NumericQ] :=
+(* 単一セルを PL でマーク。既存 PL 以下なら何もしない (非降下)。
+   origin は PL の出どころ ("Evaluation" | "Derived")。Automatic なら書かない (今までの印付け。文書 16 の Inc4 の切り替えが False のとき) *)
+iPMarkCellIndex[nb_NotebookObject, idx_Integer, lv_?NumericQ, origin_ : Automatic] :=
   Module[{cur},
     If[idx < 1, Return[False]];
     If[Length[DownValues[NBAccess`NBMarkCellConfidential]] === 0, Return[False]];
     cur = iPCellCurrentLevel[nb, idx];
     If[cur >= lv, Return[False]];
-    Quiet @ Check[NBAccess`NBMarkCellConfidential[nb, idx, lv], Null];
+    Quiet @ Check[If[origin === Automatic, NBAccess`NBMarkCellConfidential[nb, idx, lv],
+      NBAccess`NBMarkCellConfidential[nb, idx, lv, "PLOrigin" -> origin]], Null];
     True];
 iPMarkCellIndex[___] := False;
 
-iPMarkCellObject[nb_NotebookObject, cell_CellObject, lv_?NumericQ] :=
+iPMarkCellObject[nb_NotebookObject, cell_CellObject, lv_?NumericQ, origin_ : Automatic] :=
   Module[{idx},
     Quiet @ Check[NBAccess`NBInvalidateCellsCache[nb], Null];
     idx = iPCellIndex[nb, cell];
-    iPMarkCellIndex[nb, idx, lv]];
+    iPMarkCellIndex[nb, idx, lv, origin]];
 iPMarkCellObject[___] := False;
+
+(* ---- 評価の出力を置物に替える (文書 16 の Inc4、2026-12-09) ----
+   SourceVault_nbenc.wl の切り替え $SourceVaultNBEncReplaceOutputs (既定 False) が True のときだけ動く。False の間は今までと同じ (印だけ)。
+   替えるのは評価の終わり (CellEpilog) の流し込みからだけ ($svPSealContext)。0.4 秒後のタスクと、次の評価のついでの流し込み
+   (iPFlushStale) は今までどおり印だけを付ける (タスク・Dynamic から FE のセルを書き換えない。文書 16 の R1)。
+   替えられなかった出力 (書き込みの失敗・始める前の保管先など) には、出どころ "Derived" の印を付ける (Doctor の検出が数える) *)
+If[! BooleanQ[$svPSealContext], $svPSealContext = False];
+iPSealOnQ[] := TrueQ[SourceVault`$SourceVaultNBEncReplaceOutputs] &&
+  Length[DownValues[SourceVault`SourceVaultNBEncSealOutputCell]] > 0;
+(* 出力セル 1 つ: 置物に替えられたら True。替えなかったら印を付け、付けたら True *)
+iPSealOrMarkOutput[nb_NotebookObject, cells_List, i_Integer, lv_?NumericQ] :=
+  Module[{on = iPSealOnQ[], r},
+    If[on && TrueQ[$svPSealContext] && lv >= 0.95,
+      (* セルは NBAccess のセルの番号で渡す (flush の前に NBAccess のキャッシュを捨てたので、cells の位置と同じ) *)
+      r = Quiet @ Check[SourceVault`SourceVaultNBEncSealOutputCell[nb, i, lv], $Failed];
+      If[AssociationQ[r] && Lookup[r, "Status", ""] === "Replaced", Return[True]]];
+    iPMarkCellIndex[nb, i, lv, If[on, "Derived", Automatic]]];
 
 iPRegisterPending[nb_NotebookObject, cell_CellObject, lv_?NumericQ] :=
   Module[{hit},
@@ -453,7 +472,7 @@ iPFlushEntry[entry_Association] :=
     idx = iPIndexIn[cells, cell];
     If[idx < 1, Return[0]];
     (* 入力セル自身も念のため (同期マークが落ちていた場合の保険) *)
-    iPMarkCellIndex[nb, idx, lv];
+    iPMarkCellIndex[nb, idx, lv, If[iPSealOnQ[], "Evaluation", Automatic]];
     (* 評価セルの出力は必ず直後に連続する。Output/Print/Message 以外が現れたら
        そこで打ち切る (無関係なセルを巻き込んで機密化しないため)。
        2026-11-20: 様式は直後のセルから 1 つずつ読む (iPCellStyleOf)。以前は NBAccess`NBCellStyle
@@ -462,10 +481,13 @@ iPFlushEntry[entry_Association] :=
        (評価の終わりの CellEpilog で毎回、未処理が残っていれば次の評価の入口でも)。
        隠れた FE の合成ノート (1,800 セル) で、入口が 0.14 秒 → 他のセルの未処理 1 件で 1.4〜2.1 秒。
        その往復の最中に claudecode の tick の FE probe が重なって FE が止まった (iPHoldFE の注) *)
+    (* 2026-12-09 (文書 16 の Inc4): Echo の出力も評価の出力として扱う (以前はそこで打ち切っていた)。
+       置き換えが入っているときは、評価の終わりの流し込みでは出力を置物に替える (iPSealOrMarkOutput)。
+       置き換えでそのセルの CellObject は変わるが、ほかのセルの CellObject と並びの位置は変わらない (書き込みの口が NBAccess のキャッシュを捨てる) *)
     Do[
       style = iPCellStyleOf[cells[[i]]];
-      If[MemberQ[{"Output", "Print", "Message", "MSG"}, style],
-        If[iPMarkCellIndex[nb, i, lv], marked++],
+      If[MemberQ[{"Output", "Print", "Message", "MSG", "Echo"}, style],
+        If[iPSealOrMarkOutput[nb, cells, i, lv], marked++],
         Break[]],
       {i, idx + 1, Length[cells]}];
     marked];
@@ -550,9 +572,18 @@ iPFlushTick[] :=
          $svPFlushScheduled = False]]),
     $svPFlushScheduled = False];
 
-(* CellEpilog から呼ばれる flush も FE と往復するので iPHoldFE で包む (2026-11-20) *)
-SourceVault`SourceVaultMarkEvaluationPrivacyCells[nb_NotebookObject] := iPHoldFE[iPFlushPending[]];
-SourceVault`SourceVaultMarkEvaluationPrivacyCells[] := iPHoldFE[iPFlushPending[]];
+(* CellEpilog から呼ばれる flush も FE と往復するので iPHoldFE で包む (2026-11-20)。
+   2026-12-09 (文書 16 の Inc4): ここ (評価の終わり) の流し込みだけが、評価の出力を置物に替えてよい ($svPSealContext)。
+   置き換えが入っているときは、流したノートブックの保留の置物 (暗号化できなかった出力) を、鍵の組の準備ができていればもう一度暗号化する *)
+SourceVault`SourceVaultMarkEvaluationPrivacyCells[nb_NotebookObject] := iPHoldFE[iPEpilogFlush[]];
+SourceVault`SourceVaultMarkEvaluationPrivacyCells[] := iPHoldFE[iPEpilogFlush[]];
+iPEpilogFlush[] := Module[{on = iPSealOnQ[], nbs, res},
+  (* Lookup[{}, ...] は既定値を返すので、要求ごとに取り出す *)
+  nbs = If[on, DeleteDuplicates[Cases[Append[Cases[$svPPending, e_Association :> Lookup[e, "Notebook", Null]], iPEvalNotebook[]], _NotebookObject]], {}];
+  res = Block[{$svPSealContext = True}, iPFlushPending[]];
+  If[on && Length[DownValues[SourceVault`SourceVaultNBEncRetryPending]] > 0,
+    Scan[Quiet @ Check[SourceVault`SourceVaultNBEncRetryPending[#, "OnlyIfReady" -> True], Null] &, nbs]];
+  res];
 
 (* ============================================================
    3. 正準 exit
