@@ -36,7 +36,7 @@ rollup namespace 用の正準 machine tag (`$MachineName` を path-safe 化)。
 
 ## 読み・検索 (全マシン横断)
 
-読み手は全マシンの rollup shard を読み、SessionId 毎に最新 digest (DigestAtUTC 最大) へ dedup する (rollup の signature キャッシュ付き)。旧 (SchemaVersion 1) 行に SessionKind が無ければ読み側で補完する。
+読み手は全マシンの rollup shard を読み、SessionId 毎に最新 digest (DigestAtUTC 最大) へ dedup する。ファイル単位の 2 段キャッシュ付き (`$iSVLLDigestFileCache` = ファイルごとに {bytecount, mtime} をキーに保持; `$iSVLLDigestCache` = 全ファイルリストをキーに全体結果を保持)。変更ファイルだけ読み直すため、MCP 横断検索のタイムアウトを回避できる。旧 (SchemaVersion 1) 行に SessionKind が無ければ読み側で補完する。
 
 ### SourceVaultClaudeCodeSessions[opts]
 dedup 済みダイジェストのリスト (LastAtUTC 新しい順)。共有 sidecar の LLM 要約を自動 join し、あれば `"SummaryLLM"` / `"SummaryGeneratedAtUTC"` / `"SummaryStale"` を付す。
@@ -80,7 +80,7 @@ Options: `"MaxTurns"` -> 80, `"MaxCharsPerTurn"` -> 2000
 
 ## LLM 要約 (notebook summary と同型)
 
-要約は共有 sidecar `<CoreRoot>/rollup/claudecode_sessions/_summaries/<sessionId>.json` に保存され全マシンで共有 (atomic write・last-writer-wins)。生成は main kernel のみ (service kernel では LLMRouteUnavailable)。LLM がエラー/利用制限の本文を正常応答として返した場合は SourceVault 本体の `iSVLooksLikeLLMError` で検出して Failed 扱いにする (本体未ロード時はエラーとみなさない)。
+要約は共有 sidecar `<CoreRoot>/rollup/claudecode_sessions/_summaries/<sessionId>.json` に保存され全マシンで共有 (atomic write・last-writer-wins)。生成は main kernel のみ (service kernel では LLMRouteUnavailable)。LLM がエラー/利用制限の本文を正常応答として返した場合は SourceVault 本体の `iSVLooksLikeLLMError` で検出して Failed 扱いにする (定義の有無を名前検索で動的に確認; 本体未ロード時はエラーとみなさない)。
 
 モデルルーティング: digest の privacy <= 0.49 (`$iSVLLCloudMaxPrivacy`; 通常のコード作業 = 0.4) は `ClaudeCode`$ClaudeDocModel` (doc 生成用・安価高品質) を主経路で `ClaudeCode`ClaudeQuerySync` 経由で直接呼ぶ (paid-API guard・LLM boundary self-gate を通過する必要あり)。失敗時 (オフライン/API 不通/guard 拒否) のみ notebook summary と同じ local-first ladder (`iCallSummaryLLMWithFallback`) へフォールバック。privacy > 0.49 のセッションは従来どおり local-first のみ (既定 cloud Deny)。
 
@@ -109,3 +109,4 @@ data adapter "llmlog" を登録 (冪等; 本ファイルロード時に自動試
 - 各マシンの SourceVault service が自動 ingest する (反映には service 再起動が必要 — rule105 §8)。手動なら `SourceVaultIngestClaudeCodeLogs[]` を任意カーネルで実行。
 - 初回はバックログが大きいので service は `MaxSessionsPerRun -> 40` で刻む。手動一括なら `SourceVaultIngestClaudeCodeLogs["MaxAgeDays" -> All]`。
 - セッションが続くと digest 行が複数追記される (append-only)。読み手が SessionId で最新を採るので重複は無害。shard の prune は未実装 (行は小さく増分も緩やか)。
+- digest スキーマ更新後は各マシンで `SourceVaultIngestClaudeCodeLogs["ForceRefresh" -> True]` を 1 回実行して全セッションを再 digest する。

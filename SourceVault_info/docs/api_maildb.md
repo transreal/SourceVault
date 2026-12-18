@@ -306,6 +306,13 @@ Options: "Persist" -> True
 ### SourceVaultMailAccounts[]
 → Dataset 登録済み IMAP アカウント設定の全件 (パスワードは含まない)。
 
+### SourceVaultMailDefaultMBox[] / [mbox]
+既定のメールボックスの名前を返す。メールボックスを名指ししない操作 (Routine Work パレットの「新着メール」など) が使う。順に、$SourceVaultMailDefaultMBox が文字列ならそれ、所有者のエンティティの "PrimaryMBox" (`SourceVaultUpdateEntity[1, <|"PrimaryMBox" -> 名前|>]` で登録)、登録済みの IMAP アカウントの最初の 1 つ。どれも無ければ `Missing["NoDefaultMBox"]`。`SourceVaultMailDefaultMBox[x]` は、x が空でない文字列なら x、Automatic なら `SourceVaultMailDefaultMBox[]` を返す。返すのはメールボックスの名前 (設定のキー) だけで、アドレス・認証情報・メールの中身は返さない (privacy 契約は Internal)。
+→ String | Missing["NoDefaultMBox"]
+
+### $SourceVaultMailDefaultMBox
+既定のメールボックス。値は SourceVaultRegisterMailAccount で登録した IMAP アカウントの名前 ("MBox")。既定は Automatic で、SourceVaultMailDefaultMBox[] が所有者の設定から決める。文字列を入れると、それを使う。
+
 ### SourceVaultRemoveMailAccount[mbox_String, opts]
 登録を削除する。
 → Association `<|Status, MBox|>`

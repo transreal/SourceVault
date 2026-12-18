@@ -90,7 +90,7 @@ OOPS の**明示 topic マーカー**を抽出する（§6.5 点 1「明示 topi
 `"RelationGraph"`（`SourceVaultBuildOOPSRelationGraph` の結果）を渡すと、SeedMatched の named topic から 1-hop の関連 topic を低 confidence の `AssignmentKind = "RelationExpanded"`（`ViaSeed` / `RelationWeight` 付き）として追加する。SeedMatched（conf ≤ 1.0）が常に RelationExpanded（conf = `Min[0.45, 0.2 + 0.03·Weight]`）より上位。`RelationGraph` 無しなら SeedMatched のみ（後方互換）。
 `"ExtractCandidates" -> True` で seed 非該当の新トピック候補（`SourceVaultExtractCandidateTopics`）を `AssignmentKind = "AutoExtracted"`（`TopicItemRef -> Missing["Unconfirmed"]`, `ProposedLabel`, `Status -> "Candidate"`, conf 0.2）として追加する（auto-confirm off、owner 確認で正規 topic 化）。
 `"RefLabel"`（ref→canonical label の Association）を渡すと、**同一 canonical label の SeedMatched 重複**（別 owner namespace / 重複 entry。例 ki195/e203 とも「映画」）を最高 confidence の 1 件に collapse し、他の ref を `AltRefs` に provenance として残す（軽量 owner disambiguation。曖昧は実データで 2.2% と稀）。
-Options: `"MinSurfaceLength" -> 2`, `"TopicLimit" -> 10`, `"ProseOnly" -> True`, `"RelationGraph" -> None`, `"MaxRelationTopics" -> 8`, `"MinRelationWeight" -> 2`, `"ExtractCandidates" -> False`, `"CandidateLimit" -> 8`, `"RefLabel" -> None`
+Options: `"MinSurfaceLength" -> 2`, `"TopicLimit" -> 10`, `"ProseOnly" -> True`, `"ExplicitTopics" -> True`, `"RelationGraph" -> None`, `"MaxRelationTopics" -> 8`, `"MinRelationWeight" -> 2`, `"ExtractCandidates" -> False`, `"CandidateLimit" -> 8`, `"RefLabel" -> None`
 戻り値: `{<|"ParagraphIndex", "Kind", "Assignments" -> {<|"TopicItemRef", "MatchedSurfaceForms", "AssignmentKind" -> "SeedMatched"|"RelationExpanded"|"AutoExtracted", "Confidence", ("ViaSeed", "RelationWeight", "ProposedLabel", "ExtractionKind", "Status")|>...}|>...}`
 ノイズ対策（解消済み）: 短い Latin form の語中誤一致は `iSVSurfaceFormPresentQ` の単語境界一致で、catch-all 退化 topic（`anonymous:0`）は surface index 構築時に除外済み。同名 topic（ki195/e203 とも「映画」）は両方正当ゆえ両マッチ許容。
 
@@ -164,6 +164,7 @@ Options: `"RefLabel" -> None`, `"RelationGraph" -> None`, `"IncludeRelated" -> T
 
 ### SourceVaultBuildMailQuoteEdges[mails, opts] → {Association...}
 `SourceVaultMailQuoteEdge` のリストを作る。`"QuoteTable"`（`SourceVaultImportOOPSQuoteTable[...]["Quotes"]`）を渡すと seed から `SeedStandardQuote`（Confidence 1.0, authoritative）edge を、本文マーカーから `ExternalURL`（URL）と seed 未収録の `ExplicitMarker` edge を作る。各 edge: `<|"ObjectClass" -> "SourceVaultMailQuoteEdge", "QuoteEdgeId", "SeedQuoteId", "FromMailRef", "ToMailRef", "QuoteKind", "Confidence", "SourceMarker"|>`。
+Options: `"QuoteTable" -> None`
 
 ### SourceVaultBuildMailSessions[mails, quoteEdges, opts] → {SourceVaultMailSession...}
 quote edge の連結成分と Subject の `Re:`/`Fwd:` 正規化（`iSVNormalizeSubject`）による同一 subject 連結を `ConnectedComponents` でまとめ、メールをセッション（スレッド）にする。
@@ -175,25 +176,25 @@ Options: `"SubjectThreading" -> True`, `"MaxCounterGap" -> 200`（gap 超の辺�
 - **CoParagraph**: 同じ段落に共起した topic ペア（`Weight` = 共起段落数）。
 - **QuoteTransition**: quote edge の引用元メール topic × 引用先メール topic（`QuoteEdges` 経由）。
 - **SeedRelation**: グラフ内 node 間に seed relation graph の辺があるもの。
-必須 Options: `"SurfaceIndex"`。任意: `"RelationGraph"`（SeedRelation 用）, `"RefLabel"`, `"QuoteEdges"`（`SourceVaultBuildMailQuoteEdges` の結果。QuoteTransition 用）, `"SessionRefs"`, `"MaxTopicsPerMailForQuote" -> 4`（QuoteTransition の all-pairs 爆発を防ぐため、各メールの支持段落数 top-N トピックだけを引用遷移に使う）。
+Options: `"SurfaceIndex" -> None`（必須）, `"RelationGraph" -> None`（SeedRelation 用）, `"RefLabel" -> None`, `"QuoteEdges" -> {}`（`SourceVaultBuildMailQuoteEdges` の結果。QuoteTransition 用）, `"SessionRefs" -> {}`, `"MaxTopicsPerMailForQuote" -> 4`（QuoteTransition の all-pairs 爆発を防ぐため、各メールの支持段落数 top-N トピックだけを引用遷移に使う）
 戻り値: `<|"ObjectClass" -> "SourceVaultTopicItemGraph", "GraphId", "Nodes" -> {<|"TopicItemRef", "Label", "SupportParagraphs"|>...}, "Edges" -> {<|"From", "To", "EdgeKind", "Weight", "EvidenceRefs"|>...}, "NodeCount", "EdgeCount", "EdgeKindTally"|>`
 > QuoteTransition は引用元×引用先 topic の all-pairs なので、quote が多いスレッドでは辺が増える（将来 top-k / Primary 限定で剪定予定）。
 
 ### SourceVaultBuildSessionChunks[mails, sessions, opts] → {Association...}
 session（スレッド）単位の §7.2 検索 chunk を作る。各 chunk は session の全メール本文を連結し、`SearchFields`（title=Subject / body=連結本文 / author=著者 union / topics=`SourceVaultTopicEnrichment` 注入）を持つ。`SourceVaultBuildProjectionIndex` に渡すと **query がスレッド全体を引ける**（§6.5「日程・事項の結論」query 向け）。
 `PrivacyLevel` / `Tags` は §6.5.3 の list 名由来（`iSVOOPSListPrivacy`）**∪ 受信者 To/Cc 由来（`SourceVaultMailRecipientPrivacy`）** を session 内で **max / union** で採る（1 通でも私的なら session 全体が私的。X-Ml-Name と To の二重防御）。
-Options: `"SurfaceIndex"`, `"RelationGraph"`, `"RefLabel"`, `"PrivacyLevel" -> Automatic`（list 由来）, `"ReleaseState" -> "Published"`, `"MaxBodyChars" -> 4000`
+Options: `"SurfaceIndex" -> None`, `"RelationGraph" -> None`, `"RefLabel" -> None`, `"PrivacyLevel" -> Automatic`（list 由来）, `"ReleaseState" -> "Published"`, `"MaxBodyChars" -> 4000`
 
 > **§6.5.3 privacy / trust class (owner 方針 2026-07-30 改訂=時代依存)**: `EnsureLoaded` が全メールの `"PrivacyLevel"` に焼き込む (`iSVOOPSStampMailPrivacy`)。単一メール・文脈なしの保守的判定は `SourceVaultOOPSMailPrivacyLevel`。**ura 分裂 (`$svOOPSUraSplitCounter`=#2675, 1994-11-04) 以前は全メール 0.7**。分裂後: ura=0.7 / omote=0.0 / **main(oops)=原則 0.0、ただし ura メールを引用 (quote-table∪本文マーカー) する main は 0.7**。部分集合ロードで引用先が手元に無い分裂後 counter も fail-closed 0.7。PL>0.5 は `{"NoCloudLLM","NoPublicExport"}`（ura はさらに `PrivateML`）が付き、cloud/public context の `DenyTags` で除外される。chunk/primer/CloudSafe gate は焼き込み済み PL を優先 (未焼き込みは list∪recipient heuristics に fallback)。
 
 ### SourceVaultBuildSessionDigest[session, mails, opts] → String
 LLM を使わない**決定的なスレッド要約**を返す。`[スレッド] <Subject> (<N>通/<SessionKind>)` ＋ `話題: <topic ラベル>` ＋ 各メールの `#<counter> <著者>: <先頭 prose 段落>` のタイムライン。
 `話題` は既定で **◎(Primary) 明示 topic に限定**（`PrimaryTopicsOnly -> True`）＝著者が宣言した主題のみで精密（例: ITMS スレッド → `iTunes Music Store` の 1 語。全 enrichment だと `Internet, computer, iPod, News, …` と広がる）。◎ が無いスレッドは whole-session enrichment 上位 `FallbackTopics` 件に fallback。ラベルは著者の inline 表記を使う（seed ref マッピングは id 再利用で誤誘導し得るため）。`PrimaryTopicsOnly -> False` で従来の全 enrichment。
-Options: `"SurfaceIndex"`（fallback 話題抽出用）, `"RefLabel"`, `"MaxMails" -> 8`, `"ParaChars" -> 120`, `"PrimaryTopicsOnly" -> True`, `"FallbackTopics" -> 6`
+Options: `"SurfaceIndex" -> None`（fallback 話題抽出用）, `"RefLabel" -> None`, `"MaxMails" -> 8`, `"ParaChars" -> 120`, `"PrimaryTopicsOnly" -> True`, `"FallbackTopics" -> 6`
 
 ### SourceVaultBuildSessionPrimerItems[mails, sessions, opts] → {Association...}
 session を `SourceVaultPrimerIndex` の item にする（§6.5「session summary を primer に」）。各 item は `Title` = Subject、`Summary` = `SourceVaultBuildSessionDigest`、`Tags` = topic ラベル ∪ list tags（§6.5.3）、`Authors`、`Signals -> <|"EffectiveImportance" -> _|>`（`Min[0.9, 0.3 + 0.06·MailCount]` = スレッド規模の決定的 proxy）、`PrivacyLevel` / `Freshness`。これを `SourceVaultBuildPrimerIndex` の `"Items"` に渡すと、`SourceVaultPrimerSearch` が**スレッドを digest 付きで**引ける（大きいスレッドほど importance で上位）。「日程・事項の結論探し」query 向け。
-Options: `"SurfaceIndex"`, `"RelationGraph"`, `"RefLabel"`, `"Freshness" -> "Fresh"`
+Options: `"SurfaceIndex" -> None`, `"RelationGraph" -> None`, `"RefLabel" -> None`, `"Freshness" -> "Fresh"`
 
 ## OOPS メール utility 層（単一 init ＋操作）
 
@@ -201,19 +202,22 @@ Options: `"SurfaceIndex"`, `"RelationGraph"`, `"RefLabel"`, `"Freshness" -> "Fre
 
 ### SourceVaultOOPSEnsureLoaded[opts] → Association
 OOPS メール構造化・検索を 1 発で初期化する（冪等）。seed 辞書 / surface index / relation graph / quote table を読み、指定メールファイルを parse し、quote edge と session を構築して `$svOOPSState` に載せる。
-Options: `"MailFiles" -> All`（`All` / `{"oops 9805.txt", …}` / 単一文字列）, `"TableDir"` / `"MailDir" -> Automatic`（`Global\`$dropbox` の OOPS archive から導出）, `"Force" -> False`。戻り値は `SourceVaultOOPSStatus[]`。
+Options: `"MailFiles" -> All`（`All` / `{"oops 9805.txt", …}` / 単一文字列）, `"TableDir" -> Automatic`, `"MailDir" -> Automatic`（`Global\`$dropbox` の OOPS archive から導出）, `"Force" -> False`。戻り値は `SourceVaultOOPSStatus[]`。
 
 ### SourceVaultOOPSStatus[] → Association
 `<|"Loaded", "MailCount", "SessionCount", "TopicCount", "Files", "SessionIndexBuilt"|>`。
 
 ### SourceVaultOOPSSessions[opts] → Dataset
-読み込んだ session を `<|"Session", "Subject", "Kind", "Mails"|>` の Dataset（MailCount 降順）で返す。Options: `"Limit" -> 30`, `"MinMails" -> 1`。
+読み込んだ session を `<|"Session", "Subject", "Kind", "Mails"|>` の Dataset（MailCount 降順）で返す。
+Options: `"Limit" -> 30`, `"MinMails" -> 1`
 
 ### SourceVaultOOPSSearchThreads[query, opts] → Dataset
-スレッド（session）を検索して `<|"Session", "Subject", "Score", "Snippet"|>` の Dataset を返す。初回は session 検索 index を内部 release context `oops-corpus` に lazy build する。Options: `"Limit" -> 10`, `"CloudSafe" -> False`。`CloudSafe -> True` で §6.5.3 の私的リスト（oops-ura / Under Ground）スレッドを厳格 context `oops-corpus-cloud`（DenyTags `{NoCloudLLM, NoPublicExport, PrivateML}`）で gate＝結果から除外する（cloud 到達 client 向け。MCP tool は常に True）。
+スレッド（session）を検索して `<|"Session", "Subject", "Kind", "Mails", "Score", "Snippet"|>` の Dataset を返す。初回は session 検索 index を内部 release context `oops-corpus` に lazy build する。
+Options: `"Limit" -> 10`, `"CloudSafe" -> False`。`CloudSafe -> True` で §6.5.3 の私的リスト（oops-ura / Under Ground）スレッドを厳格 context `oops-corpus-cloud`（DenyTags `{NoCloudLLM, NoPublicExport, PrivateML}`）で gate＝結果から除外する（cloud 到達 client 向け。MCP tool は常に True）。
 
 ### SourceVaultOOPSThread[sessionId, opts] → Association
-1 スレッドの詳細 `<|"Session", "Subject", "SessionKind", "MailCounters", "Digest"（決定的要約）, "TopicLabels", "AllTopics", "Released", "QuoteEdges"|>`。`TopicLabels` は **◎ Primary 寄せ**（digest 話題行と一貫・精密、`iSVSessionPrimaryTopics`）、`AllTopics` は広い enrichment（俯瞰 / recall）。Options: `"CloudSafe" -> False`。`CloudSafe -> True` で私的リストスレッドは digest を出さず `<|"Session", "Subject", "SessionKind", "Released" -> False, "Why"|>` を返す（Thread は検索 gate を通らないため個別に gate）。
+1 スレッドの詳細 `<|"Session", "Subject", "SessionKind", "MailCounters", "Digest"（決定的要約）, "TopicLabels", "AllTopics", "Released", "QuoteEdges"|>`。`TopicLabels` は **◎ Primary 寄せ**（digest 話題行と一貫・精密、`iSVSessionPrimaryTopics`）、`AllTopics` は広い enrichment（俯瞰 / recall）。
+Options: `"CloudSafe" -> False`。`CloudSafe -> True` で私的リストスレッドは digest を出さず `<|"Session", "Subject", "SessionKind", "Released" -> False, "Why"|>` を返す（Thread は検索 gate を通らないため個別に gate）。
 
 ```mathematica
 SourceVaultOOPSEnsureLoaded["MailFiles" -> "oops 9805.txt"]   (* 単一 init *)
@@ -229,9 +233,11 @@ utility 層の上に載る、ノートブック向けの表示関数。
 
 ### SourceVaultOOPSTopicGraphPlot[topicItemGraph, opts] → Graph
 `SourceVaultBuildTopicItemGraph` の結果を `Graph` として描画する。edge を種別で色分け（**CoParagraph=青 / QuoteTransition=赤 / SeedRelation=灰**）、node サイズは支持段落数、支持数 top-N node（`"MaxNodes" -> 15`）に絞る。
+Options: `"MaxNodes" -> 15`
 
 ### SourceVaultOOPSThreadGraph[sessionId, opts] → Graph
 そのスレッドの topic item graph を構築して `SourceVaultOOPSTopicGraphPlot` で描画する（FireWire 等の中心トピックが大きく出る）。
+Options: `"MaxNodes" -> 15`
 
 ### SourceVaultOOPSThreadView[sessionId] → Column
 1 スレッドの Subject / 種別 / 話題 / **メール一覧 (各行ボタン → `SourceVaultOOPSMailView` で全文)** / 決定的 digest を `Column` + `Framed` で表示する。
@@ -243,10 +249,12 @@ OOPS メール 1 通 (X-Ml-Counter) のヘッダ+**本文全文**(生マーカ�
 その topic item を本文に含むメールのスレッド一覧 Grid (Subject→ThreadView、該当 #→MailView)。topic→メール索引は初回 lazy 構築で `$svOOPSState` にキャッシュ。
 
 ### SourceVaultOOPSSearchThreadsView[query, opts] → Grid
-`SourceVaultOOPSSearchThreads` の View 版。Subject ボタン (→ThreadView) + 通数/Score/Snippet の `Grid`。**検索結果からメール本体まで辿れる提示はこちら**。Options は SearchThreads と同じ。
+`SourceVaultOOPSSearchThreads` の View 版。Subject ボタン (→ThreadView) + 通数/Score/Snippet の `Grid`。**検索結果からメール本体まで辿れる提示はこちら**。
+Options: `"Limit" -> 10`, `"CloudSafe" -> False`
 
 ### SourceVaultOOPSThreadList[opts] → Grid
-スレッド一覧 `Grid`。Subject ボタンで ThreadView を開く。Options: `"Limit" -> 30`, `"MinMails" -> 1`。
+スレッド一覧 `Grid`。Subject ボタンで ThreadView を開く。
+Options: `"Limit" -> 30`, `"MinMails" -> 1`
 
 ## 利用例
 
@@ -254,7 +262,3 @@ seed 辞書 build / auto-tag / KG 展開 / 可視化の実行例は
 [`examples/oops_example.md`](examples/oops_example.md)、メール構造化
 (引用グラフ・session・privacy・MCP tool) は
 [`examples/mail_structuring_example.md`](examples/mail_structuring_example.md) を参照。
-
----
-
-Added `SourceVaultOOPSMailPrivacyLevel` (new public symbol found in source, was undocumented) right after `SourceVaultMailRecipientPrivacy`, and cross-referenced it from the existing §6.5.3 privacy note. Everything else was checked against the current `usage` strings and found consistent, so it was preserved as-is.

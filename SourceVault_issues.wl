@@ -400,6 +400,13 @@ SourceVault`$SourceVaultIssueResolveGuards::usage =
   "03 v0.4 §9.3 (2026-11-10 Inc5): SourceVault_integrity.wl が「対応する Finding がすべて解決するまで閉じない」検査を登録する。代入は NBAccess の承認対象。";
 
 Begin["`IssuesPrivate`"];
+
+(* 2026-12-16: 裏のタスクが、割り込んだ評価の FE への書き込みの途中 (外側が CallFrontEnd) に FE を呼ぶと、FE とカーネルが
+   待ち合って止まる (claudecode.wl の iClaudeFETalkingQ の注)。途中なら 0.5 秒後にやり直す。予約した自動再開 (SourceVaultIssueResumeImpl) に使う *)
+SetAttributes[iSVISWhenFEFree, HoldFirst];
+iSVISWhenFEFree[body_] := If[IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}],
+  SessionSubmit[ScheduledTask[iSVISWhenFEFree[body], {0.5}]]; Null,
+  body];
 If[! ListQ[SourceVault`$SourceVaultIssueResolveGuards], SourceVault`$SourceVaultIssueResolveGuards = {}];
 
 (* ---------------- 共通ヘルパー ---------------- *)
@@ -3551,7 +3558,7 @@ SourceVault`SourceVaultIssueScheduleResumeImpl[id_String, opts : OptionsPattern[
     Module[{t},
       t = Quiet @ Check[
         SessionSubmit[ScheduledTask[
-          SourceVault`SourceVaultIssueResumeImpl[id, "Confirm" -> True],
+          iSVISWhenFEFree[SourceVault`SourceVaultIssueResumeImpl[id, "Confirm" -> True]],
           {fireAt}]], $Failed];
       If[Head[t] === TaskObject, $iSVISResumeTasks[id] = t;
         ToString[Quiet @ Check[t["TaskUUID"], t], InputForm], $Failed]]];

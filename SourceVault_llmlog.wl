@@ -520,27 +520,63 @@ SourceVault`SourceVaultClaudeCodeLogStatus[] := Module[
    読み: 全マシン rollup -> dedup (SessionId 毎最新)。軽量 signature キャッシュ付き。
    ============================================================ *)
 
+(* 2026-12-14: 読みを速くした。前は rollup の全行 (2 万行・60 MB) を 1 行ずつ ImportByteArray で
+   解析していて、キャッシュが無いと 30〜40 秒かかった。キャッシュの鍵も「ファイル数と合計バイト数」
+   だったので、どこかの PC の ingest が 1 行足すたびに全部読み直しになった。この読みは MCP の
+   sourcevault_search (kinds all) の中で同期に走るので、クライアントの制限時間 (60 秒) を超えて
+   横断検索が丸ごと失敗していた。
+     - 1 ファイルの行をまとめて 1 回で解析する (iSVLLParseJSONLines)。
+     - ファイルごとのキャッシュ ($iSVLLDigestFileCache。鍵 = バイト数と更新時刻) を持ち、
+       変わったファイルだけ読み直す。メモリを抑えるため、ファイルの中で SessionId ごとに
+       最新の 1 行に絞ってから持つ (最大のものを採る操作なので、全体で絞るのと結果は同じ)。 *)
 $iSVLLDigestCache = <||>;
-iSVLLInvalidateDigestCache[] := ($iSVLLDigestCache = <||>);
+$iSVLLDigestFileCache = <||>;   (* path -> <|"Key" -> {bytes, mtime}, "Recs" -> {...}|> *)
+iSVLLInvalidateDigestCache[] := ($iSVLLDigestCache = <||>; $iSVLLDigestFileCache = <||>;);
 
 iSVLLRollupSignature[] := Module[{base = iSVLLRollupBaseDir[], fs},
   If[! StringQ[base] || ! DirectoryQ[base], Return[{}]];
   fs = FileNames["*.jsonl", base, Infinity];
   {Length[fs], Total @ Select[Quiet[FileByteCount[#]] & /@ fs, IntegerQ]}];
 
-iSVLLAllDigests[] := Module[{sig, base, fs, recs, dedup},
-  sig = iSVLLRollupSignature[];
-  If[Lookup[$iSVLLDigestCache, "Sig", None] === sig && sig =!= {},
-    Return[Lookup[$iSVLLDigestCache, "Digests", {}]]];
+(* 行の並びをまとめて解析する。壊れた行があってまとめ読みが失敗したとき、または要素の数が
+   行の数と合わないときは 1 行ずつ読む (壊れた行だけ $Failed になる = 前と同じ)。 *)
+iSVLLParseJSONLines[lines_List] := Module[{r},
+  If[lines === {}, Return[{}]];
+  r = Quiet @ Check[
+    ImportByteArray[
+      StringToByteArray["[" <> StringRiffle[lines, ","] <> "]", "UTF-8"], "RawJSON"],
+    $Failed];
+  If[ListQ[r] && Length[r] === Length[lines], r, iSVLLParseJSONLine /@ lines]];
+
+iSVLLFileKey[f_String] := {
+  Quiet @ Check[FileByteCount[f], -1],
+  Quiet @ Check[AbsoluteTime[FileDate[f, "Modification"]], 0]};
+
+(* 同一 SessionId は最新 digest (DigestAtUTC 最大) を採る *)
+iSVLLDedupDigests[recs_List] := Values @ GroupBy[recs, Lookup[#, "SessionId", ""] &,
+  Last @ SortBy[#, ToString @ Lookup[#, "DigestAtUTC", ""] &] &];
+
+iSVLLFileDigests[f_String, key_] := Module[{hit, recs},
+  hit = Lookup[$iSVLLDigestFileCache, f, None];
+  If[AssociationQ[hit] && Lookup[hit, "Key", None] === key,
+    Return[Lookup[hit, "Recs", {}]]];
+  recs = iSVLLDedupDigests @ Select[
+    iSVLLParseJSONLines[iSVLLReadJSONLLines[f]], AssociationQ];
+  $iSVLLDigestFileCache[f] = <|"Key" -> key, "Recs" -> recs|>;
+  recs];
+
+iSVLLAllDigests[] := Module[{sig, base, fs, keys, dedup},
   base = iSVLLRollupBaseDir[];
   If[! StringQ[base] || ! DirectoryQ[base], Return[{}]];
   fs = FileNames["*.jsonl", base, Infinity];
-  recs = Select[
-    Flatten[Map[Function[f, iSVLLParseJSONLine /@ iSVLLReadJSONLLines[f]], fs]],
-    AssociationQ];
-  (* 同一 SessionId は最新 digest (DigestAtUTC 最大) を採る *)
-  dedup = Values @ GroupBy[recs, Lookup[#, "SessionId", ""] &,
-    Last @ SortBy[#, ToString @ Lookup[#, "DigestAtUTC", ""] &] &];
+  keys = iSVLLFileKey /@ fs;
+  sig = Transpose[{fs, keys}];
+  If[sig =!= {} && Lookup[$iSVLLDigestCache, "Sig", None] === sig,
+    Return[Lookup[$iSVLLDigestCache, "Digests", {}]]];
+  (* 無くなったファイルの分は持ち続けない *)
+  $iSVLLDigestFileCache = KeyTake[$iSVLLDigestFileCache, fs];
+  dedup = iSVLLDedupDigests[
+    Join @@ MapThread[iSVLLFileDigests, {fs, keys}]];
   dedup = Reverse @ SortBy[dedup, ToString @ Lookup[#, "LastAtUTC", ""] &];
   $iSVLLDigestCache = <|"Sig" -> sig, "Digests" -> dedup|>;
   dedup];

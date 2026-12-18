@@ -102,7 +102,7 @@ Options: "Ticket" -> None (Action "AuthorizeInstruction"), "RequiredClaims" -> {
 Options: "Ticket" -> None (Action "RevokeAuthorization")。
 
 ### SourceVaultIntegrityQuarantine[ref, reason, opts] → Association | Failure
-版を明示的に隔離する (ProvFinding、Kind OwnerQuarantine、§5.5 / §9.2)。
+版を明示的に隔離する (ProvFinding、Kind OwnerQuarantine、§5.5 / §9.2 / §11.5)。
 - ref は EntityId / BlobId (同じ内容の版すべて) / LogicalRef / ファイル。対象が無ければ Failure["NotFound"]。
 - carry 辺の子孫も隔離される。ファイルは残す。
 
@@ -177,7 +177,7 @@ Options: "Ticket" -> None (Action "RegisterVerifier")。
 ## ラベル・検索フィルタ・Policy
 
 ### SourceVaultIntegrityLabel[ref] → Association | Missing
-版の実効ラベルを返す (§11.2)。ref は EntityId / BlobId / LogicalRef (最新の版) / ファイルのパス。
+版の実効ラベルを返す (§11.2)。ref は EntityId / BlobId / LogicalRef (最新の版)。
 キー:
 - "PrivacyLevel"
 - "Origin" (Contributors / Taints / OriginClass、5.2 節の合成後)
@@ -190,7 +190,7 @@ Options: "Ticket" -> None (Action "RegisterVerifier")。
   - "GroundingInherited" (Ungrounded の版から carry 辺で届いた)
   - "UngroundedFrom" (起点の版)
 
-Model / MCP には、PL 0.5 以上の版の BlobId・LogicalRef・Claims・Authorizations を Missing["Withheld"] にし、Origin は OriginClass だけにする。
+Model / MCP には、PL 0.5 以上の版の BlobId・Origin の Taints・Claims を伏せる。
 得られないときは Missing["IndexUnavailable"|"NotFound"|"ProvenanceUnavailable"|"BadArguments"]。
 Ungrounded は Usability を変えない。検索では下位に回して印を付け、公開では警告する。所有者の確認 (RecordOwnerReview) で外れる。
 
@@ -221,7 +221,8 @@ Policy 部品 (§7.1 SecurityProfile) が見る設定の項目ごとの digest `
 項目:
 - SecurityProfile・WebGuard の有効・ConservativePrivacyDefault
 - 承認 head と方針変数・信頼 head
-- tool loop の許可一覧・MCP の無効ツール・AccessibleDirs
+- tool loop の許可一覧・MCP の無効ツール
+- AccessibleDirs ($ClaudeAccessibleDirs)。一覧にある別のフォルダの中のフォルダ (例: パッケージの `_info/references`) と、既定の作業フォルダ (`$HomeDirectory/Claude Working`) は読める範囲を広げないので、比べる前に外す。それ以外の追加は PolicyChanged になる
 - integrity / provenance の設定・来歴の鍵の KeyId・検証器の登録表
 
 基準は SourceVaultIntegrityAcceptBaseline["SecurityProfile"]。
@@ -311,7 +312,7 @@ Model / MCP には "FindingId" / "Severity" / "Descendants" / "Published" だけ
 
 ### SourceVaultIntegrityFailClosedReadiness[] → Association
 公開の関所と検索フィルタを fail-closed に切り替えてよいかを示す (§9.2、D-27)。
-`<|"Ready","Reasons","IngestAgeSeconds","StateAgeSeconds","PublishFailClosed","FilterFailClosed","Advice"|>`。見る項目 (括弧内は Reasons の値):
+`<|"Ready","Reasons","IngestAgeSeconds","StateAgeSeconds","Advice"|>`。見る項目 (括弧内は Reasons の値):
 - 台帳の MAC 鍵 (LedgerMacKeyUnavailable)。
 - 取込の鮮度 1 時間 (IngestStale)。
 - service の検証器の鮮度 15 分 (ServiceTickStale)。
@@ -422,7 +423,7 @@ Regenerated / Recorded / AwaitingRecord は Health を変えない (基準は動
 - 基準が無い: Degraded / InstructionBaselineMissing
 - それ以外: OK / InstructionsOK
 
-戻り値: `<|"Health","ReasonCode","Message","Counts"-><|"Checked","Changed","New","Missing","Failing","Degraded","Baseline","Recorded","AwaitingRecord","Regenerated","ConflictCopies"|>,"Changed"->{<|"RelPath","Group","Class","Change","Disposition"|>..},"ComputedAtUTC"|>`。"Changed" は最大 50 件 (Failing が先頭)。基準が無いときの Counts は Checked〜Degraded だけ。
+戻り値: `<|"Health","ReasonCode","Counts"-><|"Checked","Changed","New","Missing","Failing","Degraded","Recorded","AwaitingRecord","Regenerated","ConflictCopies"|>,"Changed"->{<|"RelPath","Group","Class","Change","Disposition"|>..},"ComputedAtUTC"|>`。"Changed" は最大 50 件 (Failing が先頭)。基準が無いときの Counts は Checked〜Degraded だけ。
 Options: "Publish" -> True (Finding を出す)。
 
 ### SourceVaultIntegrityLoadVerify[path, purpose:"Instruction"] → Association
@@ -470,12 +471,12 @@ Options: "Force" -> False (True で Chain / Coverage と Inc4 の検査も即実
 state.json を読んで返す (2 秒キャッシュ)。無ければ Missing["NotFound"]、LocalState 未解決なら Missing["LocalStateUnresolved"]。
 
 ### SourceVaultIntegrityProbe[component] → Association
-SystemDoctor の probe。component は "Provenance" | "MonitorSelf" | "Instructions" | "Policy" | "Integrity" | "Models" | "Egress" | "KnowledgeHealth"。state.json を読むだけで (< 1 秒)、`<|"Component","Health","ReasonCode","Message","Counts","FindingIds","StateAsOfUTC","StateAgeSeconds"|>` を返す。"Policy" だけは state.json でなくこのカーネルでその場で比べる。
+SystemDoctor の probe。component は "Provenance" | "MonitorSelf" | "Instructions"。state.json を読むだけで (< 1 秒)、`<|"Component","Health","ReasonCode","Message","Counts","FindingIds","StateAsOfUTC","StateAgeSeconds"|>` を返す。
 - state.json が $SourceVaultIntegrityStateMaxAge より古い: Degraded / IntegrityStateStale。MonitorSelf は 15 分で Failing / ServiceTickStalled。
 - state.json が無い: OK / NotApplicable (この機で service の検証器が動いていない)。
 
 ### SourceVaultIntegrityRegisterProbes[] → Association
-上記 8 部品の probe を SourceVaultDiagnosticsRegisterProbe に登録する。冪等。→ `<|"Status"->"Registered","Probes"|>`、diagnostics 未ロードなら `<|"Status"->"DiagnosticsAbsent"|>`。ロード時に 1 回呼ばれる。
+Provenance と MonitorSelf の 2 つの probe を SourceVaultDiagnosticsRegisterProbe に登録する。冪等。→ `<|"Status"->"Registered","Probes"|>`、diagnostics 未ロードなら `<|"Status"->"DiagnosticsAbsent"|>`。ロード時に 1 回呼ばれる。
 
 ### SourceVaultIntegrityFindings[opts] → List[Association]
 health/findings.jsonl の直近の Finding (メタデータだけ: FindingId / Component / ReasonCode / Severity / Health / Targets / AtUTC など) を新しい順に返す。

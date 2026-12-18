@@ -77,7 +77,7 @@ Failure の主な tag
 NBAccess の承認の対象 (モデルが書いたコードから呼ぶと承認を求める)
 - SourceVaultCreateRecoveryKey, SourceVaultRecoverKeys, SourceVaultRecoveryDrill, SourceVaultEnsureClassKey, SourceVaultAtRestSetup, SourceVaultAtRestDeleteFile, SourceVaultRotateClassKey, SourceVaultAtRestReencryptFile
 - SourceVaultMigrateToEncrypted, SourceVaultDecryptStoreToPlaintext, SourceVaultAtRestSetEnforced, SourceVaultAtRestEndMaintenance
-- SourceVaultRotateClassKeyPRF, SourceVaultAtRestUnlock, SourceVaultAtRestReencryptStore, SourceVaultAtRestPurgeRetiredKeys
+- SourceVaultRotateClassKeyPRF, SourceVaultAtRestUnlock, SourceVaultAtRestReencryptStore, SourceVaultAtRestPurgeRetiredKeys, SourceVaultAtRestAddOwnerKey
 - SourceVaultAtRestReadBytes, SourceVaultAtRestWriteBytes, SourceVaultAtRestViewFile (SourceVault の中からの呼び出しは対象外)
 - 値の設定に承認が要る記号: $SourceVaultAtRestEnforce, $SourceVaultClassPrivacyRegistry, $SourceVaultKeyGroups, $SourceVaultStoreAccessLevels, $SourceVaultAtRestRecoveryCodeSink, $SourceVaultAtRestViewTTL
 
@@ -213,6 +213,15 @@ v1 の鍵の組の鍵を交代させる。新しい版を作って紙の回復�
 表で "PRFOnly" -> True の組 (nbcell・nbindex) は、台帳に無ければ "Groups" に名前を挙げたときにここで作る (版 1 から SVEF v2。戻り値の Created に入る)。
 → `<|"Status" -> "Rotated", "Versions" (組 → 版), "Recipients" (鍵の名前), "KeyringGeneration", "Created", "Next"|>` | Failure
 Options: "Groups" -> Automatic (Automatic は台帳にある段 1 の全部の組。組名か一覧), "AllowSingleKey" -> False (所有者の鍵が 1 本だけでも進める。False なら 2 本以上が要る)
+
+### SourceVaultAtRestAddOwnerKey[name, opts]
+後から登録した所有者の鍵 name (`SourceVaultOwnerKeyEnroll` で登録簿に足した、使用中の鍵) を、PRF で守る鍵の組の既存の版 (今の版と退役した v2 の版) の受取人に足す。SourceVaultRotateClassKeyPRF は新しい版を作るだけなので、これをしないと、後から登録した鍵では今ある暗号文 (ノートブックのセルと索引の断片を含む) を読めない。暗号文・組の鍵・公開鍵・裏付けの署名は変えないので、書き直しも訓練も要らない。
+手順: 確認の窓 → 既に受取人の鍵 (name 以外の使用中の鍵) でタッチ + PIN 1 回 (各版の秘密をほどき、組の秘密鍵が開くことを確かめる) → 確認の窓 → name の鍵でタッチ + 本人確認 1 回 (YubiKey Bio は指紋)。足した包みはその場でほどき直して確かめてから、全部の版を 1 回で台帳に書く。紙の回復キーからは足さない。取消・失敗のときは台帳を変えない。解錠の記録 (atrest/unlock.jsonl) に RecipientAdded を残す。FE 専用 (試験の Memory の鍵ストアを除く)。
+→ `<|"Status" -> "Added", "KeyName", "Added" ({<|"KeyGroup", "KeyVersion"|>..}), "NotAdded" ({<|"KeyGroup", "KeyVersion", "Reason"|>..}), "OpenedWith" (ほどくのに使った鍵の名前), "KeyringGeneration", "Next"|>` | 全部の版に足し済みなら `<|"Status" -> "AlreadyRecipient", "KeyName", "Groups", "Versions"|>` | Failure
+Options: "Groups" -> Automatic (Automatic は v2 の版を持つ全部の組。組名か一覧)
+Failure タグ: `NoFrontEnd`, `OwnerKeyModuleAbsent`, `OwnerKeyNotFound` (使用中の鍵に name が無い), `KeyringUnverified`, `NoPRFGroups`, `BadGroups`, `NoRecipientKey`, `OwnerCancelled`, `OwnerKeyMismatch`, `UnlockFailed`, `WrapVerifyFailed`, `KeyringEntryMissing`, 署名・台帳の書き込みの Failure
+NotAdded の Reason: `"OpenerNotARecipient"` (答えた鍵がその版の受取人でない。その版の受取人の鍵でもう一度行う), `"UnwrapFailed"`
+例: `SourceVaultOwnerKeyEnroll["bio"]; SourceVaultAtRestAddOwnerKey["bio"]`
 
 ### SourceVaultAtRestUnlock[opts]
 PRF で守る鍵の組の暗号文を読めるように解錠する。タッチ + PIN を 1 回求め、組の秘密鍵 (今の版と退役した v2 の版) を FE のカーネルのメモリにだけ置く。前の解錠は置き換える。スリープ・画面ロックを見つけたら終わる。service には渡さない。FE 専用 (試験の Memory の鍵ストアを除く)。返すのは状態だけ。

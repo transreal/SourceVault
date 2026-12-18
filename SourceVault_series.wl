@@ -193,6 +193,10 @@ $SourceVaultMailWorkMaxReplyGapDays::usage = "$SourceVaultMailWorkMaxReplyGapDay
 $SourceVaultMailWorkMinPriority::usage = "$SourceVaultMailWorkMinPriority: \:91cd\:8981\:5ea6\:304c\:3053\:308c\:672a\:6e80\:306e\:30e1\:30fc\:30eb\:306f\:3001\:904e\:53bb\:306b\:5bfe\:5fdc\:3057\:305f\:7cfb\:5217\:3067\:306a\:3051\:308c\:3070\:63d0\:6848\:306b\:3057\:306a\:3044 (\:65e2\:5b9a 0.25)\:3002";
 $SourceVaultMailWorkDeadlineLeadDays::usage = "$SourceVaultMailWorkDeadlineLeadDays: \:5374\:4e0b\:3057\:305f\:9805\:76ee\:3092\:3001\:3006\:5207\:306e\:3053\:306e\:65e5\:6570\:524d\:306b\:518d\:63d0\:6848\:3059\:308b (\:65e2\:5b9a 3)\:3002";
 $SourceVaultMailWorkSubjectCues::usage = "$SourceVaultMailWorkSubjectCues: \:4ef6\:540d\:306b\:3042\:308c\:3070\:4f9d\:983c\:306e\:624b\:304c\:304b\:308a\:306b\:3059\:308b\:8a9e\:306e\:30ea\:30b9\:30c8\:3002";
+$SourceVaultMailWorkOneTimeCodeTitles::usage =
+  "$SourceVaultMailWorkOneTimeCodeTitles: \:30ef\:30f3\:30bf\:30a4\:30e0\:30d1\:30b9\:30ef\:30fc\:30c9\:30fb\:8a8d\:8a3c\:30b3\:30fc\:30c9\:3092\:5c4a\:3051\:308b\:30e1\:30fc\:30eb\:306e\:4ef6\:540d\:306e\:578b (\:6b63\:898f\:8868\:73fe\:306e\:6587\:5b57\:5217\:306e\:30ea\:30b9\:30c8\:3002\:5c0f\:6587\:5b57\:30fb\:534a\:89d2\:306b\:3057\:305f\:4ef6\:540d\:3068\:6bd4\:3079\:308b)\:3002\
+\:30b3\:30fc\:30c9\:306f\:5c4a\:3044\:305f\:76f4\:5f8c\:306b\:3057\:304b\:610f\:5473\:3092\:6301\:305f\:306a\:3044\:306e\:3067\:3001\:3053\:306e\:578b\:306b\:5f53\:305f\:308b\:30e1\:30fc\:30eb\:306f\:5206\:985e\:30fb\:70b9\:6570\:30fb\:7cfb\:5217\:306e\:78ba\:5b9a\:306b\:3088\:3089\:305a\:300c\:5bfe\:5fdc\:4e0d\:8981\:300d(\:7406\:7531 OneTimeCode) \:306b\:3057\:3001\:63d0\:6848\:30bf\:30b9\:30af\:3068\:300c\:4e88\:5b9a\:300d\:306b\:51fa\:3055\:306a\:3044\:3002\
+\:578b\:306e\:5f8c\:308d\:306b\:8a2d\:5b9a\:30fb\:5c0e\:5165\:30fb\:624b\:9806\:30fb\:306b\:3064\:3044\:3066 \:306a\:3069\:306e\:8a9e\:304c\:7d9a\:304f\:4ef6\:540d (\:30b3\:30fc\:30c9\:306e\:914d\:4fe1\:3067\:306a\:304f\:3001\:30b3\:30fc\:30c9\:306b\:3064\:3044\:3066\:306e\:7528\:4ef6) \:3068\:3001\:8fd4\:4fe1\:30fb\:8ee2\:9001\:306f\:5f53\:3066\:306f\:3081\:306a\:3044\:3002{} \:306b\:3059\:308b\:3068\:5224\:5b9a\:3057\:306a\:3044\:3002";
 $SourceVaultMailWorkStateLabels::usage = "$SourceVaultMailWorkStateLabels: \:72b6\:614b\:540d -> <|\"Label\", \"Short\"|>\:3002";
 
 Begin["`SeriesPrivate`"];
@@ -218,6 +222,29 @@ If[! ListQ[$SourceVaultSeriesGenericTitleWords],
     "\:5831\:544a", "\:3054\:5831\:544a", "\:76f8\:8ac7", "\:3054\:76f8\:8ac7", "\:304a\:9858\:3044", "\:4f9d\:983c", "\:3054\:4f9d\:983c", "\:78ba\:8a8d", "\:3054\:78ba\:8a8d", "\:8cea\:554f", "\:3054\:8cea\:554f", "\:304a\:793c", "\:5fa1\:793c", "\:304a\:8a6b\:3073", "\:6328\:62f6", "\:3054\:6328\:62f6", "\:4ef6",
     "notice", "notification", "notifications", "news", "info", "information", "announcement", "announcements", "message", "mail",
     "update", "updates", "reminder", "alert", "newsletter", "bulletin", "digest", "fyi"}];
+
+(* Titles of the mails that deliver a one-time password / a sign-in code (owner, 2026-12-16: such a code means something only
+   at the moment it arrives; it does not belong among the proposed tasks). Matched against the title in lower case, NFKC.
+   Only the title is read: the summary of a meeting notice carries "passcode" too (Zoom).
+   Not here on purpose: "verify your email" (a link to press), recovery codes (to be kept), activation codes, a passcode of
+   a meeting, the confirmation code of a booking; a verification code (\:691c\:8a3c\:30b3\:30fc\:30c9) may be a program, so it needs the digits. *)
+If[! ListQ[$SourceVaultMailWorkOneTimeCodeTitles],
+  $SourceVaultMailWorkOneTimeCodeTitles = {
+    "(one[- ]?time|single[- ]use)\\s+([a-z-]+\\s+){0,3}(code|pass\\s?code|password|pin)\\b",
+    "\\byour\\s+(\\S+\\s+){0,4}(verification|security|log-?in|sign-?in|authentication|2fa|mfa)\\s+(code|pass\\s?code|pin)\\b",
+    "^(\\[[^\\]]*\\]\\s*)?(verification|authentication|log-?in|sign-?in|security)\\s+code\\s*($|[:\\-]|is\\b|for\\b)",
+    "\\byour\\s+(?!.*\\b(booking|reservation|order|meeting|coupon|discount|promo)\\b)(\\S+\\s+){0,4}code\\s+is:?\\s*\\d{4,8}\\b",
+    "\\b\\d{4,8}\\s+is\\s+your\\b.*\\b(verification|security|log-?in|sign-?in|authentication|confirmation)\\s+code\\b",
+    "\:30ef\:30f3\:30bf\:30a4\:30e0\\s*(\:30d1\:30b9\:30ef\:30fc\:30c9|\:30d1\:30b9\:30b3\:30fc\:30c9|\:30b3\:30fc\:30c9|\:30ad\:30fc|pin)",
+    "(\:8a8d\:8a3c|\:78ba\:8a8d|\:30bb\:30ad\:30e5\:30ea\:30c6\:30a3|\:30ed\:30b0\:30a4\:30f3|\:30b5\:30a4\:30f3\:30a4\:30f3)\\s*\:7528?\\s*\:30b3\:30fc\:30c9",
+    "(\:30ed\:30b0\:30a4\:30f3|\:30b5\:30a4\:30f3\:30a4\:30f3)\\s*(\:3059\:308b\:305f\:3081|\:306e\:305f\:3081)?\:306e\\s*\:30b3\:30fc\:30c9",
+    "\:8a8d\:8a3c\\s*\:7528?\\s*\:756a\:53f7\\s*(\:306f|:|\:306e\:304a\:77e5\:3089\:305b|\:306e\:3054\:9023\:7d61|\:306e\:901a\:77e5)",
+    "(?<!\\d)\\d{4,8}(?!\\d)\\D*\:691c\:8a3c\\s*\:30b3\:30fc\:30c9|\:691c\:8a3c\\s*\:30b3\:30fc\:30c9\\D{0,4}\\d{4,8}(?!\\d)"}];
+(* ... unless one of these words comes after it: then the mail is about such codes (to set them up, a change of the
+   service, a question, a program), and that can be work *)
+$iSVSROneTimeAboutRx = "\:8a2d\:5b9a|\:5c0e\:5165|\:767b\:9332|\:79fb\:884c|\:5ec3\:6b62|\:505c\:6b62|\:7d42\:4e86|\:5909\:66f4|\:7fa9\:52d9|\:5fc5\:9808|\:5229\:7528|\:4f7f\:7528|\:624b\:9806|\:65b9\:6cd5|\:306b\:3064\:3044\:3066|\:306b\:95a2|\:7533\:8acb|\:4f9d\:983c|\:304a\:9858\:3044|\:63d0\:51fa|\:56de\:7b54|\:8abf\:67fb|\:7814\:4fee|\:8aac\:660e|\:4e00\:89a7|" <>
+  "\:4fee\:6b63|\:5b9f\:88c5|\:5171\:6709|\:30d7\:30ed\:30b0\:30e9\:30e0|\:30bd\:30fc\:30b9|\:898b\:76f4\:3057|\:30ec\:30d3\:30e5\:30fc|\:4e0d\:5177\:5408|\:969c\:5bb3|recovery|backup|set\\s?up|enable|enroll|introduc|policy|migrat|how to|rollout|" <>
+  "training|review|audit|scan|refactor";
 
 $iSVSRStateOrder = {"Reproposed", "Proposed", "Unclassified", "InProgress", "Pending", "Done", "Rejected", "NoAction"};
 $iSVSROpenStates = {"Reproposed", "Proposed", "Unclassified", "InProgress", "Pending"};
@@ -355,6 +382,20 @@ iSVSRGenericStemList[stems_List] := If[stems === {}, {},
     (StringLength[#] < 2 &) /@ t]];
 iSVSRGenericStemList[___] := {};
 
+(* does a title deliver a one-time code? (low: the titles as iSVSRLowList makes them; a reply is judged by the caller)
+   A pattern of the owner that is not a valid expression must not stop the lists: then no title is taken for one. *)
+iSVSROneTimeList[low_List] := Module[{pats, rx, out = ConstantArray[False, Length[low]], cand, about},
+  pats = Select[If[ListQ[$SourceVaultMailWorkOneTimeCodeTitles], $SourceVaultMailWorkOneTimeCodeTitles, {}], StringQ[#] && # =!= "" &];
+  If[low === {} || pats === {}, Return[out]];
+  rx = RegularExpression["(?:" <> StringRiffle[pats, ")|(?:"] <> ")"];
+  cand = Quiet @ Check[StringPosition[low, rx, 1], $Failed];
+  If[! ListQ[cand] || Length[cand] =!= Length[low], Return[out]];
+  about = RegularExpression[$iSVSROneTimeAboutRx];
+  Do[If[MatchQ[cand[[i]], {{_Integer, _Integer}, ___}],
+    out[[i]] = ! StringContainsQ[StringDrop[low[[i]], cand[[i, 1, 2]]], about]], {i, Length[low]}];
+  out];
+iSVSROneTimeList[___] := {};
+
 iSVSRStemList[norm_List] := Module[{t = norm, core},
   If[t === {}, Return[{}]];
   t = StringReplace[t, RegularExpression["[\:3010\\[\\(<\:3008]\\s*(" <> StringRiffle[$iSVSRDecorations, "|"] <>
@@ -474,7 +515,7 @@ iSVSRNum[x_, d_] := If[NumberQ[x], N[x], d];
 $iSVSREmailRx = RegularExpression["[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+"];
 
 iSVSRNormRows[rows0_List, owner_List] := Module[
-  {rows, n, abs, keep, subj, distinct, low, norm, stem, reply, cue, cues, idx, fromRaw, fromDisp, addr, toRaw, toAddrs, str, gen},
+  {rows, n, abs, keep, subj, distinct, low, norm, stem, reply, cue, cues, idx, fromRaw, fromDisp, addr, toRaw, toAddrs, str, gen, otc},
   rows = Select[rows0, AssociationQ[#] && StringQ[Lookup[#, "RecordId", Missing[]]] &];
   If[rows === {}, Return[{}]];
   abs = iSVSRAbsList[Lookup[rows, "Date", Missing[]]];
@@ -489,6 +530,7 @@ iSVSRNormRows[rows0_List, owner_List] := Module[
   norm = iSVSRNormList[low];
   stem = iSVSRStemList[norm];
   gen = iSVSRGenericStemList[stem];
+  otc = iSVSROneTimeList[low];
   reply = StringStartsQ[low, RegularExpression["(re|fwd|fw)\\s*:"]];
   cues = ToLowerCase[Select[$SourceVaultMailWorkSubjectCues, StringQ[#] && # =!= "" &]];
   cue = If[cues === {}, ConstantArray[False, Length[low]], StringContainsQ[low, cues]];
@@ -500,7 +542,8 @@ iSVSRNormRows[rows0_List, owner_List] := Module[
   toAddrs = ToLowerCase[StringCases[toRaw, $iSVSREmailRx]];
   Table[With[{r = rows[[i]], k = idx[[i]], a = addr[[i]]},
     <|"RecordId" -> r["RecordId"], "Abs" -> abs[[i]], "Subject" -> subj[[i]], "Norm" -> norm[[k]], "Stem" -> stem[[k]],
-      "Reply" -> reply[[k]], "Cue" -> cue[[k]], "Generic" -> TrueQ[gen[[k]]], "FromAddr" -> a,
+      "Reply" -> reply[[k]], "Cue" -> cue[[k]], "Generic" -> TrueQ[gen[[k]]],
+      "OneTime" -> (TrueQ[otc[[k]]] && ! reply[[k]]), "FromAddr" -> a,
       "FromDomain" -> If[a === "", "?", iSVSRDomain[a]],
       "From" -> With[{f = fromDisp[[i]]}, If[StringQ[f], f, fromRaw[[i]]]],
       "ToRaw" -> toRaw[[i]], "ToAddrs" -> toAddrs[[i]],
@@ -1042,7 +1085,7 @@ iSVSRLiveRows[mbox_, days_?NumberQ, now_?NumberQ] :=
    reused without a look at the stamp, as before. When the index files cannot be listed (no mail layer) only the TTL holds.
    $iSVSRPerf says what the last call did (seconds; "Reused" or "Built"): the palette writes it into its record. *)
 $iSVSRStructMaxAge = 3600.;
-$iSVSRStructVersion = 2;       (* the form of a stored structure: a structure of another form is not reused after a reload *)
+$iSVSRStructVersion = 3;       (* the form of a stored structure: a structure of another form is not reused after a reload *)
 If[! AssociationQ[$iSVSRPerf], $iSVSRPerf = <||>];
 iSVSRIndexStamp[mbox_, now_] := Module[{files},
   If[Length[DownValues[SourceVault`Private`iSVMDIndexFiles]] === 0, Return[None]];
@@ -1053,7 +1096,7 @@ iSVSRIndexStamp[mbox_, now_] := Module[{files},
 iSVSRDerivedStamp[] := {$SourceVaultSeriesEmbedding, iSVSREmbedModelTag[], Length[Lookup[$iSVSREmbedCache, "Vectors", <||>]],
   $SourceVaultSeriesLabeling, Hash[Lookup[$iSVSRLabelCache, "Labels", <||>]],
   $SourceVaultSeriesLinkThreshold, $SourceVaultSeriesSuggestThreshold, $SourceVaultSeriesSemanticThreshold,
-  $SourceVaultSeriesSemanticSuggestThreshold, $SourceVaultSeriesEmbedAutoMax};
+  $SourceVaultSeriesSemanticSuggestThreshold, $SourceVaultSeriesEmbedAutoMax, $SourceVaultMailWorkOneTimeCodeTitles};
 (* ---- a caller that must not wait for a build (2026-11-30) ----
    The work column of the mail list (SourceVault_maildb.wl, iSVMDWorkMapFor) asked for the live structure and so built it
    whenever the index had changed, i.e. after every new mail: 42 s in a fresh kernel, 15 s or more in the owner's. On
@@ -1408,7 +1451,7 @@ iSVSRMaxOr[list_List, d_] := If[list === {}, d, Max[list]];
 iSVSRFacts[ep_Association, ctx_Association] := Module[
   {rows = ep["Rows"], rids = ep["RecordIds"], inb, outb, tin, t1, evs, reopenAbs, valid, repAbs, outAbs, res,
    dismissed = {}, nb = Missing[], todoId = Missing[], todoAt = -Infinity, nbState, todoRows, todo, todoStatus = Missing[],
-   done = {}, decisive, llmStart, llmDone, linkRec},
+   done = {}, decisive, llmStart, llmDone, linkRec, echoQ},
   inb = Select[rows, ! TrueQ[#["Outbound"]] &]; outb = Select[rows, TrueQ[#["Outbound"]] &];
   tin = iSVSRMaxOr[#["Abs"] & /@ inb, -Infinity];
   t1 = If[inb === {}, Infinity, Min[#["Abs"] & /@ inb]];
@@ -1421,13 +1464,22 @@ iSVSRFacts[ep_Association, ctx_Association] := Module[
         If[StringQ[a], With[{x = iSVSRAbs[a]}, If[NumberQ[x], x, Missing[]]], Missing[]]] & /@ rids, valid], -Infinity];
   outAbs = iSVSRMaxOr[Select[#["Abs"] & /@ outb, # > t1 && valid[#] &], -Infinity];
   If[Max[repAbs, outAbs] > -Infinity, AppendTo[done, {Max[repAbs, outAbs], "Replied"}]];
+  (* A decision in the work ledger (Done / Reject / NoAction) is copied to the agenda sidecar as "Dismissed", on the record
+     the decision names, so that the mail leaves the band of the daily agenda (SourceVaultMailWorkAct, "SyncAgenda").
+     That copy is not a fact of its own. Read as one, it came before the decision it copies: a rejected item was shown as
+     done (so it never came back near its deadline), and an item marked done counted as "only looked at" (so the next
+     occurrence of its series was not lifted). 2026-12-15: 14 items rejected by the owner, none shown as rejected.
+     The copy is known by its record and by not being older than the decision; no time window, because the copy is written
+     after the structure has been built, which can take long. The sidecar keeps whole seconds, hence the 2 s. *)
+  echoQ = Function[{rid, at}, AnyTrue[evs, Function[e, MemberQ[{"Done", "Reject", "NoAction"}, Lookup[e, "Type", ""]] &&
+      Lookup[e, "RecordId", ""] === rid && valid[Lookup[e, "AtAbs", 0.]] && Lookup[e, "AtAbs", Infinity] <= at + 2.]]];
   (* the agenda sidecar (the existing buttons of the mail body window) *)
   Scan[Function[rid, Module[{e = Lookup[ctx["Resolutions"], rid, <||>], st, at},
       If[AssociationQ[e],
         st = Lookup[e, "State", Missing[]];
         at = With[{a = iSVSRAbs[Lookup[e, "At", Missing[]]]}, If[NumberQ[a], a, tin]];
         If[valid[at], Switch[st,
-          "Dismissed", AppendTo[dismissed, at],
+          "Dismissed", If[! echoQ[rid, at], AppendTo[dismissed, at]],
           "NotebookCreated", If[StringQ[Lookup[e, "NotebookPath", Missing[]]],
             nb = <|"Path" -> e["NotebookPath"], "At" -> at|>],
           "TodoCreated", todoAt = Max[todoAt, at]]]]]], rids];
@@ -1548,8 +1600,12 @@ iSVSRScoreRows[rows_List, ctx_Association, seriesHandled_] := Module[{sc, num},
 
 iSVSRState[ep_Association, facts_Association, ctx_Association, seriesHandled_] := Module[
   {now = ctx["Now"], tin = facts["Tin"], inb = facts["Inbound"], last = facts["LastDecisive"], thr = $SourceVaultMailWorkProposeThreshold,
-   sc, due, flags = {}, byScore, newRows, scNew, until, seen = Lookup[facts, "SeenAbs", -Infinity]},
+   sc, due, flags = {}, byScore, newRows, scNew, until, seen = Lookup[facts, "SeenAbs", -Infinity], otc},
   If[inb === {}, Return[<|"State" -> "NoAction", "Reasons" -> {"OutboundOnly"}, "Score" -> 0., "Flags" -> {}|>]];
+  (* nothing but one-time codes arrived: never proposed by itself -- not by the score, not as the new mail of a confirmed
+     series (that is how the codes of one service came up every time), not after a rejection, not as "not classified yet".
+     It is counted under "no action needed" like any other mail. What the owner did with the item itself still holds. *)
+  otc = AllTrue[inb, TrueQ[Lookup[#, "OneTime", False]] &];
   sc = iSVSRScoreRows[inb, ctx, seriesHandled];
   byScore = Function[{rows, fl}, With[{s = iSVSRScoreRows[rows, ctx, seriesHandled]},
     Which[
@@ -1599,6 +1655,8 @@ iSVSRState[ep_Association, facts_Association, ctx_Association, seriesHandled_] :
       "Reject",
         due = iSVSRDueAbs[SelectFirst[Reverse[#["Deadline"] & /@ inb], StringQ[#] || DateObjectQ[#] &, Missing[]]];
         Which[
+          otc,
+            Return[<|"State" -> "Rejected", "Reasons" -> {"OwnerRejected"}, "Score" -> sc["Score"], "Flags" -> {}|>],
           tin > last["AtAbs"],
             Return[<|"State" -> "Reproposed", "Reasons" -> {"NewMailAfterReject"}, "Score" -> sc["Score"], "Flags" -> {}|>],
           NumberQ[due] && due > now && due - now <= 86400.*$SourceVaultMailWorkDeadlineLeadDays &&
@@ -1610,9 +1668,10 @@ iSVSRState[ep_Association, facts_Association, ctx_Association, seriesHandled_] :
         Return[<|"State" -> "Proposed", "Reasons" -> {"OwnerMarked"}, "Score" -> If[NumberQ[sc["Score"]], Max[sc["Score"], thr], thr],
           "Flags" -> flags|>],
       "NoAction",
-        If[tin <= last["AtAbs"],
+        If[tin <= last["AtAbs"] || otc,
           Return[<|"State" -> "NoAction", "Reasons" -> {"OwnerMarked"}, "Score" -> sc["Score"], "Flags" -> {}|>],
           Return[byScore[Select[inb, #["Abs"] > last["AtAbs"] &], {"Resurfaced"}]]]]];
+  If[otc, Return[<|"State" -> "NoAction", "Reasons" -> {"OneTimeCode"}, "Score" -> sc["Score"], "Flags" -> {}|>]];
   (* 5. no decision yet: the score decides. After a done state only the new mails are scored (1b let them through). *)
   If[facts["DoneAbs"] > -Infinity, byScore[Select[inb, #["Abs"] > facts["DoneAbs"] &], flags], byScore[inb, flags]]];
 

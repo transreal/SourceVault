@@ -329,8 +329,12 @@ SourceVaultIngest::usage =
   "SourceVaultIngest[source] \:306f\:5916\:90e8 source \:3092\:767b\:9332\:3057 raw snapshot \:3092 PrivateVault \:306b\:4fdd\:5b58\:3002\n" <>
   "\:5b9f\:88c5\:7bc4\:56f2 (Stage 4 Phase 4A \:6642\:70b9):\n" <>
   "  - Local file path: \:30d5\:30a1\:30a4\:30eb\:3092 content-addressed raw \:30b9\:30c8\:30a2\:306b transactional copy\n" <>
+  "    SourceId はパスから決まり、中身が変わったファイルをもう一度 ingest すると、同じ SourceId に新しい snapshot を\n" <>
+  "    足して前のものを Stale にする (\"ReplacedSnapshotId\")。同じ中身が登録済みなら AlreadyCurrent でその SourceId を返す\n" <>
   "  - HTTPS / HTTP URL: URLDownload \:7d4c\:7531\:3067 fetch\:3001hash \:8a08\:7b97\:3001metadata \:4fdd\:5b58\n" <>
   "  - arXiv:NNNN.NNNNN[vN]: arxiv.org/pdf/... \:306b canonicalize \:3057\:3066 URL ingest\n" <>
+  "  - GitHub の PDF (github.com/.../blob/....pdf): 閲覧ページ (HTML) ではなく PDF 本体を取り込む。\n" <>
+  "    以前 HTML で登録されたものは、同じ URL をもう一度 ingest すると同じ SourceId のまま PDF に置き換わる\n" <>
   "Options:\n" <>
   "  Topic -> Automatic | _String\n" <>
   "  TrustLevel -> Automatic | \"OfficialAPI\" | \"OfficialDocs\" | \"PublicWeb\" | \"PrivateHost\" | \"LocalFile\"\n" <>
@@ -1640,9 +1644,19 @@ iHexHash[bytes_] :=
 iComputeSHA256[bytes_ByteArray] := iHexHash[bytes];
 iComputeSHA256[s_String]        := iHexHash[StringToByteArray[s, "UTF-8"]];
 
+(* ファイルの中身の SHA-256 (16 進 64 桁)。2026-12-18 までは Hash[File[path], "SHA256"] で、これは
+   File["..."] という式 (= パスの文字列) のハッシュだった。それまでの snapshot の ID・ContentHash・raw の
+   ファイル名は中身のハッシュではないが、参照されているので書き換えずにそのまま使う。
+   中身のハッシュで作った snapshot には "HashBasis" -> "Content" が付く (無いものは名前を検証に使わない) *)
 iComputeFileSHA256[path_String] :=
-  If[!FileExistsQ[path], $Failed,
-    iHexHash[File[path]]];
+  If[!FileExistsQ[path] || DirectoryQ[path], $Failed,
+    With[{h = Quiet @ Check[FileHash[path, "SHA256", All, "HexString"], $Failed]},
+      If[StringQ[h] && StringMatchQ[h, RegularExpression["[0-9a-fA-F]{64}"]], ToLowerCase[h], $Failed]]];
+
+(* ローカルファイルの SourceId はパスから作る (2026-12-18 以前の ID と同じ値)。
+   URL のソースと同じく、ソース = 置き場所、snapshot = 中身。中身が変わっても SourceId は変わらない *)
+iSVLocalSourceIdOfPath[path_String] :=
+  iMakeSourceId["local", StringTake[iHexHash[File[path]], 12]];
 
 iMakeSourceId[parts___] :=
   "src-" <> StringJoin[Riffle[ToString /@ {parts}, "-"]];
@@ -2264,11 +2278,95 @@ iIngestEnsureNotebookUUID[expanded_String, ensureOpt_] :=
       "Reason" -> "OK"|>
   ];
 
+(* ---- 中身での照合 (2026-12-18) ----
+   raw のファイル名は、2026-12-18 より前に保存したものはパスのハッシュ、それ以後は中身のハッシュ。
+   前者も重複として見つかるように、バイト数が同じものだけ中身のハッシュを計算して比べる。
+   raw は書き換わらないので、計算した値はセッション中だけ覚えておく *)
+If[!AssociationQ[$iSVRawContentHash], $iSVRawContentHash = <||>];
+iSVRawContentHash[raw_String, size_] :=
+  Module[{key = {raw, size}, h},
+    h = Lookup[$iSVRawContentHash, Key[key], None];
+    If[StringQ[h], Return[h]];
+    h = iComputeFileSHA256[raw];
+    If[StringQ[h], $iSVRawContentHash[key] = h];
+    h];
+
+(* file と同じ中身の snapshot (メタのあるものだけ) のリスト。prefer (SnapshotId のリスト) にあるものを先に、
+   次に Current のもの、次に FetchedAt の古い順。
+   要素: <|"SnapshotId", "Meta", "RawPath" (この PC での raw), "ContentHash" (登録済みの値)|> *)
+iSVSnapshotsOfContent[hash_String, file_String, prefer_List : {}] :=
+  Module[{size = Quiet @ FileByteCount[file], known, raws, hits},
+    If[!IntegerQ[size], Return[{}]];
+    (* メタはあるのに raw だけ無いとき (消えた・同期されていない) は、中身が同じなので置き直す *)
+    known = iSnapshotMetaLoad[iMakeSnapshotId[hash]];
+    If[AssociationQ[known] && iSVLiveRawPathOf[known] === "",
+      iTransactionalCopy[file, iRawPathOf[hash, FileExtension[ToString @ Lookup[known, "Path", ""]]]]];
+    raws = Select[FileNames["sha256-*", iRawDir[]],
+      StringStartsQ[FileNameTake[#], "sha256-" <> hash] ||
+        (Quiet[FileByteCount[#]] === size && iSVRawContentHash[#, size] === hash) &];
+    hits = Map[
+      Function[raw,
+        With[{id = "snap-" <> First[StringSplit[FileNameTake[raw], "."]]},
+          With[{m = iSnapshotMetaLoad[id]},
+            If[AssociationQ[m],
+              <|"SnapshotId" -> id, "Meta" -> m, "RawPath" -> raw,
+                "ContentHash" -> With[{c = Lookup[m, "ContentHash", ""]},
+                  If[StringQ[c] && c =!= "", c, StringDrop[id, 5]]]|>,
+              Nothing]]]],
+      raws];
+    SortBy[hits, {!MemberQ[prefer, #["SnapshotId"]] &,
+      Lookup[#["Meta"], "LifecycleStatus", "Current"] =!= "Current" &,
+      ToString @ Lookup[#["Meta"], "FetchedAt", ""] &, #["SnapshotId"] &}]];
+
+iSVLatestSnapshotIdOf[meta_Association] :=
+  With[{l = Lookup[meta, "Snapshots", {}]}, If[MatchQ[l, {__String}], Last[l], None]];
+iSVLatestSnapshotIdOf[_] := None;
+
+(* snapshot を最新として持っているソースの ID のリスト。first (その snapshot を作ったソース) が持っていれば
+   ほかは調べない。"All" -> True なら全部 *)
+iSVSnapshotHolders[snapId_String, first_ : None, all_ : False] :=
+  Module[{m},
+    If[!TrueQ[all] && StringQ[first],
+      m = iSourceMetaLoad[first];
+      If[iSVLatestSnapshotIdOf[m] === snapId, Return[{first}]]];
+    Select[SourceVaultList[],
+      Function[id,
+        With[{b = Quiet @ ReadByteArray[iSourceMetaPathOf[id]]},
+          ByteArrayQ[b] && StringContainsQ[FromCharacterCode[Normal[b]], snapId] &&
+            iSVLatestSnapshotIdOf[iSourceMetaLoad[id]] === snapId]]]];
+
+(* 明示された PrivacyLabel の方が高いときだけ、登録済みのソースと snapshot の PrivacyLevel を上げる (下げない) *)
+iSVRaisePrivacyTo[sourceId_, snapId_String, level_?NumericQ] :=
+  Module[{m},
+    If[StringQ[sourceId],
+      m = iSourceMetaLoad[sourceId];
+      If[AssociationQ[m] && TrueQ[Lookup[m, "PrivacyLevel", 1.0] < level],
+        iSourceMetaSave[sourceId, Append[m, "PrivacyLevel" -> level]]]];
+    m = iSnapshotMetaLoad[snapId];
+    If[AssociationQ[m] && TrueQ[Lookup[m, "PrivacyLevel", 1.0] < level],
+      iSnapshotMetaSave[snapId, Append[m, "PrivacyLevel" -> level]]];];
+iSVRaisePrivacyTo[___] := Null;
+
+(* もう一度最新になった snapshot の Stale を解く (中身を元に戻した・取り直した中身が同じだった)。Invalidated は解かない *)
+iSVReactivateSnapshot[snapId_String] :=
+  With[{m = iSnapshotMetaLoad[snapId]},
+    If[AssociationQ[m] && Lookup[m, "LifecycleStatus", "Current"] === "Stale",
+      iSnapshotMetaSave[snapId, Append[KeyDrop[m, "SupersededBy"], "LifecycleStatus" -> "Current"]]]];
+
+(* sourceId の最新が old から new に替わったとき、old を Stale にする。old を最新として持つ別のソースが
+   あるときと、old が Invalidated のときは変えない *)
+iSVSupersedeSnapshot[old_String, new_String, sourceId_String, reason_String] :=
+  With[{m = iSnapshotMetaLoad[old]},
+    If[old =!= new && AssociationQ[m] && Lookup[m, "LifecycleStatus", "Current"] =!= "Invalidated" &&
+        DeleteCases[iSVSnapshotHolders[old, None, True], sourceId] === {},
+      Quiet @ Check[SourceVaultRefreshSnapshot[old, new, reason], Null]]];
+
 iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
   Module[{expanded, hash, ext, rawPath, sourceId, snapshotId,
           decision, byteCount, contentType, trustLevel, privacy, topicVal,
-          existingSnap, sourceMeta, snapshotMeta, lockInfo, ingestResult,
-          uuidEnsure},
+          sourceMeta, snapshotMeta, lockInfo, ingestResult,
+          uuidEnsure, ownMeta, ownLast, ownQ, explicitPL, matches, hit = None,
+          holder = None, contentHash, replacedSnap = None},
     expanded = ExpandFileName[file];
     If[!FileExistsQ[expanded] || DirectoryQ[expanded],
       Return[<|"Status" -> "Failed",
@@ -2278,7 +2376,20 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
     trustLevel = OptionValue[SourceVaultIngest, {opts}, TrustLevel];
     If[trustLevel === Automatic, trustLevel = "LocalFile"];
     privacy = OptionValue[SourceVaultIngest, {opts}, PrivacyLabel];
+    explicitPL = If[NumericQ[privacy], privacy, None];
     If[privacy === Automatic, privacy = 0.8];
+    
+    (* このパスの登録済みのソース。登録されたパスが違うもの (写しから取り込んで元のパスに直したもの) は
+       別のファイルなので使わない。PrivacyLabel を指定していなければ、登録済みの PrivacyLevel より下げない *)
+    sourceId = iSVLocalSourceIdOfPath[expanded];
+    ownMeta = iSourceMetaLoad[sourceId];
+    ownQ = AssociationQ[ownMeta] && Lookup[ownMeta, "OriginalPath", expanded] === expanded;
+    ownLast = If[ownQ, iSVLatestSnapshotIdOf[ownMeta], None];
+    If[explicitPL === None && ownQ,
+      privacy = Max[Select[{privacy, Lookup[ownMeta, "PrivacyLevel", Null],
+        If[StringQ[ownLast],
+          With[{m = iSnapshotMetaLoad[ownLast]}, If[AssociationQ[m], Lookup[m, "PrivacyLevel", Null], Null]], Null]},
+        NumericQ]]];
     
     (* Topic: Automatic \[Rule] Null (JSON \:5b89\:5168) *)
     topicVal = OptionValue[SourceVaultIngest, {opts}, Topic];
@@ -2314,33 +2425,55 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
     ext = ToLowerCase[FileExtension[expanded]];
     rawPath = iRawPathOf[hash, ext];
     snapshotId = iMakeSnapshotId[hash];
-    sourceId = iMakeSourceId["local", StringTake[hash, UpTo[12]]];
+    contentHash = "sha256-" <> hash;
     
     (* concurrent ingest dedup: lock on hash *)
     lockInfo = iLockTryAcquire["ingest-" <> hash];
     
-    If[FileExistsQ[rawPath],
-      existingSnap = iSnapshotMetaLoad[snapshotId];
-      (* source のメタも要る (2026-10-24 まで .nb 以外は source のメタの保存が黙って失敗していたので、作り直させる) *)
-      If[AssociationQ[existingSnap] &&
-         With[{s = Lookup[existingSnap, "SourceId", sourceId]}, StringQ[s] && AssociationQ[iSourceMetaLoad[s]]],
-        (* \:65e2\:5b58: \:30e1\:30bf\:30b5\:30a4\:30c9\:5b8c\:5099 \[RightArrow] AlreadyCurrent \:3067\:65e9\:671f Return *)
-        iLockRelease[lockInfo];
-        Return[<|
-          "Status" -> "AlreadyCurrent",
-          "SourceId" -> Lookup[existingSnap, "SourceId", sourceId],
-          "SnapshotId" -> snapshotId,
-          "ContentHash" -> "sha256-" <> hash,
-          "RawPath" -> rawPath,
-          "ByteCount" -> Lookup[existingSnap, "ByteCount", Quiet[FileByteCount[expanded]]],
-          "Decision" -> decision,
-          "UUIDEnsured" -> uuidEnsure
-        |>],
-        (* file \:306f\:3042\:308b\:304c metadata \:304c\:6b20\:640d \[RightArrow] \:4f5c\:308a\:76f4\:3057 *)
-        ingestResult = "NeedsMetadata"],
-      (* \:65b0\:898f *)
-      ingestResult = "NeedsCopy"
-    ];
+    (* 同じ中身の snapshot があればそれを使う。このパスのソースの最新がそれか、このパスが未登録で別のソースの
+       最新がそれなら、登録済みのものを返す *)
+    matches = iSVSnapshotsOfContent[hash, expanded, If[ownQ, Lookup[ownMeta, "Snapshots", {}], {}]];
+    If[StringQ[ownLast] && MemberQ[Lookup[matches, "SnapshotId"], ownLast],
+      hit = SelectFirst[matches, #["SnapshotId"] === ownLast &];
+      holder = sourceId,
+      If[matches =!= {},
+        hit = First[matches];
+        If[!ownQ,
+          Scan[
+            Function[m, With[{h = iSVSnapshotHolders[m["SnapshotId"], Lookup[m["Meta"], "SourceId", None]]},
+              If[h =!= {}, hit = m; holder = First[h]; Return[Null, Scan]]]],
+            matches]]]];
+    If[AssociationQ[hit],
+      snapshotId = hit["SnapshotId"]; rawPath = hit["RawPath"]; contentHash = hit["ContentHash"];
+      iSVRaisePrivacyTo[holder, snapshotId, explicitPL]];
+    If[StringQ[holder],
+      (* 手で Stale にしたもの (SupersededBy が無い) は、同じファイルの再 ingest では戻さない *)
+      If[KeyExistsQ[hit["Meta"], "SupersededBy"], iSVReactivateSnapshot[snapshotId]];
+      iLockRelease[lockInfo];
+      Return[<|
+        "Status" -> "AlreadyCurrent",
+        "SourceId" -> holder,
+        "SnapshotId" -> snapshotId,
+        "ContentHash" -> contentHash,
+        "RawPath" -> rawPath,
+        "ByteCount" -> Lookup[hit["Meta"], "ByteCount", Quiet[FileByteCount[expanded]]],
+        "Decision" -> decision,
+        "UUIDEnsured" -> uuidEnsure
+      |>]];
+    
+    (* 中身が変わった: 同じ SourceId に新しい snapshot を足す。ただし論文ページに結ばれた OA PDF
+       (LandingSourceId) は決まった 1 つの論文なので、同じパスに別の中身が来たら別のソースにする *)
+    If[(AssociationQ[ownMeta] && !ownQ) || (ownQ && KeyExistsQ[ownMeta, "LandingSourceId"]),
+      sourceId = iMakeSourceId["local", StringTake[hash, 12]];
+      ownQ = False; ownLast = None];
+    If[ownQ && StringQ[ownLast], replacedSnap = ownLast];
+    
+    ingestResult = Which[
+      (* snapshot はあるが、それを作ったこのソースのメタが無い → 作り直し *)
+      AssociationQ[hit],
+        If[!ownQ && Lookup[hit["Meta"], "SourceId", ""] === sourceId, "NeedsMetadata", "SharedSnapshot"],
+      FileExistsQ[rawPath], "NeedsMetadata",
+      True, "NeedsCopy"];
     
     If[ingestResult === "NeedsCopy",
       (* transactional copy *)
@@ -2376,6 +2509,16 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
       "SourceUUID" -> With[{u = If[AssociationQ[uuidEnsure], Lookup[uuidEnsure, "UUID", Null], Null]},
         If[StringQ[u], u, Null]]
     |>;
+    (* 中身が変わったソース: 登録日・Topic・書誌は引き継ぎ、前の中身から作った要約は捨てる *)
+    If[ownQ,
+      sourceMeta = Join[
+        KeySelect[ownMeta, !StringStartsQ[#, "Summary"] &],
+        sourceMeta,
+        <|"CreatedAt" -> Lookup[ownMeta, "CreatedAt", sourceMeta["CreatedAt"]],
+          "UpdatedAt" -> iIsoNow[],
+          "Topic" -> If[topicVal === Null, Lookup[ownMeta, "Topic", Null], topicVal],
+          "SourceUUID" -> If[StringQ[sourceMeta["SourceUUID"]], sourceMeta["SourceUUID"], Lookup[ownMeta, "SourceUUID", Null]],
+          "Snapshots" -> Append[DeleteCases[Replace[Lookup[ownMeta, "Snapshots", {}], Except[_List] -> {}], snapshotId], snapshotId]|>]];
     
     snapshotMeta = <|
       "SnapshotId" -> snapshotId,
@@ -2386,7 +2529,8 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
       "FetchedAt" -> iIsoNow[],
       "Method" -> "LocalCopy",
       "ContentType" -> contentType,
-      "ContentHash" -> "sha256-" <> hash,
+      "ContentHash" -> contentHash,
+      "HashBasis" -> "Content",
       "ByteCount" -> byteCount,
       "Path" -> rawPath,
       "Truncated" -> False,
@@ -2403,7 +2547,15 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
     |>;
     
     iSourceMetaSave[sourceId, sourceMeta];
-    iSnapshotMetaSave[snapshotId, snapshotMeta];
+    If[AssociationQ[hit],
+      (* 共有する snapshot のメタは書き換えない。作ったソースのメタが無いときだけ、このソースのものにする *)
+      iSVReactivateSnapshot[snapshotId];
+      With[{m = iSnapshotMetaLoad[snapshotId]},
+        If[AssociationQ[m] && !AssociationQ[iSourceMetaLoad[ToString @ Lookup[m, "SourceId", ""]]],
+          iSnapshotMetaSave[snapshotId, Append[m, "SourceId" -> sourceId]]]],
+      iSnapshotMetaSave[snapshotId, snapshotMeta]];
+    If[StringQ[replacedSnap],
+      iSVSupersedeSnapshot[replacedSnap, snapshotId, sourceId, "Local file content changed"]];
     
     iLockRelease[lockInfo];
     
@@ -2411,7 +2563,7 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
       "SourceType" -> "LocalFile",
       "SourceId" -> sourceId,
       "SnapshotId" -> snapshotId,
-      "ContentHash" -> "sha256-" <> hash,
+      "ContentHash" -> contentHash,
       "OriginalPath" -> expanded,
       "Decision" -> Lookup[decision, "Decision", "Permit"]
     |>];
@@ -2421,11 +2573,12 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
         "RebuiltMetadata", "Ingested"],
       "SourceId" -> sourceId,
       "SnapshotId" -> snapshotId,
-      "ContentHash" -> "sha256-" <> hash,
+      "ContentHash" -> contentHash,
       "RawPath" -> rawPath,
       "ByteCount" -> byteCount,
       "Decision" -> decision,
-      "UUIDEnsured" -> uuidEnsure
+      "UUIDEnsured" -> uuidEnsure,
+      If[StringQ[replacedSnap], "ReplacedSnapshotId" -> replacedSnap, Nothing]
     |>
   ];
 
@@ -2439,8 +2592,58 @@ iIngestLocalFile[file_String, opts:OptionsPattern[SourceVaultIngest]] :=
    - https://arxiv.org/abs/...  \[Rule] https://arxiv.org/pdf/....pdf   (PDF \:3092\:512a\:5148)
    - \:305d\:306e\:4ed6 https?://...        \[Rule] \:305d\:306e\:307e\:307e (\:6700\:5c0f\:9650\:306e\:6b63\:898f\:5316\:306e\:307f)
 *)
+(* GitHub の PDF (2026-12-18)。https://github.com/<owner>/<repo>/blob/<ref>/<path>.pdf は PDF ではなく
+   GitHub の閲覧ページ (HTML) を返すので、以前は HTML が保存されていた。本体は /raw/ で取れる。
+   登録の URL (= SourceId の元) は閲覧ページの URL のままにし ("Page")、取得だけを本体の URL ("File") にする。
+   /blob/ と /raw/、?raw=true や #page=3 の付いたものは同じファイルなので同じソースになる。
+   GitHub の PDF でなければ None *)
+iSVGitHubPDFURLs[url_String] :=
+  Module[{m},
+    m = StringCases[url, RegularExpression[
+      "(?i)^https?://(?:www\\.)?github\\.com/([^/?#]+/[^/?#]+)/(?:blob|raw)/([^?#]+/[^/?#]+\\.pdf)(?:[?#].*)?$"] :>
+        {"$1", "$2"}, 1];
+    If[m === {}, None,
+      With[{repo = m[[1, 1]], path = m[[1, 2]]},
+        <|"Page" -> "https://github.com/" <> repo <> "/blob/" <> path,
+          "File" -> "https://github.com/" <> repo <> "/raw/" <> path,
+          (* ref (ブランチ名など) を除いた末尾 2 段。preprints/<論文名>/paper.pdf のような置き方でも区別が付く *)
+          "Label" -> With[{parts = Rest[StringSplit[path, "/"]]},
+            URLDecode[StringRiffle[Take[parts, -Min[2, Length[parts]]], "/"]]]|>]]];
+iSVGitHubPDFURLs[_] := None;
+
+(* 先頭が %PDF- か (Content-Type は当てにならない: GitHub の本体は application/octet-stream で返る) *)
+iSVPDFFileQ[path_String] :=
+  Module[{strm, b},
+    If[!FileExistsQ[path], Return[False]];
+    strm = Quiet @ OpenRead[path, BinaryFormat -> True];
+    If[Head[strm] =!= InputStream, Return[False]];
+    b = Quiet @ BinaryReadList[strm, "Byte", 5];
+    Close[strm];
+    b === {37, 80, 68, 70, 45}];
+iSVPDFFileQ[_] := False;
+
+(* 以前に閲覧ページ (HTML) のまま保存された snapshot か。そうなら最新とみなさず、本体を取り直して置き換える *)
+iSVViewerPageSnapshotQ[canonical_Association, snap_Association] :=
+  KeyExistsQ[canonical, "FetchURL"] &&
+    ToLowerCase[FileExtension[ToString @ Lookup[snap, "Path", ""]]] =!= "pdf";
+iSVViewerPageSnapshotQ[_, _] := False;
+
+(* PDF に埋め込まれた題と著者 (無ければそのキーは無い)。ファイル名や変換元の文書名が題に入っているものは使わない *)
+iSVPDFEmbeddedInfo[path_String] :=
+  Module[{mi, t, a},
+    mi = Quiet @ Check[TimeConstrained[Import[path, {"PDF", "MetaInformation"}], 30, $Failed], $Failed];
+    If[!AssociationQ[mi], Return[<||>]];
+    t = Lookup[mi, "Title", ""]; a = Lookup[mi, "Author", ""];
+    t = If[StringQ[t], StringTrim[t], ""]; a = If[StringQ[a], StringTrim[a], ""];
+    Join[
+      If[StringLength[t] >= 4 && !StringStartsQ[t, "Microsoft ", IgnoreCase -> True] &&
+          !StringMatchQ[t, RegularExpression["(?i).*\\.(pdf|tex|dvi|docx?|pptx?)"]],
+        <|"Title" -> t|>, <||>],
+      If[a =!= "", <|"Authors" -> {a}|>, <||>]]];
+iSVPDFEmbeddedInfo[_] := <||>;
+
 iCanonicalizeURL[ref_String] :=
-  Module[{trimmed, lower, body, absPath, pdfPath},
+  Module[{trimmed, lower, body, absPath, pdfPath, gh},
     trimmed = StringTrim[ref];
     lower = ToLowerCase[trimmed];
     Which[
@@ -2482,6 +2685,15 @@ iCanonicalizeURL[ref_String] :=
                 RegularExpression["^https?://arxiv\\.org/pdf/"] -> ""],
               ".pdf" ~~ EndOfString -> ""]|>
         ],
+      
+      (* GitHub の PDF: 登録の URL は閲覧ページ、取得は本体 (iSVGitHubPDFURLs) *)
+      AssociationQ[gh = iSVGitHubPDFURLs[trimmed]],
+        <|"Status" -> "OK",
+          "URL" -> gh["Page"],
+          "FetchURL" -> gh["File"],
+          "Label" -> gh["Label"],
+          "SourceKind" -> "Web",
+          "ArXivId" -> Missing["NotApplicable"]|>,
       
       (* \:4e00\:822c\:7684\:306a HTTPS / HTTP URL *)
       StringStartsQ[lower, "https://"] || StringStartsQ[lower, "http://"],
@@ -2657,10 +2869,10 @@ iIngestArXiv[id_String, opts:OptionsPattern[SourceVaultIngest]] :=
 iIngestURL[url_String, opts:OptionsPattern[]] :=
   Module[{canonical, canonicalUrl, sourceKind, arXivId, trustLevel, privacy,
           decision, fetchResult, tmpFile, hash, ext, rawPath, snapshotId, sourceId,
-          contentType, byteCount, existingSnap, sourceMeta, snapshotMeta,
+          contentType, byteCount, hit = None, contentHash, explicitPL, sourceMeta, snapshotMeta,
           lockInfo, ingestResult, asyncReq, displayName, isArXivHint,
           arXivIdHint, baseOpts, topicVal, existingSrcMeta, existingSnapList,
-          latestSnapId, latestSnap, urlHashShort},
+          latestSnapId, latestSnap, urlHashShort, fetchUrl, isPDF, replacedSnap = None, prior},
     iEnsureRoots[];
     
     (* opts \:304b\:3089 SourceVaultIngest \:306e\:6b63\:898f\:30aa\:30d7\:30b7\:30e7\:30f3\:3092\:62bd\:51fa *)
@@ -2682,6 +2894,7 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
         "URL" -> url,
         "Detail" -> canonical|>]];
     canonicalUrl = canonical["URL"];
+    fetchUrl = Lookup[canonical, "FetchURL", canonicalUrl];
     sourceKind = canonical["SourceKind"];
     arXivId = If[StringQ[arXivIdHint], arXivIdHint, canonical["ArXivId"]];
     isArXivHint = (sourceKind === "ArXiv");
@@ -2692,6 +2905,7 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
       trustLevel = iAutoTrustLevel[canonicalUrl]];
     
     privacy = OptionValue[SourceVaultIngest, baseOpts, PrivacyLabel];
+    explicitPL = If[NumericQ[privacy], privacy, None];
     If[privacy === Automatic, privacy = iSVAutoPrivacyForTrust[trustLevel]];
     
     (* Topic: Automatic \[Rule] Null (JSON \:5b89\:5168) *)
@@ -2709,6 +2923,18 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
         urlHashShort = If[StringQ[urlHash], StringTake[urlHash, UpTo[12]], "unknown"];
         iMakeSourceId["url", urlHashShort]]];
     
+    (* 3.5 閲覧ページ (HTML) のまま保存されていた GitHub の PDF は、同じ SourceId のまま PDF に置き換える。
+       PrivacyLabel を指定していなければ、登録済みの PrivacyLevel より下げない *)
+    existingSrcMeta = iSourceMetaLoad[sourceId];
+    If[KeyExistsQ[canonical, "FetchURL"] && AssociationQ[existingSrcMeta] &&
+        MatchQ[Lookup[existingSrcMeta, "Snapshots", {}], {__}],
+      prior = iSnapshotMetaLoad[Last[existingSrcMeta["Snapshots"]]];
+      If[AssociationQ[prior] && iSVViewerPageSnapshotQ[canonical, prior],
+        replacedSnap = Last[existingSrcMeta["Snapshots"]];
+        If[OptionValue[SourceVaultIngest, baseOpts, PrivacyLabel] === Automatic &&
+            NumericQ[Lookup[existingSrcMeta, "PrivacyLevel", None]],
+          privacy = Max[privacy, existingSrcMeta["PrivacyLevel"]]]]];
+    
     (* 4. NBAuthorize *)
     decision = iAuthorizeIngest[<|
       "SourceType" -> If[isArXivHint, "ArXiv", "URL"],
@@ -2724,8 +2950,7 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
         "URL" -> canonicalUrl|>]];
     
     (* 5. URL \:30ec\:30d9\:30eb dedup: \:540c\:3058 SourceId \:306e\:6700\:65b0 snapshot \:304c Current \:306a\:3089\:8fd4\:3059 *)
-    existingSrcMeta = iSourceMetaLoad[sourceId];
-    If[AssociationQ[existingSrcMeta] && KeyExistsQ[existingSrcMeta, "Snapshots"],
+    If[replacedSnap === None && AssociationQ[existingSrcMeta] && KeyExistsQ[existingSrcMeta, "Snapshots"],
       existingSnapList = Lookup[existingSrcMeta, "Snapshots", {}];
       If[ListQ[existingSnapList] && Length[existingSnapList] > 0,
         latestSnapId = Last[existingSnapList];
@@ -2749,7 +2974,7 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
        "PrefetchedFetch" (iFetchURL と同じ形) で渡すので、同じものを 2 度取りに行かない *)
     fetchResult = With[{pre = Lookup[Association[{opts}], "PrefetchedFetch", None]},
       If[AssociationQ[pre] && Lookup[pre, "Status", ""] === "OK" && FileExistsQ[Lookup[pre, "TmpFile", ""]],
-        pre, iFetchURL[canonicalUrl]]];
+        pre, iFetchURL[fetchUrl]]];
     If[!AssociationQ[fetchResult] || fetchResult["Status"] =!= "OK",
       Return[<|"Status" -> "Failed",
         "Reason" -> Lookup[fetchResult, "Reason", "FetchFailed"],
@@ -2759,6 +2984,18 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
     tmpFile = fetchResult["TmpFile"];
     contentType = fetchResult["ContentType"];
     byteCount = fetchResult["ContentLength"];
+    
+    (* 6.5 中身が PDF なら、サーバーの Content-Type によらず PDF として扱う (GitHub は application/octet-stream を返す)。
+       GitHub の PDF を取りに行って PDF が返らなければ、別物を PDF として残さずに失敗を返す *)
+    isPDF = iSVPDFFileQ[tmpFile];
+    If[isPDF, contentType = "application/pdf"];
+    If[KeyExistsQ[canonical, "FetchURL"] && !isPDF,
+      Quiet[DeleteFile[tmpFile]];
+      Return[<|"Status" -> "Failed",
+        "Reason" -> "NotPDF",
+        "URL" -> canonicalUrl,
+        "FetchedURL" -> fetchUrl,
+        "ContentType" -> contentType|>]];
     
     (* 7. content hash \:8a08\:7b97 *)
     hash = iComputeFileSHA256[tmpFile];
@@ -2787,28 +3024,38 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
     
     rawPath = iRawPathOf[hash, ext];
     snapshotId = iMakeSnapshotId[hash];
+    contentHash = "sha256-" <> hash;
     
     (* 9. concurrent ingest dedup: lock on hash *)
     lockInfo = iLockTryAcquire["ingest-" <> hash];
     
-    If[FileExistsQ[rawPath],
-      existingSnap = iSnapshotMetaLoad[snapshotId];
-      If[AssociationQ[existingSnap],
+    (* 同じ中身の snapshot があれば共有する。ソースは URL ごとに作る (SourceId を別のソースのものに替えると、
+       この URL での参照と、SourceId を先に決めている非同期の取り込みの待ちが外れる) *)
+    hit = First[iSVSnapshotsOfContent[hash, tmpFile,
+      With[{l = iSVLatestSnapshotIdOf[existingSrcMeta]}, If[StringQ[l], {l}, {}]]], None];
+    If[AssociationQ[hit],
+      snapshotId = hit["SnapshotId"]; rawPath = hit["RawPath"]; contentHash = hit["ContentHash"];
+      iSVRaisePrivacyTo[None, snapshotId, explicitPL];
+      iSVReactivateSnapshot[snapshotId];
+      (* 取り直した中身がこのソースの最新と同じ *)
+      If[replacedSnap === None && iSVLatestSnapshotIdOf[existingSrcMeta] === snapshotId,
+        iSVRaisePrivacyTo[sourceId, snapshotId, explicitPL];
         iLockRelease[lockInfo];
         Quiet[DeleteFile[tmpFile]];
         Return[<|
           "Status" -> "AlreadyCurrent",
-          "SourceId" -> Lookup[existingSnap, "SourceId", sourceId],
+          "SourceId" -> sourceId,
           "SnapshotId" -> snapshotId,
-          "ContentHash" -> "sha256-" <> hash,
+          "ContentHash" -> contentHash,
           "RawPath" -> rawPath,
-          "ByteCount" -> Lookup[existingSnap, "ByteCount", byteCount],
+          "ByteCount" -> Lookup[hit["Meta"], "ByteCount", byteCount],
           "URL" -> canonicalUrl,
           "Decision" -> decision
-        |>],
-        ingestResult = "NeedsMetadata"],
-      ingestResult = "NeedsCopy"
-    ];
+        |>]]];
+    ingestResult = Which[
+      AssociationQ[hit], "SharedSnapshot",
+      FileExistsQ[rawPath], "NeedsMetadata",
+      True, "NeedsCopy"];
     
     (* 10. transactional move (tmp \[Rule] raw/by-hash) *)
     If[ingestResult === "NeedsCopy",
@@ -2849,7 +3096,8 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
       "FetchedAt" -> iIsoNow[],
       "Method" -> "URLDownload",
       "ContentType" -> contentType,
-      "ContentHash" -> "sha256-" <> hash,
+      "ContentHash" -> contentHash,
+      "HashBasis" -> "Content",
       "ByteCount" -> byteCount,
       "Path" -> rawPath,
       "Truncated" -> False,
@@ -2869,8 +3117,28 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
     If[isArXivHint && StringQ[arXivId],
       snapshotMeta = Append[snapshotMeta, "ArXivId" -> arXivId]];
     
+    (* GitHub の PDF: 題と著者は PDF の埋め込み情報から。無ければ題は <フォルダ>/<ファイル名>
+       (ファイル名だけだと paper.pdf ばかりになる) *)
+    If[KeyExistsQ[canonical, "FetchURL"],
+      snapshotMeta["FetchedURL"] = fetchUrl;
+      sourceMeta = Join[sourceMeta, <|"Title" -> canonical["Label"]|>, iSVPDFEmbeddedInfo[rawPath]]];
+    
+    (* 閲覧ページの置き換え: 登録日・Topic などは引き継ぎ、ページから作った題・要約は捨てる *)
+    If[StringQ[replacedSnap],
+      sourceMeta = Join[
+        KeySelect[KeyDrop[existingSrcMeta, {"Title", "Authors", "Published", "MetaFetchedAt", "OpenAccessPDF"}],
+          !StringStartsQ[#, "Summary"] &],
+        sourceMeta,
+        <|"CreatedAt" -> Lookup[existingSrcMeta, "CreatedAt", sourceMeta["CreatedAt"]],
+          "Topic" -> If[topicVal === Null, Lookup[existingSrcMeta, "Topic", Null], topicVal],
+          "Snapshots" -> Append[DeleteCases[existingSrcMeta["Snapshots"], snapshotId], snapshotId]|>]];
+    
     iSourceMetaSave[sourceId, sourceMeta];
-    iSnapshotMetaSave[snapshotId, snapshotMeta];
+    (* 共有する snapshot のメタは書き換えない *)
+    If[!AssociationQ[hit], iSnapshotMetaSave[snapshotId, snapshotMeta]];
+    If[StringQ[replacedSnap],
+      Quiet @ Check[SourceVaultRefreshSnapshot[replacedSnap, snapshotId,
+        "GitHub viewer page (HTML) replaced by the PDF file itself"], Null]];
 
     iLockRelease[lockInfo];
 
@@ -2889,7 +3157,7 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
       "SourceType" -> If[isArXivHint, "ArXiv", "URL"],
       "SourceId" -> sourceId,
       "SnapshotId" -> snapshotId,
-      "ContentHash" -> "sha256-" <> hash,
+      "ContentHash" -> contentHash,
       "URL" -> canonicalUrl,
       "Decision" -> Lookup[decision, "Decision", "Permit"]
     |>];
@@ -2899,12 +3167,13 @@ iIngestURL[url_String, opts:OptionsPattern[]] :=
         "RebuiltMetadata", "Ingested"],
       "SourceId" -> sourceId,
       "SnapshotId" -> snapshotId,
-      "ContentHash" -> "sha256-" <> hash,
+      "ContentHash" -> contentHash,
       "RawPath" -> rawPath,
       "ByteCount" -> byteCount,
       "URL" -> canonicalUrl,
       "TrustLevel" -> trustLevel,
-      "Decision" -> decision
+      "Decision" -> decision,
+      If[StringQ[replacedSnap], "ReplacedSnapshotId" -> replacedSnap, Nothing]
     |>
   ];
 
@@ -2972,6 +3241,7 @@ iIngestURLAsync[url_String, opts___] :=
         latestSnap = iSnapshotMetaLoad[latestSnapId];
         If[AssociationQ[latestSnap] &&
            Lookup[latestSnap, "LifecycleStatus", "Current"] === "Current" &&
+           !iSVViewerPageSnapshotQ[canonical, latestSnap] &&
            FileExistsQ[Lookup[latestSnap, "Path", ""]],
           Return[<|
             "Status" -> "AlreadyCurrent",
@@ -3659,7 +3929,7 @@ iSVSourcesRows[query_String] := iSVSourcesRows[query, <||>];
    一致しない) から、結果は全件を探したときと同じ。メタの SourceId がファイル名と食い違う
    ときと、URI / URL の参照は、これまでどおり全件から探す。 *)
 SourceVaultResolveReference[ref_String] :=
-  Module[{ids, metas, rows, refCanon, hit = Missing[], own},
+  Module[{ids, metas, rows, refCanon, hit = Missing[], own, old},
     iEnsureRoots[];
     If[StringStartsQ[ref, "src-"] && FileExistsQ[iSourceMetaPathOf[ref]],
       own = iSourceMetaLoad[ref];
@@ -3680,6 +3950,17 @@ SourceVaultResolveReference[ref_String] :=
             u =!= "" && (u === ref || u === refCanon ||
               Quiet @ Check[iCanonicalizeURL[u], u] === refCanon)]],
         Missing[]]];
+    (* 最新でなくなった snapshot の URI (中身が変わって新しい snapshot に替わったもの): ソースはその snapshot の
+       ソース、File と URI は参照された snapshot のもの、PrivacyLevel は高い方 (2026-12-18) *)
+    If[!AssociationQ[hit] &&
+        StringMatchQ[ref, RegularExpression["sv://snapshot/sha256/[0-9a-fA-F]{64}"]],
+      old = iSnapshotMetaLoad[iMakeSnapshotId[ToLowerCase[StringTake[ref, -64]]]];
+      own = If[AssociationQ[old], iSourceMetaLoad[ToString @ Lookup[old, "SourceId", ""]], Missing[]];
+      If[AssociationQ[own],
+        hit = iSVSourceRowOf[own];
+        hit = Join[hit, <|"URI" -> ref, "File" -> iSVLiveRawPathOf[old],
+          "PrivacyLevel" -> Max[Lookup[hit, "PrivacyLevel", 1.0],
+            With[{p = Lookup[old, "PrivacyLevel", 1.0]}, If[NumericQ[p], N[p], 1.0]]]|>]]];
     If[!AssociationQ[hit],
       Return[<|"Status" -> "NotFound", "Ref" -> ref|>]];
     <|"Status" -> "OK",

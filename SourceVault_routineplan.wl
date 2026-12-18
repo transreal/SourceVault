@@ -1220,6 +1220,14 @@ iSVRPConfidentialBadge[] := Style[
   "\:26a0 \:6a5f\:5bc6 \[Dash] PrivacyLevel 0.5 \:4ee5\:4e0a\:306e\:5185\:5bb9\:3092\:542b\:307f\:307e\:3059 (\:30af\:30e9\:30a6\:30c9\:9001\:4fe1\:4e0d\:53ef)",
   Bold, 11, RGBColor[0.75, 0.1, 0.1]];
 
+(* 2026-12-16: a background task that calls the FE while the evaluation it interrupted is still writing to the FE (CallFrontEnd
+   in Stack[]) stops both the FE and the kernel (see iClaudeFETalkingQ in claudecode.wl). Try again 0.5 s later; never give up,
+   because this is a confidentiality mark *)
+SetAttributes[iSVRPWhenFEFree, HoldFirst];
+iSVRPWhenFEFree[body_] := If[IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}],
+  SessionSubmit[ScheduledTask[iSVRPWhenFEFree[body], {0.5}]]; Null,
+  body];
+
 (* numeric form: the aggregate max PL decides; anything non-numeric is 1.0 *)
 iSVRPWrapConfidential[result_, pl_?NumberQ] := Module[{out},
   $iSVRPLastAgendaConfidentialPL = N[pl];
@@ -1238,7 +1246,7 @@ iSVRPWrapConfidential[result_, pl_?NumberQ] := Module[{out},
       With[{nb = EvaluationNotebook[]},
         If[Head[nb] === NotebookObject,
           SessionSubmit[ScheduledTask[
-            Quiet@Check[SourceVaultMarkConfidentialViewCells[nb], Null],
+            iSVRPWhenFEFree[Quiet@Check[SourceVaultMarkConfidentialViewCells[nb], Null]],
             {1.0}]]]]], Null];
   (* L2: cell marking / secret registration on direct evaluation *)
   If[Length[DownValues[ClaudeCode`Confidential]] > 0,

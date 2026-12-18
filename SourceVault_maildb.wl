@@ -338,6 +338,99 @@ If[! AssociationQ[$iSVMDStore], $iSVMDStore = <||>];          (* RecordId -> sna
 If[! AssociationQ[$iSVMDShardMembers], $iSVMDShardMembers = <||>]; (* "mbox/yyyymm" -> {RecordId..} *)
 If[! AssociationQ[$iSVMDDirtyShards], $iSVMDDirtyShards = <||>];   (* "mbox/yyyymm" -> True *)
 
+(* ---- 2026-12-14: several writers of one month file ----
+   The kernel of the front end, the separate processes of the mail jobs (ClaudeCode`ClaudeSubmitMailJob of the saved
+   prompt "new mail", ClaudeGenerateMailSummaries, the async fetch of mail_new), the service and another PC (Dropbox)
+   can all write the same <mbox>/<yyyymm>.svmail. A write is the whole month from the memory of the writer, so the
+   writer that saved last used to drop what the other one had added (new mail, summaries).
+   Now:
+   - $iSVMDShardBase[sk] is the mark of the file this kernel last read or wrote (length, CRC32, Adler32).
+   - $iSVMDDirtyRids[sk] are the records this kernel put since its last write of the month.
+   - iSVMDWriteShard takes the lock of the file (a folder in the local temp folder, with the writer's mark in it),
+     reads the file again, and when its mark is not the base, merges instead of overwriting: the records this kernel
+     changed keep this kernel's version, every other record of the file keeps the file's version, and a record only
+     one side has is kept. A record changed on both sides keeps this kernel's version.
+   - SourceVaultMailLoadShard reads under the same lock (no half-written file) and keeps the mark.
+   This agrees with iSVMDReloadLoadedShards: a month with unsaved changes is not read again; its next write merges what
+   the other writer added. All-ASCII section (rule 30). *)
+If[! AssociationQ[$iSVMDDirtyRids], $iSVMDDirtyRids = <||>];     (* "mbox/yyyymm" -> {RecordId..} put here, not written *)
+If[! AssociationQ[$iSVMDShardBase], $iSVMDShardBase = <||>];     (* "mbox/yyyymm" -> mark of the file read / written *)
+If[! NumericQ[$iSVMDShardLockWaitSeconds], $iSVMDShardLockWaitSeconds = 5];
+If[! NumericQ[$iSVMDShardLockStaleSeconds], $iSVMDShardLockStaleSeconds = 120];
+If[! ValueQ[$iSVMDLastShardMerge], $iSVMDLastShardMerge = None];  (* the last merge (counts only; tests and diagnosis) *)
+If[! ValueQ[$iSVMDLastShardLockTimeout], $iSVMDLastShardLockTimeout = None];
+
+iSVMDBytesKey[ba_ByteArray] := {Length[ba], Hash[ba, "CRC32"], Hash[ba, "Adler32"]};
+iSVMDBytesKey[_] := {0, 0, 0};   (* EndOfFile: an empty file *)
+
+(* {snapshots, mark} of a month file; {{}, None} when there is no file *)
+iSVMDReadShardFileKeyed[path_String] :=
+  Module[{ba, raw, lines, snaps},
+    If[! FileExistsQ[path], Return[{{}, None}, Module]];
+    ba = Quiet @ Check[ReadByteArray[path], $Failed];
+    If[ba === $Failed, Return[{{}, $Failed}, Module]];
+    If[Head[ba] =!= ByteArray, Return[{{}, iSVMDBytesKey[ba]}, Module]];
+    raw = Quiet @ Check[ByteArrayToString[ba, "ASCII"], ""];
+    lines = Select[StringSplit[raw, "\n"], StringTrim[#] =!= "" &];
+    snaps = Quiet @ Check[BinaryDeserialize[BaseDecode[StringTrim[#]]], Nothing] & /@ lines;
+    {Select[snaps, AssociationQ], iSVMDBytesKey[ba]}];
+
+(* the lock of one month file: a folder in the temp folder of this machine (every kernel of the user sees it).
+   CreateDirectory fails when the folder exists, so only one writer holds it. A lock older than
+   $iSVMDShardLockStaleSeconds is left by a process that died and is removed. After $iSVMDShardLockWaitSeconds the
+   caller goes on without the lock (the merge still keeps the records of both sides). *)
+iSVMDShardLockDir[path_String] :=
+  FileNameJoin[{$TemporaryDirectory, "svmail-locks",
+    "s" <> StringTake[Hash[ToLowerCase[ExpandFileName[path]], "SHA256", "HexString"], 32]}];
+
+iSVMDShardLockAcquire[path_String] :=
+  Module[{dir = iSVMDShardLockDir[path], t0 = AbsoluteTime[], got = False, age},
+    Quiet @ CreateDirectory[DirectoryName[dir], CreateIntermediateDirectories -> True];
+    While[True,
+      got = StringQ[Quiet @ Check[CreateDirectory[dir, CreateIntermediateDirectories -> False], $Failed]];
+      If[got, Break[]];
+      age = Quiet @ Check[AbsoluteTime[] - AbsoluteTime[FileDate[dir, "Modification"]], 0];
+      If[NumericQ[age] && age > $iSVMDShardLockStaleSeconds,
+        Quiet @ DeleteDirectory[dir, DeleteContents -> True]; Continue[]];
+      If[AbsoluteTime[] - t0 > $iSVMDShardLockWaitSeconds, Break[]];
+      Pause[0.05]];
+    If[! got,
+      $iSVMDLastShardLockTimeout = <|"Path" -> path, "At" -> AbsoluteTime[]|>;
+      Return[None, Module]];
+    (* the writer's mark: which process holds the file *)
+    Quiet @ Check[
+      Export[FileNameJoin[{dir, "owner.txt"}],
+        "pid=" <> ToString[$ProcessID] <> " machine=" <> ToString[$MachineName] <>
+        " at=" <> DateString["ISODateTime"] <> " path=" <> path, "Text"],
+      Null];
+    dir];
+iSVMDShardLockAcquire[_] := None;
+
+iSVMDShardLockRelease[dir_String] := (Quiet @ DeleteDirectory[dir, DeleteContents -> True]; Null);
+iSVMDShardLockRelease[_] := Null;
+
+(* the file was written by another writer since this kernel read it: take its records into memory (see above) and
+   return the record ids of the month to write *)
+iSVMDMergeShardRecords[shardKey_String, keep_List, fileSnaps_List] :=
+  Module[{dirty = Lookup[$iSVMDDirtyRids, shardKey, {}], fileRids, fromFile, refreshed},
+    fileRids = Select[Lookup[#, "RecordId", None] & /@ fileSnaps, StringQ];
+    fromFile = Complement[fileRids, keep];
+    refreshed = 0;
+    Scan[
+      Function[s, With[{rid = Lookup[s, "RecordId", None]},
+        If[StringQ[rid] && ! MemberQ[dirty, rid],
+          If[KeyExistsQ[$iSVMDStore, rid], refreshed++];
+          AssociateTo[$iSVMDStore, rid -> s]]]],
+      fileSnaps];
+    $iSVMDShardMembers[shardKey] = DeleteDuplicates[Join[fileRids, keep]];
+    (* the whole month is in memory now (also when it was not loaded and only new records were put) *)
+    AssociateTo[$iSVMDLoadedShards, shardKey -> True];
+    $iSVMDLastShardMerge =<|"Shard" -> shardKey, "FromFile" -> Length[fromFile],
+      "Refreshed" -> refreshed,
+      "KeptHere" -> Length[Intersection[dirty, fileRids]],
+      "OnlyHere" -> Length[Complement[keep, fileRids]], "At" -> AbsoluteTime[]|>;
+    $iSVMDShardMembers[shardKey]];
+
 (* shard key = mbox + \:5e74\:6708 (mail Date \:306e UTC ISO \:304b\:3089)\:3002Date \:4e0d\:660e\:306f "unknown"\:3002 *)
 iSVMDShardKey[snapshot_] :=
   Module[{mbox, d, ym},
@@ -366,6 +459,8 @@ SourceVaultMailSnapshotPut[snapshot_Association, OptionsPattern[]] :=
     AssociateTo[$iSVMDShardMembers,
        sk -> DeleteDuplicates[Append[Lookup[$iSVMDShardMembers, sk, {}], rid]]];
     AssociateTo[$iSVMDDirtyShards, sk -> True];
+    (* 2026-12-14: the records changed here; a merge with a file another writer rewrote keeps their version *)
+    AssociateTo[$iSVMDDirtyRids, sk -> DeleteDuplicates[Append[Lookup[$iSVMDDirtyRids, sk, {}], rid]]];
     If[TrueQ[OptionValue["Persist"]], SourceVaultMailStoreSave[]];
     <|"Status" -> "Stored", "RecordId" -> rid, "Shard" -> sk|>];
 
@@ -843,13 +938,20 @@ iSVMDConfidentialQ[snaps_List] :=
    \:30b9\:30b1\:30b8\:30e5\:30fc\:30eb\:30bf\:30b9\:30af (kernel idle \:5f8c\:306b\:5b9f\:884c) \:3067\:8a55\:4fa1\:5b8c\:4e86\:76f4\:5f8c\:306b
    SourceVaultMarkConfidentialViewCells \:3092\:8d70\:3089\:305b\:308b (FE \:304c\:3042\:308b\:6642\:306e\:307f)\:3002
    ClaudeEval \:76f4\:524d\:306e NBMakeContextPacket \:30d5\:30c3\:30af\:306f\:6700\:7d42\:9632\:885b\:7dda\:3068\:3057\:3066\:6b8b\:308b\:3002 *)
+(* 2026-12-16: \:88cf\:306e\:30bf\:30b9\:30af\:304c\:3001\:5272\:308a\:8fbc\:3093\:3060\:8a55\:4fa1\:306e FE \:3078\:306e\:66f8\:304d\:8fbc\:307f\:306e\:9014\:4e2d (\:5916\:5074\:304c CallFrontEnd) \:306b FE \:3092\:547c\:3076\:3068\:3001FE \:3068\:30ab\:30fc\:30cd\:30eb\:304c
+   \:5f85\:3061\:5408\:3063\:3066\:6b62\:307e\:308b (claudecode.wl \:306e iClaudeFETalkingQ \:306e\:6ce8)\:3002\:9014\:4e2d\:306a\:3089 0.5 \:79d2\:5f8c\:306b\:3084\:308a\:76f4\:3059\:3002\:5370\:4ed8\:3051\:306a\:306e\:3067\:8ae6\:3081\:306a\:3044 *)
+SetAttributes[iSVMDWhenFEFree, HoldFirst];
+iSVMDWhenFEFree[body_] := If[IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}],
+  SessionSubmit[ScheduledTask[iSVMDWhenFEFree[body], {0.5}]]; Null,
+  body];
+
 iSVMDScheduleConfidentialMark[snaps_List] :=
   Quiet@Check[
     If[TrueQ[$Notebooks] && iSVMDConfidentialQ[snaps],
       With[{nb = EvaluationNotebook[]},
         If[Head[nb] === NotebookObject,
           SessionSubmit[ScheduledTask[
-            Quiet@Check[SourceVault`SourceVaultMarkConfidentialViewCells[nb], Null],
+            iSVMDWhenFEFree[Quiet@Check[SourceVault`SourceVaultMarkConfidentialViewCells[nb], Null]],
             {1.0}]]]]];
     Null,
     Null];
@@ -906,7 +1008,7 @@ iSVMDScheduleLegacyMark[] :=
       With[{nb = EvaluationNotebook[]},
         If[Head[nb] === NotebookObject,
           SessionSubmit[ScheduledTask[
-            Quiet@Check[SourceVault`SourceVaultMarkConfidentialViewCells[nb], Null],
+            iSVMDWhenFEFree[Quiet@Check[SourceVault`SourceVaultMarkConfidentialViewCells[nb], Null]],
             {1.0}]]]]];
     Null, Null];
 
@@ -946,29 +1048,43 @@ SourceVaultMailStorePath[] := FileNameJoin[{SourceVaultMailStoreRoot[], "snapsho
 
 iSVMDWriteShard[shardKey_String, rids_List] :=
   Module[{path = SourceVaultMailShardPath[shardKey], ipath = iSVMDIndexPath[shardKey],
-      dir, lines, keep, res},
+      dir, lines, keep, res, lock, cur, ba},
     dir = DirectoryName[path];
     If[! DirectoryQ[dir], Quiet@CreateDirectory[dir, CreateIntermediateDirectories -> True]];
-    keep = Select[rids, KeyExistsQ[$iSVMDStore, #] &];
-    If[keep === {},
-      If[FileExistsQ[path], Quiet@DeleteFile[path]];
-      If[FileExistsQ[ipath], Quiet@DeleteFile[ipath]];
-      Return[0]];
-    lines = (BaseEncode[BinarySerialize[$iSVMDStore[#]]] &) /@ keep;
-    (* 過去の Abort/TimeConstrained 打ち切りでこの shard に残った stray stream を先に解放
-       (開いた write ハンドルは Dropbox 同期を止め conflicted copy の原因になる) *)
-    If[Length[DownValues[SourceVault`SourceVaultReleaseFileStreams]] > 0,
-      Quiet @ SourceVault`SourceVaultReleaseFileStreams[path]];
-    res = Quiet@Check[
-      Module[{strm = OpenWrite[path, BinaryFormat -> True]},
-        If[Head[strm] =!= OutputStream, $Failed,
-          WithCleanup[
-            Scan[BinaryWrite[strm, StringToByteArray[# <> "\n", "ASCII"]] &, lines];
-            Length[lines],
-            Quiet @ Close[strm]]]],
-      $Failed];
-    (* \:8efd\:91cf\:30e1\:30bf\:30c7\:30fc\:30bf\:7d22\:5f15 sidecar \:3082\:540c\:6642\:66f4\:65b0 (\:672c\:6587\:3092\:30ed\:30fc\:30c9\:305b\:305a\:691c\:7d22\:3059\:308b\:305f\:3081) *)
-    iSVMDWriteIndexFile[ipath, (iSVMDIndexRow[$iSVMDStore[#]] &) /@ keep];
+    (* 2026-12-14: one writer at a time, and no overwrite of what another writer added (see $iSVMDShardBase) *)
+    lock = iSVMDShardLockAcquire[path];
+    WithCleanup[
+      keep = Select[rids, KeyExistsQ[$iSVMDStore, #] &];
+      cur = iSVMDReadShardFileKeyed[path];
+      If[cur[[2]] =!= None && cur[[2]] =!= $Failed && cur[[2]] =!= Lookup[$iSVMDShardBase, shardKey, None],
+        keep = Select[iSVMDMergeShardRecords[shardKey, keep, cur[[1]]], KeyExistsQ[$iSVMDStore, #] &]];
+      If[keep === {},
+        If[FileExistsQ[path], Quiet@DeleteFile[path]];
+        If[FileExistsQ[ipath], Quiet@DeleteFile[ipath]];
+        $iSVMDShardBase = KeyDrop[$iSVMDShardBase, shardKey];
+        $iSVMDDirtyRids = KeyDrop[$iSVMDDirtyRids, shardKey];
+        res = 0,
+        lines = (BaseEncode[BinarySerialize[$iSVMDStore[#]]] &) /@ keep;
+        (* the same bytes as before (one line per snapshot), written at once; their mark becomes the base *)
+        ba = StringToByteArray[StringJoin[(# <> "\n") & /@ lines], "ASCII"];
+        (* 過去の Abort/TimeConstrained 打ち切りでこの shard に残った stray stream を先に解放
+           (開いた write ハンドルは Dropbox 同期を止め conflicted copy の原因になる) *)
+        If[Length[DownValues[SourceVault`SourceVaultReleaseFileStreams]] > 0,
+          Quiet @ SourceVault`SourceVaultReleaseFileStreams[path]];
+        res = Quiet@Check[
+          Module[{strm = OpenWrite[path, BinaryFormat -> True]},
+            If[Head[strm] =!= OutputStream, $Failed,
+              WithCleanup[
+                BinaryWrite[strm, ba];
+                Length[lines],
+                Quiet @ Close[strm]]]],
+          $Failed];
+        If[IntegerQ[res],
+          $iSVMDShardBase[shardKey] = iSVMDBytesKey[ba];
+          $iSVMDDirtyRids = KeyDrop[$iSVMDDirtyRids, shardKey]];
+        (* \:8efd\:91cf\:30e1\:30bf\:30c7\:30fc\:30bf\:7d22\:5f15 sidecar \:3082\:540c\:6642\:66f4\:65b0 (\:672c\:6587\:3092\:30ed\:30fc\:30c9\:305b\:305a\:691c\:7d22\:3059\:308b\:305f\:3081) *)
+        iSVMDWriteIndexFile[ipath, (iSVMDIndexRow[$iSVMDStore[#]] &) /@ keep]],
+      iSVMDShardLockRelease[lock]];
     res];
 
 Options[SourceVaultMailStoreSave] = {"All" -> False};
@@ -1333,10 +1449,16 @@ SourceVaultMailStoreLoad[] :=
   Module[{root, files, all},
     root = SourceVaultMailStoreRoot[];
     $iSVMDStore = <||>; $iSVMDShardMembers = <||>; $iSVMDDirtyShards = <||>; $iSVMDLoadedShards = <||>;
+    $iSVMDDirtyRids = <||>; $iSVMDShardBase = <||>;
     files = If[DirectoryQ[root], FileNames["*.svmail", root, 2], {}];
     (* \:30b7\:30e3\:30fc\:30c9\:306f root/mbox/<yyyymm>.svmail\:3002\:65e7\:5358\:4e00\:30d5\:30a1\:30a4\:30eb snapshots.svmail \:306f\:9664\:5916 (\:79fb\:884c\:5bfe\:8c61)\:3002 *)
     files = Select[files, FileNameTake[#] =!= "snapshots.svmail" && iSVMDStoreFileQ[#] &];
-    all = Join @@ (iSVMDReadShardFile /@ files);
+    (* 2026-12-14: keep the mark of every file read (iSVMDWriteShard merges when another writer changed it) *)
+    all = Join @@ Map[
+      Function[f, With[{r = iSVMDReadShardFileKeyed[f]},
+        If[ListQ[r[[2]]], $iSVMDShardBase[iSVMDPathToShardKey[f]] = r[[2]]];
+        r[[1]]]],
+      files];
     Scan[iSVMDIndexSnapshot, all];
     Scan[AssociateTo[$iSVMDLoadedShards, iSVMDPathToShardKey[#] -> True] &, files];
     <|"Status" -> "Loaded", "Root" -> root, "Shards" -> Length[files],
@@ -1347,6 +1469,7 @@ SourceVaultMailLoadedCount[] := Length[$iSVMDStore];
 
 SourceVaultMailUnloadAll[] := (
   $iSVMDStore = <||>; $iSVMDShardMembers = <||>; $iSVMDDirtyShards = <||>; $iSVMDLoadedShards = <||>;
+  $iSVMDDirtyRids = <||>; $iSVMDShardBase = <||>;
   <|"Status" -> "Unloaded"|>);
 
 SourceVaultMailAvailableShards[mbox_ : All] :=
@@ -1359,12 +1482,38 @@ SourceVaultMailAvailableShards[mbox_ : All] :=
     If[mbox === All, parsed, Select[parsed, First[#] === mbox &]]];
 
 SourceVaultMailLoadShard[shardKey_String] :=
-  Module[{path = SourceVaultMailShardPath[shardKey], snaps},
+  Module[{path = SourceVaultMailShardPath[shardKey], snaps, lock, read},
     If[! FileExistsQ[path], Return[0]];
-    snaps = iSVMDReadShardFile[path];
+    (* 2026-12-14: read under the writers' lock (no half-written file) and keep the mark of what was read *)
+    lock = iSVMDShardLockAcquire[path];
+    read = WithCleanup[iSVMDReadShardFileKeyed[path], iSVMDShardLockRelease[lock]];
+    snaps = read[[1]];
     Scan[iSVMDIndexSnapshot, snaps];
+    If[ListQ[read[[2]]], $iSVMDShardBase[shardKey] = read[[2]]];
     AssociateTo[$iSVMDLoadedShards, shardKey -> True];
     Length[snaps]];
+
+(* 2026-12-14: read the loaded shards of a mailbox again from their files. A separate process (the job of
+   the saved prompt for new mail, ClaudeCode`ClaudeSubmitMailJob) rewrote them; the copies in this kernel are
+   older, and a later save here would write the older membership back over the new mail and summaries.
+   A dirty shard (changes not yet saved in this kernel) is left as it is. A record that another loaded shard
+   also lists stays in the store. Called by the job's OnDone in the kernel of the front end. *)
+iSVMDReloadLoadedShards[mbox_String] :=
+  Module[{keys, n = 0},
+    keys = Select[Keys[$iSVMDLoadedShards],
+      StringStartsQ[#, mbox <> "/"] && ! TrueQ[Lookup[$iSVMDDirtyShards, #, False]] &];
+    Scan[
+      Function[sk,
+        Module[{rids = Lookup[$iSVMDShardMembers, sk, {}], others},
+          others = Union @@ Values[KeyDrop[$iSVMDShardMembers, sk]];
+          $iSVMDStore = KeyDrop[$iSVMDStore, Complement[rids, others]];
+          $iSVMDShardMembers = KeyDrop[$iSVMDShardMembers, sk];
+          $iSVMDLoadedShards = KeyDrop[$iSVMDLoadedShards, sk];
+          $iSVMDShardBase = KeyDrop[$iSVMDShardBase, sk];   (* LoadShard keeps the mark of the file read now *)
+          n += SourceVaultMailLoadShard[sk]]],
+      keys];
+    <|"Status" -> "Reloaded", "MBox" -> mbox, "Shards" -> Length[keys], "Count" -> n|>];
+iSVMDReloadLoadedShards[_] := <|"Status" -> "Skipped"|>;
 
 (* period は位置引数だが "Latest" -> n / "Period" -> n の Rule 形でも受ける
    (View 側の "Latest" オプションと綴りを揃えて書かれた呼び出しが、黙って
@@ -1402,6 +1551,7 @@ SourceVaultMailMigrateToShards[] :=
     old = SourceVaultMailStorePath[];
     If[! FileExistsQ[old], Return[<|"Status" -> "NoLegacyFile", "Path" -> old|>]];
     $iSVMDStore = <||>; $iSVMDShardMembers = <||>; $iSVMDDirtyShards = <||>;
+    $iSVMDDirtyRids = <||>;
     snaps = iSVMDReadShardFile[old];
     Scan[iSVMDIndexSnapshot, snaps];
     sv = SourceVaultMailStoreSave["All" -> True];
@@ -1628,6 +1778,8 @@ SourceVaultMailAccounts::usage = "SourceVaultMailAccounts[] \:306f\:767b\:9332\:
 SourceVaultGetMailAccount::usage = "SourceVaultGetMailAccount[mbox] \:306f\:767b\:9332\:6e08\:307f\:30a2\:30ab\:30a6\:30f3\:30c8\:8a2d\:5b9a\:3092\:8fd4\:3059\:3002\:7121\:3051\:308c\:3070 Missing\:3002";
 SourceVaultRemoveMailAccount::usage = "SourceVaultRemoveMailAccount[mbox] \:306f\:767b\:9332\:3092\:524a\:9664\:3059\:308b\:3002";
 SourceVaultMailAccountsLoad::usage = "SourceVaultMailAccountsLoad[] \:306f vault config \:304b\:3089\:30a2\:30ab\:30a6\:30f3\:30c8\:8a2d\:5b9a\:3092\:8aad\:307f\:8fbc\:3080\:3002";
+$SourceVaultMailDefaultMBox::usage = "$SourceVaultMailDefaultMBox \:306f\:3001\:30e1\:30fc\:30eb\:30dc\:30c3\:30af\:30b9\:3092\:540d\:6307\:3057\:3057\:306a\:3044\:64cd\:4f5c (Routine Work \:30d1\:30ec\:30c3\:30c8\:306e\:300c\:65b0\:7740\:30e1\:30fc\:30eb\:300d\:306a\:3069) \:304c\:4f7f\:3046\:65e2\:5b9a\:306e\:30e1\:30fc\:30eb\:30dc\:30c3\:30af\:30b9\:3002\:5024\:306f SourceVaultRegisterMailAccount \:3067\:767b\:9332\:3057\:305f IMAP \:30a2\:30ab\:30a6\:30f3\:30c8\:306e\:540d\:524d (\"MBox\")\:3002\:65e2\:5b9a\:306f Automatic \:3067\:3001SourceVaultMailDefaultMBox[] \:304c\:6240\:6709\:8005\:306e\:8a2d\:5b9a\:304b\:3089\:6c7a\:3081\:308b\:3002\:6587\:5b57\:5217\:3092\:5165\:308c\:308b\:3068\:3001\:305d\:308c\:3092\:4f7f\:3046\:3002";
+SourceVaultMailDefaultMBox::usage = "SourceVaultMailDefaultMBox[] \:306f\:65e2\:5b9a\:306e\:30e1\:30fc\:30eb\:30dc\:30c3\:30af\:30b9\:306e\:540d\:524d\:3092\:8fd4\:3059\:3002\:9806\:306b\:3001$SourceVaultMailDefaultMBox \:304c\:6587\:5b57\:5217\:306a\:3089\:305d\:308c\:3001\:6240\:6709\:8005\:306e\:30a8\:30f3\:30c6\:30a3\:30c6\:30a3\:306e \"PrimaryMBox\" (SourceVaultUpdateEntity[1, <|\"PrimaryMBox\" -> \:540d\:524d|>] \:3067\:767b\:9332)\:3001\:767b\:9332\:6e08\:307f\:306e IMAP \:30a2\:30ab\:30a6\:30f3\:30c8\:306e\:6700\:521d\:306e 1 \:3064\:3002\:3069\:308c\:3082\:7121\:3051\:308c\:3070 Missing[\"NoDefaultMBox\"]\:3002SourceVaultMailDefaultMBox[x] \:306f\:3001x \:304c\:7a7a\:3067\:306a\:3044\:6587\:5b57\:5217\:306a\:3089 x\:3001Automatic \:306a\:3089 SourceVaultMailDefaultMBox[] \:3092\:8fd4\:3059\:3002";
 $SourceVaultMailSourceProviders::usage =
   "$SourceVaultMailSourceProviders is the fetch-source provider registry: \
 AuthMethod string -> Function[{mbox, srcOpts}, records]. When a registered \
@@ -1754,6 +1906,26 @@ SourceVaultRemoveMailAccount[mbox_String, OptionsPattern[]] :=
    $iSVMDMailAccounts = KeyDrop[$iSVMDMailAccounts, mbox];
    If[TrueQ[OptionValue["Persist"]], iSVMDMailAccountsSave[]];
    <|"Status" -> "Removed", "MBox" -> mbox|>);
+
+(* 2026-12-15: the default mailbox. What does not name a mailbox (the "new mail" button of the Routine Work palette)
+   asks here, so that the name of the owner's mailbox is not written into the code of a button.
+   Order: $SourceVaultMailDefaultMBox when it is a string; the "PrimaryMBox" of the owner entity (the identity layer,
+   the authority the mail agenda reads too); the first registered account. Nothing of these: Missing["NoDefaultMBox"]. *)
+If[! ValueQ[$SourceVaultMailDefaultMBox], $SourceVaultMailDefaultMBox = Automatic];
+iSVMDNameQ[s_] := StringQ[s] && StringTrim[s] =!= "";
+SourceVaultMailDefaultMBox[] :=
+  Module[{v = $SourceVaultMailDefaultMBox, e, m, names},
+    If[iSVMDNameQ[v], Return[StringTrim[v], Module]];
+    e = If[Length[DownValues[SourceVault`SourceVaultOwnerEntity]] > 0,
+      Quiet@Check[SourceVault`SourceVaultOwnerEntity[], Missing["NoOwner"]], Missing["NoIdentity"]];
+    m = If[AssociationQ[e], Lookup[e, "PrimaryMBox", Missing["NotSet"]], Missing["NotSet"]];
+    If[iSVMDNameQ[m], Return[StringTrim[m], Module]];
+    Quiet@Check[iSVMDMailAccountsEnsureLoaded[], Null];
+    names = If[AssociationQ[$iSVMDMailAccounts], Select[Keys[$iSVMDMailAccounts], iSVMDNameQ], {}];
+    If[names === {}, Missing["NoDefaultMBox"], First[names]]];
+SourceVaultMailDefaultMBox[mbox_String] := If[iSVMDNameQ[mbox], StringTrim[mbox], SourceVaultMailDefaultMBox[]];
+SourceVaultMailDefaultMBox[Automatic] := SourceVaultMailDefaultMBox[];
+SourceVaultMailDefaultMBox[___] := Missing["NoDefaultMBox"];
 
 (* ---- \:6d3e\:751f pending \:5224\:5b9a ---- *)
 SourceVaultMailDerivedPendingQ[snap_Association] :=
@@ -3253,7 +3425,9 @@ SourceVaultMailBodyRepair[mbox_String, period : Except[_Rule | _RuleDelayed], Op
 Options[SourceVaultMailAddSummaries] =
   {"Limit" -> Infinity, "Persist" -> True, "CheckpointEvery" -> 3,
    "Refresh" -> None, "DateFrom" -> Automatic, "DateTo" -> Automatic, "RepairBodiesFrom" -> None};
-SourceVaultMailAddSummaries[mbox_String, period_ : "Latest",
+(* 2026-12-15: the period is not a rule. SourceVaultMailAddSummaries[mbox, "DateFrom" -> d] (the owner's saved prompt)
+   was read as period = ("DateFrom" -> d): no shard was loaded for it and the option was not applied. *)
+SourceVaultMailAddSummaries[mbox_String, period : Except[_Rule | _RuleDelayed] : "Latest",
     OptionsPattern[]] :=
   Module[{ensured, result, rfrom = OptionValue["RepairBodiesFrom"], repair = None},
     ensured = SourceVaultMailEnsureLoaded[mbox, period];
@@ -5480,7 +5654,11 @@ iSVMDRegisterPrivacyContracts[] :=
       (* 2026-11-07: numeric floor only (no mail content in the output) *)
       SourceVault`SourceVaultRegisterPrivacyContract["SourceVaultMailRecipientPrivacyFloor",
         <|"Class" -> "Internal", "Module" -> "SourceVault_maildb.wl",
-          "NoDataFlow" -> "Reads the caller's snapshot headers and the owner's own addresses to decide personal vs bulk mail; returns only a PrivacyLevel number (0 or $SourceVaultMailPersonalPrivacyFloor), never addresses or text."|>]];
+          "NoDataFlow" -> "Reads the caller's snapshot headers and the owner's own addresses to decide personal vs bulk mail; returns only a PrivacyLevel number (0 or $SourceVaultMailPersonalPrivacyFloor), never addresses or text."|>];
+      (* 2026-12-15: the name of a mailbox (a setting), nothing of a mail *)
+      SourceVault`SourceVaultRegisterPrivacyContract["SourceVaultMailDefaultMBox",
+        <|"Class" -> "Internal", "Module" -> "SourceVault_maildb.wl",
+          "NoDataFlow" -> "Reads $SourceVaultMailDefaultMBox, the PrimaryMBox field of the owner entity and the names of the registered mail accounts; returns only the name of a mailbox (a configuration key) or Missing, never an address, a credential or anything of a mail."|>]];
     Null, Null];
 iSVMDRegisterPrivacyContracts[];
 

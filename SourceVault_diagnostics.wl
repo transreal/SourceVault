@@ -3025,7 +3025,73 @@ iSVDocComponentAction[name_String, ff_] := Switch[name,
   "LogCoverage" | "Codex" | "WebAccessReview",
     Button[Style[iSVDocL["診断ログ", "Log"], 10, FontFamily -> ff],
       iSVDocHold[iSVDocOpenLog[]], Method -> "Queued"],
+  "Instructions",
+    Button[Style[iSVDocL["監査・受入", "Audit…"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocAuditInstructions[]], Method -> "Queued"],
   _, ""];
+
+(* ---- Instructions の変更を監査して、YubiKey の ticket で基準に受け入れる (2026-12-17) ----
+   1) 受け入れ前の一覧 (AcceptBaseline の DryRun) を出し、ファイルごとに中身を見て・開いて確かめる
+   2) [セキュリティキーで受け入れ] で SourceVaultIntegrityOwnerAction が ticket の窓を出す
+      (AcceptBaseline は HardwarePresence が下限なので、キーが使える機ではキーに触れる承認になる)
+   3) 受け入れるのは監査画面に出したファイルだけ ("Paths")。窓の表示はその一覧に束縛される
+   基準を書くのは所有者の FE だけ。state.json は service の次の検査 (約 10 分ごと) で書き直されて正常に戻る *)
+iSVDocInstrPreview[path_String] := Module[{ext = ToLowerCase[FileExtension[path]], s},
+  Which[
+    ! FileExistsQ[path], iSVDocL["(ファイルがありません: 削除された変更)", "(file is missing: a removal)"],
+    ! MemberQ[{"md", "txt", "wl", "m", "json", "jsonl", "yaml", "yml", "wls", "py", "ps1"}, ext],
+      iSVDocL["(テキストでないので中身は出しません。[開く] で確かめてください)", "(not text; use [Open])"],
+    True,
+      s = Quiet @ Check[ReadString[File[path], CharacterEncoding -> "UTF-8"], $Failed];
+      If[! StringQ[s], iSVDocL["(読めませんでした)", "(unreadable)"],
+        If[StringLength[s] > 6000, StringTake[s, 6000] <> "\n…(" <> ToString[StringLength[s]] <> iSVDocL[" 文字のうち先頭 6000)", " chars, first 6000)"], s]]]];
+
+iSVDocAuditInstructions[] := Module[{own = <|"Kind" -> "OwnerCode", "Channel" -> "SystemDoctorInstructionsAudit"|>, r, changes, files, rows, paths, ok, res, ff = iSVDocFont[]},
+  If[Length[DownValues[SourceVault`SourceVaultIntegrityAcceptBaseline]] === 0 || Length[DownValues[SourceVault`SourceVaultIntegrityOwnerAction]] === 0,
+    Return[MessageDialog[iSVDocL["SourceVault_integrity.wl が読み込まれていません。", "SourceVault_integrity.wl is not loaded."]]]];
+  r = Block[{SourceVault`$SourceVaultPrincipal = own}, Quiet @ SourceVault`SourceVaultIntegrityAcceptBaseline["Instructions", "DryRun" -> True]];
+  If[! AssociationQ[r] || Lookup[r, "Status", ""] =!= "ReviewRequired",
+    Return[MessageDialog[Column[{iSVDocL["受け入れ前の一覧を作れませんでした。", "Could not list the changes."], Short[r, 3]}]]]];
+  changes = Lookup[r, "Changes", {}];
+  If[changes === {},
+    Return[MessageDialog[iSVDocL["基準と違う指示ファイルはありません。理由が残っているなら、service の次の検査 (約 10 分) で正常に戻ります。",
+      "No instruction file differs from the baseline; the state is refreshed by the next service check."]]]];
+  files = Quiet @ Check[SourceVault`SourceVaultInstructionFiles[], {}];
+  If[! ListQ[files], files = {}];
+  rows = Function[c, Append[c, "Path" -> Replace[
+      SelectFirst[files, AssociationQ[#] && Lookup[#, "RelPath", ""] === c["RelPath"] && Lookup[#, "Class", ""] === c["Class"] &, None],
+      {a_Association :> a["Path"], _ -> None}]]] /@ changes;
+  paths = Select[Lookup[rows, "Path"], StringQ];
+  ok = DialogInput[DynamicModule[{sel = 1},
+    Column[{
+      Style[iSVDocL["指示ファイルの変更の監査", "Audit instruction changes"], Bold, 13, RGBColor[0.75, 0.3, 0.1], FontFamily -> ff],
+      Style[iSVDocL["受け入れた基準と違うファイル: ", "Files differing from the baseline: "] <> ToString[Length[rows]] <>
+        iSVDocL["。中身を読み、意図した変更だけなら受け入れてください。覚えの無い変更 (特に TurnWiki・workflow) は受け入れずに原因を調べます。",
+          ". Accept only changes you intended."], 10, FontFamily -> ff],
+      Grid[Prepend[MapIndexed[Function[{row, i}, With[{p = row["Path"], k = i[[1]]},
+          {Style[row["RelPath"], 10, FontFamily -> ff], Style[row["Class"], 10, GrayLevel[0.35]], Style[row["Change"], 10, Bold],
+           Style[ToString[Lookup[row, "Group", ""]], 9, GrayLevel[0.45]],
+           Button[iSVDocL["中身", "View"], sel = k, Method -> "Preemptive"],
+           If[StringQ[p], Button[iSVDocL["開く", "Open"], SystemOpen[p], Method -> "Queued"], ""]}]], rows],
+          Style[#, Bold, 10] & /@ {iSVDocL["ファイル", "File"], iSVDocL["種類", "Class"], iSVDocL["変更", "Change"], iSVDocL["群", "Group"], "", ""}],
+        Alignment -> Left, Spacings -> {1, 0.4}, Dividers -> {None, {2 -> GrayLevel[0.7]}}],
+      Dynamic[With[{row = rows[[sel]]},
+        Column[{Style[row["RelPath"], Bold, 10],
+          Pane[Style[If[StringQ[row["Path"]], iSVDocInstrPreview[row["Path"]], iSVDocL["(パスが分かりません)", "(path unknown)"]], 9, FontFamily -> "Courier New", LineBreakWithin -> True],
+            {720, 320}, Scrollbars -> Automatic, FrameMargins -> 6]}]], TrackedSymbols :> {sel}],
+      Row[{DefaultButton[iSVDocL["セキュリティキーで受け入れる…", "Accept with security key…"], DialogReturn[True]], "  ",
+        CancelButton[iSVDocL["受け入れない", "Do not accept"], DialogReturn[False]]}]}, Spacings -> 0.8]],
+    WindowTitle -> "SystemDoctor: Instructions"];
+  If[! TrueQ[ok], Return[Null]];
+  (* 消えたファイルは今の一覧に無く Path が引けない: そのときは範囲を絞らない (ticket の窓に出る一覧が受け入れる範囲そのもの) *)
+  res = With[{ps = If[Length[paths] === Length[rows], paths, All]},SourceVault`SourceVaultIntegrityOwnerAction[SourceVault`SourceVaultIntegrityAcceptBaseline["Instructions", "Paths" -> ps,
+    "Note" -> "SystemDoctor audit"]]];
+  MessageDialog[Which[
+    AssociationQ[res] && Lookup[res, "Status", ""] === "Accepted",
+      iSVDocL["受け入れました (", "Accepted ("] <> ToString[Lookup[res, "Accepted", "?"]] <>
+        iSVDocL[" 件)。service の次の検査 (約 10 分) で Instructions が正常に戻ります。", " files). Instructions returns to OK at the next service check."],
+    FailureQ[res] && res[[1]] === "OwnerCancelled", iSVDocL["取り消しました。何も変えていません。", "Cancelled; nothing changed."],
+    True, Column[{iSVDocL["受け入れられませんでした。", "Not accepted."], Short[res, 4]}]]]];
 
 iSVDocComponentRows[comp_Association, ff_] :=
   KeyValueMap[Function[{name, c},

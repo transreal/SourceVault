@@ -87,7 +87,8 @@ Options: PriorPlan -> Missing["None"], TimeZone -> 0, PlanStart -> Automatic, De
 - **罠**: 弱結合シンボル解決には `Symbol[Identity["Ctx`name"]]` を使うこと。`Symbol["Ctx`name"]` のリテラル形式は WL 15 で一度 unevaluated を返すと以後も unevaluated のまま固着し、後から DownValues が増えても呼び出せなくなる(2026-10-30 確認)。
 - **罠**: live データ源(NBOnWorkTasks/NBCalendarEvents/todo items)の読み取りは「メッセージが出たか」でなく**結果が List か**で判定する(内部 `iSVRPReadList`)。`Quiet@Check[src, {}]` は無害な stray message(例: 初回 $onWork スキャンの r$::shdw)で成功した読み取りを捨て、初回表示で締切/レビューが欠落する(2026-11-07)。
 - **罠**: mailagenda の `SourceVaultMailAgendaItems`/`SourceVaultMailAgendaOpen` はパッケージ context 側で前方宣言済み(load 順に依らず public symbol に固定。未宣言だと Private の別 symbol を参照しメール帯が空になる)。
-- overdue 項目の todo 読み取り(ノート全体の parse)は path ごとに file size+更新時刻をキーとしてカーネル内にキャッシュする(上限超 400 件で全消去・ディスク書き込みなし。2026-11-25)。
+- **罠**: overdue 項目の todo 読み取り(ノート全体の parse)は path ごとに file size+更新時刻をキーとしてカーネル内にキャッシュする(上限超 400 件で全消去・ディスク書き込みなし。2026-11-25)。
+- **罠**: `iSVRPWrapConfidential` の L3 (notebook scan の ScheduledTask) は `iSVRPWhenFEFree` でガード済み。バックグラウンドタスクが評価中の FE に `CallFrontEnd` を呼ぶと FE とカーネル双方がフリーズする(`Stack[]` に `MathLink`CallFrontEnd` または `MathLink`CallFrontEndHeld` が含まれれば 0.5 秒後に再試行。機密マークなので諦めない)。同パターンを他 FE 操作に適用する際は `iClaudeFETalkingQ`(claudecode.wl)を参照(2026-12-16 確認)。
 
 ## プライバシー継承原則(全 view/data 共通)
 
@@ -100,7 +101,7 @@ Options: PriorPlan -> Missing["None"], TimeZone -> 0, PlanStart -> Automatic, De
   AccessLevel の Min が実効上限となり、上限超の項目はリストから**除外**される(wrap ではなく除外。オプションで AccessLevel より上げることはできない)。
 - view レベル: AgendaView/GanttView/LoadView は集約 PL ≥ 0.5 で**秘匿 wrap**
   (`iSVRPWrapConfidential`: L1 自己マーキング badge 付き Framed + L2 ClaudeCode`Confidential +
-  L3 NB スキャン予約 + L4 共有 registry)。wrap 時の返り値 Head は Graphics/Grid でなく Framed になる。
+  L3 NB スキャン予約(`iSVRPWhenFEFree` ガード付き) + L4 共有 registry)。wrap 時の返り値 Head は Graphics/Grid でなく Framed になる。
 - ProcessGraph は**合成用データ**(Graph)なので wrap しない。描画する caller が
   `iSVRPMaxPL[tasks]` で wrap する責務を持つ。
 

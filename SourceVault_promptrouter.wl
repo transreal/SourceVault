@@ -5760,6 +5760,189 @@ iSVPRAutoExecBlocked[exprStr_String, safety_, groupId_, route_] :=
         Method -> "Queued"]]},
     Spacings -> 0.3];
 
+(* ---------- 2026-12-14: the long mail steps of a saved route run in a separate process ----------
+   The saved prompt for new mail (FetchNew; AddSummaries; EnsureLoaded; View) was released here on the
+   kernel of the front end. On 2026-12-13 22:47-23:01 (the owner's front end) the IMAP fetch and 59 LLM
+   calls held that kernel for 14 minutes; a synchronous Dynamic of the palette timed out and the front
+   end showed the modal dialog "abort dynamic evaluation" (the owner's "freeze"). The earlier runs took
+   1 to 53 minutes.
+   With a front end, the top-level statements whose head is in $iSVPRBackgroundHeads go, in their order,
+   to ClaudeCode`ClaudeSubmitMailJob (one separate process); the other statements run here at once, so
+   the list appears now. When the job ends, the loaded shards of its mailboxes are read again in this
+   kernel (OnDone) and the notice offers the same list again (FollowUp). A heavy call that is not a
+   top-level statement (r = FetchNew[...]; ...) sends the whole expression to the separate process.
+   Without a front end (scripts, MCP, the service) or without claudecode, the expression is released here
+   as before. If the job cannot start (no license seat), the heavy steps are NOT run here: the notice
+   says so and the light steps still run. All-ASCII section (rule 30). *)
+$iSVPRBackgroundHeads = {"SourceVaultMailFetchNew", "SourceVaultMailAddSummaries",
+  "SourceVaultInferMailDerivedBatch", "SourceVaultMailBodyRepair"};
+(* Automatic: only when a front end is attached. True / False force it (tests). *)
+If[! ValueQ[$iSVPRBackgroundMode], $iSVPRBackgroundMode = Automatic];
+$iSVPRBackgroundDeadlineSeconds = 3600;
+(* the last notice of iSVPRReleaseSavedHeld (tests read it) *)
+If[! ValueQ[$iSVPRLastBackgroundNotice], $iSVPRLastBackgroundNotice = None];
+
+iSVPRBackgroundActiveQ[] :=
+  Switch[$iSVPRBackgroundMode,
+    True, True,
+    False, False,
+    _, Head[$FrontEnd] === FrontEndObject];
+
+(* the statements of a held expression, each as HoldComplete[stmt]; the Null of a trailing ";" is dropped.
+   2026-12-14 (2): a statement that is itself a CompoundExpression gives its own statements, at any depth.
+   The owner's saved route has a line break after each ";", so iSVPRParseHeld reads three expressions and
+   iSVPRHeldNormalize folds them to (FetchNew[..];); (AddSummaries[..];); (EnsureLoaded[..]; View[..]).
+   Before, the three statements had the head CompoundExpression, the plan called them "Mixed" and sent the
+   whole expression, the View included, to the separate process: no list appeared, the notice had no button
+   and said "0 new, 0 summaries, ? left" after 13 minutes of work (2026-12-14 18:00-18:13, the owner's
+   front end). The order of evaluation and the last value are the same in the flat form. *)
+iSVPRHeldStatements[held_HoldComplete] :=
+  DeleteCases[
+    Replace[held, {
+      HoldComplete[CompoundExpression[s___]] :>
+        Join @@ Map[iSVPRHeldStatements, List @@ Map[HoldComplete, Hold[s]]],
+      HoldComplete[e_] :> {HoldComplete[e]},
+      _ :> {}}],
+    HoldComplete[Null]];
+iSVPRHeldStatements[_] := {};
+
+(* {HoldComplete[a], HoldComplete[b]} -> HoldComplete[a; b] (one statement stays as it is) *)
+iSVPRJoinHeld[{one_HoldComplete}] := one;
+iSVPRJoinHeld[stmts : {__HoldComplete}] :=
+  Replace[Join @@ stmts, HoldComplete[s___] :> HoldComplete[CompoundExpression[s]]];
+iSVPRJoinHeld[_] := None;
+
+(* the name of the head of a call statement, or None (not evaluated) *)
+iSVPRStatementHeadName[HoldComplete[(h_Symbol)[___]]] := SymbolName[Unevaluated[h]];
+iSVPRStatementHeadName[_] := None;
+
+(* the names of every call head inside a held expression (not evaluated) *)
+iSVPRHeldCallNames[held_] :=
+  Quiet @ Check[
+    DeleteDuplicates @ Cases[held, (h_Symbol)[___] :> SymbolName[Unevaluated[h]],
+      {0, Infinity}, Heads -> True],
+    {}];
+
+(* <|"Background" -> {HoldComplete[stmt]..}, "Foreground" -> {..}|>, or None when nothing is heavy *)
+iSVPRBackgroundPlan[held_HoldComplete] :=
+  Module[{stmts, kinds},
+    If[! IntersectingQ[iSVPRHeldCallNames[held], $iSVPRBackgroundHeads], Return[None, Module]];
+    stmts = iSVPRHeldStatements[held];
+    kinds = Map[
+      Function[st, Which[
+        MemberQ[$iSVPRBackgroundHeads, iSVPRStatementHeadName[st]], "Background",
+        IntersectingQ[iSVPRHeldCallNames[st], $iSVPRBackgroundHeads], "Mixed",
+        True, "Foreground"]],
+      stmts];
+    (* "Whole" -> True: the expression goes as it is, so its value (a list of mails) is not shown here *)
+    If[stmts === {} || MemberQ[kinds, "Mixed"],
+      <|"Background" -> {held}, "Foreground" -> {}, "Whole" -> True|>,
+      <|"Background" -> Pick[stmts, kinds, "Background"],
+        "Foreground" -> Pick[stmts, kinds, "Foreground"], "Whole" -> False|>]];
+iSVPRBackgroundPlan[_] := None;
+
+(* the mailboxes the heavy calls name: their first string argument, or an option "MBox" -> mbox *)
+iSVPRBackgroundMBoxes[steps_] :=
+  DeleteDuplicates @ Join[
+    Cases[steps,
+      (h_Symbol)[m_String, ___] /; MemberQ[$iSVPRBackgroundHeads, SymbolName[Unevaluated[h]]] :> m,
+      {0, Infinity}, Heads -> True],
+    Cases[steps, ("MBox" -> m_String) :> m, {0, Infinity}]];
+
+(* the title of the notices: "<mbox> no shinchaku meeru no shutoku to youyaku" etc. *)
+iSVPRBackgroundLabel[steps_, mboxes_List] :=
+  Module[{names = iSVPRHeldCallNames[steps], mb, fetchQ, sumQ},
+    mb = If[mboxes === {}, "\:30e1\:30fc\:30eb", StringRiffle[mboxes, ", "]];
+    fetchQ = MemberQ[names, "SourceVaultMailFetchNew"];
+    sumQ = IntersectingQ[names,
+      {"SourceVaultMailAddSummaries", "SourceVaultInferMailDerivedBatch", "SourceVaultMailBodyRepair"}];
+    Which[
+      fetchQ && sumQ, mb <> " \:306e\:65b0\:7740\:30e1\:30fc\:30eb\:306e\:53d6\:5f97\:3068\:8981\:7d04",
+      fetchQ, mb <> " \:306e\:65b0\:7740\:30e1\:30fc\:30eb\:306e\:53d6\:5f97",
+      True, mb <> " \:306e\:30e1\:30fc\:30eb\:306e\:8981\:7d04"]];
+
+(* runs in the separate process: the heavy statements in their order. The summary goes to done.json
+   (claudecode reads "New", "Failed", "Batch" -> "Processed" / "RemainingPending"); it holds counts,
+   the status and the reason of each step, and no mail content.
+   2026-12-14 (2): when no step returns an Association (a whole expression sent as one step returns the
+   value of its last statement), the counts are not known: "New" and "Processed" are "?" and not 0. *)
+iSVPRRunBackgroundSteps[steps_List] :=
+  Module[{out = {}, newN = 0, proc = 0, remain = "?", failed = 0, known = False},
+    Do[
+      Module[{r, stt, b},
+        r = Quiet @ Check[ReleaseHold[st], $Failed];
+        If[AssociationQ[r], known = True];
+        stt = Which[
+          AssociationQ[r], ToString[Lookup[r, "Status", "?"]],
+          r === $Failed || r === $Aborted, "Failed",
+          True, "?"];
+        If[AssociationQ[r] && IntegerQ[Lookup[r, "New", None]], newN += r["New"]];
+        b = If[AssociationQ[r],
+          If[AssociationQ[Lookup[r, "Batch", None]], r["Batch"], r], <||>];
+        If[IntegerQ[Lookup[b, "Processed", None]], proc += b["Processed"]];
+        If[IntegerQ[Lookup[b, "RemainingPending", None]], remain = b["RemainingPending"]];
+        If[MemberQ[{"Failed", "Error"}, stt], failed++];
+        AppendTo[out, <|"Head" -> ToString[iSVPRStatementHeadName[st]], "Status" -> stt,
+          "Reason" -> If[AssociationQ[r], ToString[Lookup[r, "Reason", ""]], ""]|>]],
+      {st, steps}];
+    <|"Status" -> If[failed === 0, "Ok", "Partial"], "New" -> If[known, newN, "?"], "Failed" -> failed,
+      "Batch" -> <|"Processed" -> If[known, proc, "?"], "RemainingPending" -> remain|>, "Steps" -> out|>];
+iSVPRRunBackgroundSteps[_] := <|"Status" -> "Error", "Reason" -> "BadSteps"|>;
+
+iSVPRPrintNotice[text_String, color_] :=
+  ($iSVPRLastBackgroundNotice = text;
+   Quiet @ Check[
+     If[Head[$FrontEnd] === FrontEndObject && Length[DownValues[NBAccess`NBWritePrintNotice]] > 0,
+       NBAccess`NBWritePrintNotice[None, text, color]],
+     Null]);
+
+(* release a saved expression: the heavy mail steps in a separate process (with a front end), the rest here *)
+iSVPRReleaseSavedHeld[held_HoldComplete] :=
+  Module[{plan, submit, bg, fg, mbs, label, bgHeld, onDone, fu, nb, sub, ok, err, note, color},
+    plan = iSVPRBackgroundPlan[held];
+    submit = "ClaudeCode`ClaudeSubmitMailJob";
+    If[plan === None || ! TrueQ[iSVPRBackgroundActiveQ[]] || Names[submit] === {} ||
+       Length[DownValues[Evaluate[Symbol[submit]]]] === 0,
+      Return[Quiet @ Check[ReleaseHold[held], $Failed], Module]];
+    bg = plan["Background"]; fg = plan["Foreground"];
+    mbs = iSVPRBackgroundMBoxes[bg];
+    label = iSVPRBackgroundLabel[bg, mbs];
+    bgHeld = With[{s = bg}, HoldComplete[iSVPRRunBackgroundSteps[s]]];
+    onDone = With[{m = mbs}, HoldComplete[Scan[iSVMDReloadLoadedShards, m]]];
+    fu = If[fg === {}, None, iSVPRJoinHeld[fg]];
+    nb = Quiet @ Check[EvaluationNotebook[], None];
+    If[! MatchQ[nb, _NotebookObject], nb = None];
+    sub = Quiet @ Check[
+      Symbol[submit][bgHeld, "Notebook" -> nb, "Label" -> label, "OnDone" -> onDone,
+        "FollowUp" -> fu, "DeadlineSeconds" -> $iSVPRBackgroundDeadlineSeconds],
+      $Failed];
+    err = If[AssociationQ[sub], Lookup[sub, "Error", None], "SubmitFailed"];
+    ok = AssociationQ[sub] && TrueQ[Lookup[sub, "Submitted", False]] && ! StringQ[err];
+    color = If[ok, RGBColor[0.15, 0.45, 0.3], RGBColor[0.8, 0.4, 0]];
+    note = Which[
+      ok && TrueQ[Lookup[sub, "AlreadyRunning", False]],
+        "\:2709\:fe0f \:524d\:306b\:59cb\:3081\:305f\:30e1\:30fc\:30eb\:306e\:4ed5\:4e8b\:304c\:307e\:3060\:52d5\:3044\:3066\:3044\:307e\:3059\:3002\:7d42\:308f\:3063\:305f\:3089\:3053\:306e\:30ce\:30fc\:30c8\:306b\:77e5\:3089\:305b\:307e\:3059\:3002\:3044\:307e\:51fa\:3059\:4e00\:89a7\:306f\:53d6\:5f97\:306e\:524d\:306e\:3082\:306e\:3067\:3059\:3002",
+      ok,
+        "\:2709\:fe0f " <> label <>
+        " \:3092\:5225\:306e\:30d7\:30ed\:30bb\:30b9\:3067\:59cb\:3081\:307e\:3057\:305f\:3002\:305d\:306e\:9593\:3082 FE \:306f\:4f7f\:3048\:307e\:3059\:3002\:7d42\:308f\:3063\:305f\:3089\:3053\:306e\:30ce\:30fc\:30c8\:306b\:77e5\:3089\:305b\:307e\:3059\:3002" <>
+        If[fg === {}, "", " \:3044\:307e\:51fa\:3059\:4e00\:89a7\:306f\:53d6\:5f97\:306e\:524d\:306e\:3082\:306e\:3067\:3059\:3002"] <>
+        (* 2026-12-14 (2): the whole expression runs in the separate process; say that nothing is shown here *)
+        If[TrueQ[Lookup[plan, "Whole", False]],
+          " \:5f0f\:306e\:5168\:4f53\:3092\:5225\:306e\:30d7\:30ed\:30bb\:30b9\:3067\:8a55\:4fa1\:3059\:308b\:306e\:3067\:3001\:7d50\:679c\:306e\:8868\:793a\:306f\:3053\:306e\:30ce\:30fc\:30c8\:306b\:51fa\:307e\:305b\:3093\:3002",
+          ""],
+      True,
+        "\:26a0\:fe0f " <> label <> " \:3092\:59cb\:3081\:3089\:308c\:307e\:305b\:3093\:3067\:3057\:305f (" <>
+        Switch[err,
+          "NoSeat", "\:30e9\:30a4\:30bb\:30f3\:30b9\:306e\:5e2d\:304c\:7a7a\:3044\:3066\:3044\:307e\:305b\:3093",
+          "StartProcessFailed", "\:5225\:30d7\:30ed\:30bb\:30b9\:3092\:8d77\:52d5\:3067\:304d\:307e\:305b\:3093\:3067\:3057\:305f",
+          _, ToString[err]] <>
+        ")\:3002\:53d6\:5f97\:3068\:8981\:7d04\:306f\:3057\:3066\:3044\:307e\:305b\:3093\:3002\:3044\:307e\:51fa\:3059\:4e00\:89a7\:306f\:524d\:306e\:307e\:307e\:3067\:3059\:3002\:5c11\:3057\:5f85\:3063\:3066\:304b\:3089\:3082\:3046\:4e00\:5ea6\:5b9f\:884c\:3057\:3066\:304f\:3060\:3055\:3044\:3002"];
+    iSVPRPrintNotice[note, color];
+    If[fg === {},
+      Style[note, Bold, color, FontFamily -> "Yu Gothic UI"],
+      Quiet @ Check[ReleaseHold[iSVPRJoinHeld[fg]], $Failed]]];
+iSVPRReleaseSavedHeld[_] := $Failed;
+
 Options[SourceVaultRunPrimaryRoute] = {};
 
 SourceVaultRunPrimaryRoute[groupId_String, opts:OptionsPattern[]] :=
@@ -5798,7 +5981,9 @@ SourceVaultRunPrimaryRoute[groupId_String, opts:OptionsPattern[]] :=
         <|"Kind" -> "FunctionResult"|>],
       Null];
     Module[{res},
-      res = Quiet @ Check[ReleaseHold[held], $Failed];
+      (* 2026-12-14: the heavy mail steps go to a separate process when a front end is attached
+         (iSVPRReleaseSavedHeld above); otherwise this is the old ReleaseHold *)
+      res = iSVPRReleaseSavedHeld[held];
       (* AUTO 実行も起動回数に計上。$Failed ならエラー回数も加算。 *)
       iSVPRBumpLaunch[primary, res === $Failed || res === $Aborted];
       res]];

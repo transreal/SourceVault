@@ -562,9 +562,13 @@ iPScheduleFlush[] :=
       SessionSubmit[ScheduledTask[iPFlushTick[], {0.4}]],
       $svPFlushScheduled = False]];
 
+(* 2026-12-16: 割り込まれた側の評価が FE へ書いている途中 (外側が CallFrontEnd) なら、この回は流し込まずに次の回へ回す。
+   途中で FE を呼ぶと、カーネルは返事を、FE は書きかけの式の残りを待って、どちらも進まない (claudecode.wl の
+   iClaudeFETalkingQ の注。再現: test codes/fe_write_interrupt_test.wls)。未処理の要求は残るので、印は次の回に付く *)
+iPFETalkingQ[] := IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}];
 iPFlushTick[] :=
   Quiet @ Check[
-    (iPFlushPending[];
+    (If[! iPFETalkingQ[], iPFlushPending[]];
      If[$svPPending === {},
        $svPFlushScheduled = False,
        Quiet @ Check[

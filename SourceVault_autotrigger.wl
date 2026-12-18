@@ -907,8 +907,10 @@ iSVOTSign[t_Association] := Module[{key = iSVOTKeyMaterial[ToString[Lookup[t, "K
    (weakly coupled): without that module such a ticket is KeyUnavailable, never accepted. *)
 $iSVOTHardwareKeyIds = {"owner-hw", "root-hw"};
 $iSVOTAssuranceRank = <|"SoftwareDialog" -> 1, "PlatformPresence" -> 2, "HardwarePresence" -> 3, "HardwareVerified" -> 4|>;
-(* actions that never accept a software ticket, whatever the owner's table says *)
-$iSVOTBuiltinMinAssurance = <|"RatifyProvisional" -> "HardwarePresence"|>;
+(* actions that never accept a software ticket, whatever the owner's table says.
+   ChangeCellPrivacy (2026-12-13, doc 16 end of 11.40): SourceVault_nbenc.wl changes the PL of an encrypted cell. Raising it needs a
+   touch (this floor: the dialog offers no provisional approval); lowering it asks "Level" -> "H2" (touch + PIN) and nbenc checks HardwareVerified. *)
+$iSVOTBuiltinMinAssurance = <|"RatifyProvisional" -> "HardwarePresence", "ChangeCellPrivacy" -> "HardwarePresence"|>;
 $iSVOTRatifyWithinSeconds = 7*86400;
 iSVOTHardwareQ[t_] := AssociationQ[t] && MemberQ[$iSVOTHardwareKeyIds, Lookup[t, "KeyId", ""]];
 iSVOTMachine[] := ToLowerCase @ If[Length[DownValues[SourceVault`SourceVaultMachineTag]] > 0,

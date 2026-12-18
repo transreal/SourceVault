@@ -874,10 +874,13 @@ iSVRTPumpStart[seconds_] := (iSVRTPumpStop[];
 
 (* ワーカーが出した行だけをステータスバーへ移す。カーネル側で文面を作らないのは、
    表示と実際の状態がずれないようにするため (行の出所は 1 つ)。 *)
+(* 2026-12-16: 割り込まれた側が FE へ書いている途中 (外側が CallFrontEnd) か。書きかけのところへ FE を呼ぶと、
+   カーネルは返事を、FE は式の残りを待って止まる。SlideWorkflow の iSWFETalkingQ と同じ (SlideWorkflow 無しでも効くように持つ) *)
+iSVRTFETalkingQ[] := IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}];
 iSVRTPump[] := Module[{state, seq, line},
   (* 呼び出し側 (SlideWorkflow のボタン) が FE とやり取りしている間はこの回を飛ばす。
      割り込みから FE を呼ぶと互いの返事を待ち合って止まる (2026-09-28) *)
-  If[TrueQ[SourceVault`$SourceVaultRealtimeHoldFE], Return[Null]];
+  If[TrueQ[SourceVault`$SourceVaultRealtimeHoldFE] || iSVRTFETalkingQ[], Return[Null]];
   iSVRTTrace["Pump >"];
   state = iSVRTReadState[];
   seq = Lookup[state, "statusSeq", None];

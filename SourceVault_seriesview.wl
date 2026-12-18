@@ -120,7 +120,7 @@ $iSVSVReason = <|"Category:TaskRequest" -> "\:5206\:985e: \:4f5c\:696d\:306e\:4f
   "MarkedDone" -> "\:51e6\:7406\:6e08\:307f\:306b\:3057\:305f", "NotebookDone" -> "\:4f5c\:696d\:30ce\:30fc\:30c8\:304c\:5b8c\:4e86", "TodoDone" -> "Todo \:304c\:5b8c\:4e86", "Notebook" -> "\:4f5c\:696d\:30ce\:30fc\:30c8\:3067\:9032\:884c\:4e2d",
   "Todo" -> "Todo \:3067\:9032\:884c\:4e2d", "TodoPass" -> "Todo \:3092\:898b\:9001\:308a\:4e2d", "LLM" -> "LLM \:304c\:51e6\:7406\:4e2d", "Accepted:Reply" -> "\:8fd4\:4fe1\:3092\:6e96\:5099\:4e2d",
   "Accepted:Manual" -> "\:7740\:624b\:6e08\:307f", "Accepted:Notebook" -> "\:4f5c\:696d\:30ce\:30fc\:30c8\:3067\:9032\:884c\:4e2d", "Accepted:Todo" -> "Todo \:3067\:9032\:884c\:4e2d",
-  "Deferred" -> "\:4fdd\:7559\:4e2d", "OutboundOnly" -> "\:81ea\:5206\:304c\:51fa\:3057\:305f\:30e1\:30fc\:30eb\:3060\:3051", "OwnerRejected" -> "\:6240\:6709\:8005\:304c\:5374\:4e0b"|>;
+  "Deferred" -> "\:4fdd\:7559\:4e2d", "OutboundOnly" -> "\:81ea\:5206\:304c\:51fa\:3057\:305f\:30e1\:30fc\:30eb\:3060\:3051", "OneTimeCode" -> "\:30ef\:30f3\:30bf\:30a4\:30e0\:30d1\:30b9\:30ef\:30fc\:30c9 (\:5c4a\:3044\:305f\:6642\:3060\:3051\:6709\:52b9)", "OwnerRejected" -> "\:6240\:6709\:8005\:304c\:5374\:4e0b"|>;
 
 $iSVSVAction = <|"Reply" -> "\:8fd4\:4fe1", "Notebook" -> "\:30ce\:30fc\:30c8", "Todo" -> "Todo", "Confirm" -> "\:78ba\:8a8d\:306e\:307f"|>;
 $iSVSVBasis = <|"SameAsLast" -> "\:524d\:56de\:3068\:540c\:3058", "BusinessLastYear" -> "\:6628\:5e74\:5ea6\:306e\:540c\:3058\:6bb5\:968e\:3068\:540c\:3058", "Category" -> "\:5206\:985e\:304b\:3089"|>;
@@ -805,12 +805,16 @@ iSVSPRun[label_String, body_] := Module[{t0 = AbsoluteTime[], queued, res, done 
 (* a view in a window of its own (one window per key; the old one is closed). The view is computed HERE, inside the queued
    button; what the window holds only draws the stored data. The windows cannot be saved: they are views of the mail store. *)
 SetAttributes[iSVSPOpenWindow, HoldRest];
-iSVSPOpenWindow[key_String, title0_, content_] := Module[{old = Lookup[$iSVSPWindows, key, None], nb, title = ToString[title0], c},
+iSVSPOpenWindow[key_String, title0_, content_] := iSVSPOpenWindow[key, title0, content, {}];
+(* 2026-12-15: before0 = cells put above the view (the head line of the "new mail" window, under which the notices go) *)
+iSVSPOpenWindow[key_String, title0_, content_, before0_] := Module[{old = Lookup[$iSVSPWindows, key, None], nb, title = ToString[title0], c, before},
   If[MatchQ[old, _NotebookObject], Quiet @ NotebookClose[old]];
   c = content;
+  before = Replace[before0, Except[_List] -> {}];
   iSVSPBusyClose[];      (* the result is not opened behind the notice *)
   nb = If[$iSVSPCreateWindow =!= Automatic, $iSVSPCreateWindow[title, c],
-    Quiet @ CreateDocument[ExpressionCell[c, "Output"], WindowTitle -> title, WindowSize -> {1280, 780}, Saveable -> False]];
+    Quiet @ CreateDocument[If[before === {}, ExpressionCell[c, "Output"], Join[before, {ExpressionCell[c, "Output"]}]],
+      WindowTitle -> title, WindowSize -> {1280, 780}, Saveable -> False]];
   If[MatchQ[nb, _NotebookObject], $iSVSPWindows[key] = nb,
     If[$iSVSPCreateWindow === Automatic, Quiet @ MessageDialog[iSVSPL["\:30a6\:30a4\:30f3\:30c9\:30a6\:3092\:958b\:3051\:307e\:305b\:3093\:3067\:3057\:305f: ", "Could not open: "] <> title]]];
   nb];
@@ -851,6 +855,125 @@ iSVSPView["ledger"] := iSVSPLedgerView[];
 iSVSPView["help"] := iSVSPHelpView[];
 iSVSPOpen[key_String] := With[{t = Lookup[$iSVSPViews, key, {key, key}]},
   iSVSPBusyShow[iSVSPL @@ t]; iSVSPOpenWindow[key, iSVSPL @@ t, iSVSPView[key]]];
+
+(* ---- new mail (owner, 2026-12-15): what the saved prompt "\:65b0\:7740\:30e1\:30fc\:30eb" does, as a button, in a window of its own ----
+   SourceVaultMailFetchNew and SourceVaultMailAddSummaries go to a separate process (ClaudeCode`ClaudeSubmitMailJob; on
+   2026-12-13 the same steps, evaluated on the kernel of the front end, held it for 14 minutes). The list
+   (SourceVaultMailEnsureLoaded; SourceVaultMailView) is computed here, inside the queued button, and opens in a window:
+   a head line, a line that says what was started, the list as it is before the fetch. When the job ends, claudecode
+   writes its notice (the counts and a button) under that line; the button writes the list again as an input cell and
+   evaluates it there -- in a cell of a notebook, so that the marks of a confidential list are set the usual way.
+   The mailbox is not written into the button: it hands over SourceVault`$SourceVaultMailDefaultMBox, and
+   SourceVaultMailDefaultMBox (SourceVault_maildb.wl) says which mailbox that is.
+   Without claudecode, or without a license seat, the heavy steps are NOT run here: the line says so, the list opens.
+   Pressed again while its job runs: the window comes to the front, nothing is started or computed again. *)
+$iSVSPNewMailLimit = 30;
+(* summaries: the mails of today and this many days back that have none (the saved prompt says one day; the day is
+   worked out in the separate process, when the step runs). Not a number: every mail of the month without a summary *)
+$iSVSPNewMailSummaryDays = 1;
+$iSVSPNewMailDeadline = 3600;
+$iSVSPOkColor = RGBColor[0.15, 0.45, 0.3];
+$iSVSPWarnColor = RGBColor[0.8, 0.4, 0];
+If[! AssociationQ[$iSVSPNewMailJobs], $iSVSPNewMailJobs = <||>];   (* mailbox -> <|"JobID", "StartedAt", "Window"|> while its job runs *)
+$iSVSPNewMailLastNote = None;                                        (* the line of the last press (tests read it) *)
+
+iSVSPNewMailMBox[mbox0_] := Which[
+  iSVSPDefinedQ["SourceVault`SourceVaultMailDefaultMBox"], Symbol[Identity["SourceVault`SourceVaultMailDefaultMBox"]][mbox0],
+  StringQ[mbox0] && StringTrim[mbox0] =!= "", StringTrim[mbox0],
+  True, Missing["NoDefaultMBox"]];
+(* the heavy steps (the separate process) and the list (here; also what the button of the notice writes) *)
+iSVSPNewMailSteps[mbox_String] := With[{m = mbox, back = If[IntegerQ[$iSVSPNewMailSummaryDays] && $iSVSPNewMailSummaryDays >= 0, -$iSVSPNewMailSummaryDays, None]},
+  {HoldComplete[SourceVault`SourceVaultMailFetchNew[m, "Period" -> "Latest"]],
+   (* the period is written out: without it the option would be read as the period (an optional argument takes a rule) *)
+   If[IntegerQ[back],
+     HoldComplete[SourceVault`SourceVaultMailAddSummaries[m, "Latest", "DateFrom" -> DatePlus[Today, back]]],
+     HoldComplete[SourceVault`SourceVaultMailAddSummaries[m, "Latest"]]]}];
+iSVSPNewMailListHeld[mbox_String] := With[{m = mbox, lim = $iSVSPNewMailLimit},
+  HoldComplete[SourceVault`SourceVaultMailEnsureLoaded[m, "Latest"]; SourceVault`SourceVaultMailView["", "MBox" -> m, "Limit" -> lim]]];
+iSVSPNewMailLabel[mbox_String] := mbox <> iSVSPL[" \:306e\:65b0\:7740\:30e1\:30fc\:30eb\:306e\:53d6\:5f97\:3068\:8981\:7d04", ": new mail (fetch and summaries)"];
+iSVSPNewMailTitle[mbox_String] := iSVSPL["\:65b0\:7740\:30e1\:30fc\:30eb: ", "New mail: "] <> mbox;
+iSVSPNewMailHeaderCell[title_String] := TextCell[Row[{Style[title, Bold, 14, RGBColor[0.2, 0.4, 0.75]], "   ",
+    Style[DateString[{"Month", "/", "Day", " ", "Hour24", ":", "Minute"}], 10, GrayLevel[0.4]]}], "Text", CellTags -> {"claudecode-notice"}];
+
+(* a job this palette started for the mailbox is still running (its OnDone has not come; a job is stopped at its deadline) *)
+iSVSPNewMailRunningQ[mbox_String] := With[{j = Lookup[$iSVSPNewMailJobs, mbox, None]},
+  AssociationQ[j] && NumberQ[Lookup[j, "StartedAt", None]] && AbsoluteTime[] - j["StartedAt"] < $iSVSPNewMailDeadline + 60];
+iSVSPWindowOpenQ[nb_] := MatchQ[nb, _NotebookObject] && (! TrueQ[$Notebooks] || MemberQ[Quiet @ Check[Notebooks[], {}], nb]);
+
+(* the job's OnDone, evaluated on this kernel by claudecode's poll: the shards the child rewrote are read again (a later
+   save here must not write the older copies back), and the mailbox has no running job any more *)
+iSVSPNewMailEnded[mbox_String] := (
+  If[iSVSPDefinedQ["SourceVault`Private`iSVMDReloadLoadedShards"],
+    Quiet @ Check[Symbol[Identity["SourceVault`Private`iSVMDReloadLoadedShards"]][mbox], Null]];
+  $iSVSPNewMailJobs = KeyDrop[$iSVSPNewMailJobs, mbox];);
+
+(* starts the job; <|"Ok", "Note", "Color"|> (the line for the window). nb: the window claudecode writes its notice into *)
+iSVSPNewMailSubmit[mbox_String, nb_] := Module[{label = iSVSPNewMailLabel[mbox], held, onDone, sub, err, ok, mine, j},
+  If[! iSVSPDefinedQ["ClaudeCode`ClaudeSubmitMailJob"],
+    Return[<|"Ok" -> False, "Color" -> $iSVSPWarnColor, "Note" -> "\:26a0\:fe0f " <> label <>
+      iSVSPL[" \:3092\:59cb\:3081\:3089\:308c\:307e\:305b\:3093\:3067\:3057\:305f (claudecode \:304c\:8aad\:307f\:8fbc\:307e\:308c\:3066\:3044\:307e\:305b\:3093)\:3002\:53d6\:5f97\:3068\:8981\:7d04\:306f\:3057\:3066\:3044\:307e\:305b\:3093\:3002\:4e0b\:306e\:4e00\:89a7\:306f\:524d\:306e\:307e\:307e\:3067\:3059\:3002",
+        " could not be started (claudecode is not loaded). Nothing was fetched or summarized; the list below is as it was."]|>, Module]];
+  held = With[{s = iSVSPNewMailSteps[mbox]}, HoldComplete[SourceVault`Private`iSVPRRunBackgroundSteps[s]]];
+  onDone = With[{m = mbox}, HoldComplete[iSVSPNewMailEnded[m]]];
+  sub = Quiet @ Check[Symbol[Identity["ClaudeCode`ClaudeSubmitMailJob"]][held, "Notebook" -> nb, "Label" -> label,
+      "OnDone" -> onDone, "FollowUp" -> iSVSPNewMailListHeld[mbox], "DeadlineSeconds" -> $iSVSPNewMailDeadline], $Failed];
+  err = If[AssociationQ[sub], Lookup[sub, "Error", None], "SubmitFailed"];
+  ok = AssociationQ[sub] && TrueQ[Lookup[sub, "Submitted", False]] && ! StringQ[err];
+  Which[
+    ok && TrueQ[Lookup[sub, "AlreadyRunning", False]],
+      j = Lookup[$iSVSPNewMailJobs, mbox, <||>];
+      mine = iSVSPNewMailRunningQ[mbox] && Lookup[j, "JobID", None] === Lookup[sub, "JobID", Missing["NoJobID"]];
+      <|"Ok" -> True, "AlreadyRunning" -> True, "Mine" -> mine, "Color" -> $iSVSPWarnColor, "Note" -> If[mine,
+        "\:2709\:fe0f " <> label <> iSVSPL[" \:306f " <> DateString[j["StartedAt"], {"Hour24", ":", "Minute"}] <>
+            " \:306b\:59cb\:3081\:305f\:3082\:306e\:304c\:307e\:3060\:52d5\:3044\:3066\:3044\:307e\:3059\:3002\:305d\:306e\:901a\:77e5\:3092\:66f8\:304f\:30a6\:30a4\:30f3\:30c9\:30a6\:304c\:9589\:3058\:3089\:308c\:305f\:306e\:3067\:3001\:7d42\:308f\:308a\:306e\:901a\:77e5\:306f\:51fa\:307e\:305b\:3093\:3002\:5c11\:3057\:5f85\:3063\:3066\:304b\:3089\:3082\:3046\:4e00\:5ea6\:62bc\:3059\:3068\:3001\:53d6\:5f97\:306e\:3042\:3068\:306e\:4e00\:89a7\:304c\:51fa\:307e\:3059\:3002\:4e0b\:306e\:4e00\:89a7\:306f\:53d6\:5f97\:306e\:524d\:306e\:3082\:306e\:3067\:3059\:3002",
+          " started at " <> DateString[j["StartedAt"], {"Hour24", ":", "Minute"}] <>
+            " is still running. Its window was closed, so no notice will come; press again later. The list below is from before the fetch."],
+        "\:2709\:fe0f " <> iSVSPL["\:307b\:304b\:306e\:30e1\:30fc\:30eb\:306e\:4ed5\:4e8b (\:53d6\:5f97\:304b\:8981\:7d04) \:304c\:307e\:3060\:52d5\:3044\:3066\:3044\:308b\:306e\:3067\:3001\:65b0\:3057\:3044\:53d6\:5f97\:306f\:59cb\:3081\:3066\:3044\:307e\:305b\:3093\:3002\:305d\:306e\:4ed5\:4e8b\:304c\:7d42\:308f\:3063\:3066\:304b\:3089\:3001\:3082\:3046\:4e00\:5ea6\:62bc\:3057\:3066\:304f\:3060\:3055\:3044\:3002\:4e0b\:306e\:4e00\:89a7\:306f\:524d\:306e\:307e\:307e\:3067\:3059\:3002",
+          "Another mail job (a fetch or summaries) is still running, so no new fetch was started. Press again when it has ended. The list below is as it was."]]|>,
+    ok,
+      $iSVSPNewMailJobs[mbox] = <|"JobID" -> Lookup[sub, "JobID", None], "StartedAt" -> AbsoluteTime[], "Window" -> nb|>;
+      <|"Ok" -> True, "Color" -> $iSVSPOkColor, "Note" -> "\:2709\:fe0f " <> label <>
+        iSVSPL[" \:3092\:5225\:306e\:30d7\:30ed\:30bb\:30b9\:3067\:59cb\:3081\:307e\:3057\:305f\:3002\:305d\:306e\:9593\:3082 FE \:306f\:4f7f\:3048\:307e\:3059\:3002\:7d42\:308f\:3063\:305f\:3089\:3053\:306e\:30a6\:30a4\:30f3\:30c9\:30a6\:306b\:77e5\:3089\:305b\:307e\:3059\:3002\:4e0b\:306e\:4e00\:89a7\:306f\:53d6\:5f97\:306e\:524d\:306e\:3082\:306e\:3067\:3059\:3002",
+          " was started in a separate process; the front end stays free. A notice comes here when it ends. The list below is from before the fetch."]|>,
+    True,
+      <|"Ok" -> False, "Error" -> err, "Color" -> $iSVSPWarnColor, "Note" -> "\:26a0\:fe0f " <> label <>
+        iSVSPL[" \:3092\:59cb\:3081\:3089\:308c\:307e\:305b\:3093\:3067\:3057\:305f (", " could not be started ("] <>
+        Switch[err,
+          "NoSeat", iSVSPL["\:30e9\:30a4\:30bb\:30f3\:30b9\:306e\:5e2d\:304c\:7a7a\:3044\:3066\:3044\:307e\:305b\:3093", "no license seat is free"],
+          "StartProcessFailed", iSVSPL["\:5225\:30d7\:30ed\:30bb\:30b9\:3092\:8d77\:52d5\:3067\:304d\:307e\:305b\:3093\:3067\:3057\:305f", "the separate process did not start"],
+          _, ToString[err]] <>
+        iSVSPL[")\:3002\:53d6\:5f97\:3068\:8981\:7d04\:306f\:3057\:3066\:3044\:307e\:305b\:3093\:3002\:4e0b\:306e\:4e00\:89a7\:306f\:524d\:306e\:307e\:307e\:3067\:3059\:3002\:5c11\:3057\:5f85\:3063\:3066\:304b\:3089\:3082\:3046\:4e00\:5ea6\:62bc\:3057\:3066\:304f\:3060\:3055\:3044\:3002",
+          "). Nothing was fetched or summarized; the list below is as it was. Press again a little later."]|>]];
+
+(* the line under the head line of the window. The selection is left after it: claudecode's notice follows there *)
+iSVSPNewMailNote[nb_, s_Association] := (
+  $iSVSPNewMailLastNote = s;
+  If[MatchQ[nb, _NotebookObject] && TrueQ[$Notebooks] && Length[DownValues[NBAccess`NBWritePrintNotice]] > 0 &&
+      Length[DownValues[NBAccess`NBMoveAfterCell]] > 0,
+    Quiet @ Check[NBAccess`NBMoveAfterCell[nb, 1]; NBAccess`NBWritePrintNotice[nb, s["Note"], s["Color"]], Null]];);
+
+iSVSPNewMail[mbox0_] := Module[{mbox, key, title, old, view, nb, s},
+  mbox = iSVSPNewMailMBox[mbox0];
+  If[! StringQ[mbox],
+    Return[iSVSPSay[iSVSPL["\:65b0\:7740\:30e1\:30fc\:30eb\:3092\:958b\:3051\:307e\:305b\:3093\:3067\:3057\:305f", "New mail could not be opened"],
+      iSVSPL["\:65e2\:5b9a\:306e\:30e1\:30fc\:30eb\:30dc\:30c3\:30af\:30b9\:304c\:6c7a\:307e\:308a\:307e\:305b\:3093\:3002$SourceVaultMailDefaultMBox \:306b\:3001\:767b\:9332\:3057\:305f IMAP \:30a2\:30ab\:30a6\:30f3\:30c8\:306e\:540d\:524d (MBox) \:3092\:5165\:308c\:3066\:304f\:3060\:3055\:3044\:3002",
+        "No default mailbox. Set $SourceVaultMailDefaultMBox to the name (MBox) of a registered IMAP account."]], Module]];
+  If[! (iSVSPDefinedQ["SourceVault`SourceVaultMailView"] && iSVSPDefinedQ["SourceVault`SourceVaultMailEnsureLoaded"]),
+    Return[iSVSPSay[iSVSPL["\:65b0\:7740\:30e1\:30fc\:30eb\:3092\:958b\:3051\:307e\:305b\:3093\:3067\:3057\:305f", "New mail could not be opened"],
+      iSVSPL["SourceVault_maildb.wl \:304c\:8aad\:307f\:8fbc\:307e\:308c\:3066\:3044\:307e\:305b\:3093\:3002", "SourceVault_maildb.wl is not loaded."]], Module]];
+  key = "newmail:" <> mbox; title = iSVSPNewMailTitle[mbox];
+  old = Lookup[$iSVSPWindows, key, None];
+  If[iSVSPNewMailRunningQ[mbox] && iSVSPWindowOpenQ[old],
+    iSVSPBusyClose[];
+    If[TrueQ[$Notebooks], Quiet @ SetSelectedNotebook[old]];
+    $iSVSPNewMailLastNote = <|"Ok" -> True, "Shown" -> "RunningWindow"|>;
+    Return[old, Module]];
+  iSVSPBusyShow[title];
+  view = ReleaseHold[iSVSPNewMailListHeld[mbox]];
+  nb = iSVSPOpenWindow[key, title, view, {iSVSPNewMailHeaderCell[title]}];
+  s = iSVSPNewMailSubmit[mbox, If[MatchQ[nb, _NotebookObject], nb, None]];
+  iSVSPNewMailNote[nb, s];
+  nb];
 
 (* ---- the tree of one business / confirming a business: the name is asked in a dialog ---- *)
 iSVSPConfirmedNames[] := Module[{d = Quiet @ Check[SourceVault`SeriesPrivate`iSVSRBusinessDefsNow[], <||>]},
@@ -1031,7 +1154,8 @@ $iSVSPHelpNames = {"ShowRoutineWorkPalette", "SourceVaultMailTaskProposalsView",
   "SourceVaultSeriesRelated", "SourceVaultSeriesRelatedFiles", "SourceVaultMailWorkItems", "SourceVaultMailWorkAct", "SourceVaultMailWorkAccept",
   "SourceVaultSeriesConfirm", "SourceVaultSeriesReject", "SourceVaultSeriesMerge", "SourceVaultSeriesDetach", "SourceVaultSeriesAddMail",
   "SourceVaultSeriesRemoveMail", "SourceVaultSeriesInfo", "SourceVaultSeriesAgendaItems", "SourceVaultSeriesEmbedRefresh",
-  "SourceVaultSeriesEmbedStatus", "SourceVaultSeriesLabelRefresh", "SourceVaultSeriesLabelStatus", "SourceVaultMailWorkEvents"};
+  "SourceVaultSeriesEmbedStatus", "SourceVaultSeriesLabelRefresh", "SourceVaultSeriesLabelStatus", "SourceVaultMailWorkEvents",
+  "SourceVaultMailDefaultMBox", "SourceVaultMailFetchNew", "SourceVaultMailAddSummaries", "SourceVaultMailView"};
 iSVSPUsage[name_String] := If[Names["SourceVault`" <> name] === {}, Missing["NoSymbol"],
   With[{sym = Symbol[Identity["SourceVault`" <> name]]}, With[{u = MessageName[sym, "usage"]}, If[StringQ[u], u, Missing["NoUsage"]]]]];
 iSVSPHelpView[] := Column[{
@@ -1065,6 +1189,10 @@ iSVSPPaletteContent[] := Column[{
       "Every mail matter with its work state, and the owner's buttons"]],
   iSVSPButton[iSVSPL["\:4e88\:5b9a", "Agenda"], RGBColor[0.25, 0.5, 0.45], iSVSPOpen["agenda"],
     iSVSPL["\:4eca\:5f8c 7 \:65e5\:306e\:4e88\:5b9a\:3002\:78ba\:5b9a\:3057\:305f\:7cfb\:5217\:30fb\:696d\:52d9\:306e\:65b0\:7740\:30e1\:30fc\:30eb\:304c\:300c\:5b9a\:578b\:696d\:52d9\:306e\:65b0\:7740\:300d\:306e\:5e2f\:306b\:51fa\:308b", "The next 7 days, with the new mails of the confirmed series and businesses"]],
+  (* 2026-12-15: the mailbox is the variable, read when the button is pressed (iSVSPButton holds its action) *)
+  iSVSPButton[iSVSPL["\:65b0\:7740\:30e1\:30fc\:30eb", "New mail"], RGBColor[0.3, 0.45, 0.7], iSVSPNewMail[SourceVault`$SourceVaultMailDefaultMBox],
+    iSVSPL["\:65e2\:5b9a\:306e\:30e1\:30fc\:30eb\:30dc\:30c3\:30af\:30b9 ($SourceVaultMailDefaultMBox) \:306e\:65b0\:7740\:30e1\:30fc\:30eb\:3092\:53d6\:5f97\:3057\:3066\:8981\:7d04\:3057 (\:5225\:306e\:30d7\:30ed\:30bb\:30b9)\:3001\:4e00\:89a7\:3092\:65b0\:3057\:3044\:30a6\:30a4\:30f3\:30c9\:30a6\:306b\:51fa\:3059",
+      "Fetch the new mail of the default mailbox ($SourceVaultMailDefaultMBox) and summarize it in a separate process; the list opens in a window"]],
   iSVSPButtonRow[
     iSVSPButton2[iSVSPL["\:7cfb\:5217\:306e\:5019\:88dc", "Series"], RGBColor[0.45, 0.3, 0.6], iSVSPOpen["series"],
       iSVSPL["\:540c\:3058\:4ef6\:540d (\:3068\:5185\:5bb9\:306e\:8fd1\:3044\:4ef6\:540d) \:304c\:7e70\:308a\:8fd4\:3057\:5c4a\:304f\:3082\:306e\:306e\:5019\:88dc\:3002[\:7cfb\:5217\:306b\:3059\:308b] \:3067\:78ba\:5b9a", "Recurring title patterns; confirm or reject"]],

@@ -1970,6 +1970,33 @@ iSVIValueByName[short_String] := Module[{names = Select[Names["*`" <> short], ! 
   held = ToExpression[First[Sort[names]], InputForm, HoldComplete];
   If[ValueQ @@ held, ReleaseHold[held], "Unset"]];
 iSVIKeyIdsOnly[a_] := If[AssociationQ[a], Map[If[AssociationQ[#], <|"KeyId" -> Lookup[#, "KeyId", Null], "Literal" -> StringQ[Lookup[#, "KeyRef", None]] && StringStartsQ[#["KeyRef"], "literal:"]|>, "?"] &, a], a];
+(* 2026-12-18: $ClaudeAccessibleDirs (Claude に読ませるフォルダ) は、claudecode が使われるたびに自分で書き足す: 同期の CLI 呼び出しが既定の作業
+   フォルダ (Claude Working) を、文書の生成が <パッケージ>_info/references を足す。どちらも読める範囲を広げないのに、値をそのまま要約に入れていたため、
+   FE で使うたびに AccessibleDirs が PolicyChanged (Failing) になり、受け入れ直しても再起動のたびに出たり消えたりしていた。比べる前に次の 2 つだけを外す。
+     1) 一覧にある別のフォルダの中のフォルダ (親が既に読めるので何も増えない。親そのものは残して比べる)
+     2) 既定の作業フォルダ (claudecode の iCollectAccessibleDirs が一覧に無くても必ず足す)
+   $packageDirectory と $ClaudeWorkingDirectory の今の値は見ない: どちらも書き換えられる変数なので、それを根拠に外すと、書き換えで検査を逃れられる。
+   ほかの追加は今までどおり Failing にする (提案コードからの代入は、同じ日から NBAccess の承認の対象。この検査は、関所の外での書き換えに気づくため)。
+   相対パス・".." を含むパス・文字列でない要素は外さない。残した要素は末尾の区切りを落とした形で置く
+   (情報工学科成績.wl などは $packageDirectory を末尾に区切りの付いた形にする。ふつうの綴りは変わらないので、12-09 に受け入れた基準がそのまま使える)。
+   試験は test codes/SourceVault_integrity_policy_accessibledirs_test.wls *)
+iSVIPolicyDefaultWorkDir[] := FileNameJoin[{$HomeDirectory, "Claude Working"}];
+iSVIPolicyDirForm[d_String] := Module[{k},
+  If[StringContainsQ[d, ".."] || ! StringMatchQ[d, RegularExpression["([A-Za-z]:[\\\\/]|[\\\\/]).*"]], Return[Missing["NotComparable"]]];
+  k = Quiet @ Check[ExpandFileName[d], $Failed];
+  If[! StringQ[k], Return[Missing["NotComparable"]]];
+  StringReplace[k, RegularExpression["[\\\\/]+$"] -> ""]];
+iSVIPolicyDirForm[_] := Missing["NotComparable"];
+iSVIPolicyDirKey[d_] := Module[{k = iSVIPolicyDirForm[d]},
+  If[! StringQ[k], Return[k]];
+  k = StringReplace[k, "\\" -> "/"];
+  If[$OperatingSystem === "Windows", ToLowerCase[k], k]];
+iSVIPolicyAccessibleDirs[v_List] := Module[{keys = iSVIPolicyDirKey /@ v, work = iSVIPolicyDirKey[iSVIPolicyDefaultWorkDir[]], known, keep},
+  known = Select[keys, StringQ];
+  keep = Pick[Transpose[{v, keys}], Function[k, ! (StringQ[k] && (k === work || AnyTrue[known, StringStartsQ[k, # <> "/"] &]))] /@ keys];
+  Sort[Replace[iSVIPolicyDirForm[First[#]], _Missing -> First[#]] & /@ DeleteDuplicatesBy[keep, If[StringQ[#[[2]]], #[[2]], {#[[1]]}] &]]];
+iSVIPolicyAccessibleDirs[{}] := {};
+iSVIPolicyAccessibleDirs[v_] := v;
 iSVIPolicyItems[] := Module[{ex},
   ex = If[Length[DownValues[SourceVault`ProvenancePrivate`iProvUsabilityExtrasCached]] > 0, Quiet @ Check[SourceVault`ProvenancePrivate`iProvUsabilityExtrasCached[], $Failed], $Failed];
   <|"SecurityProfile" -> iSVIValueByName["$SourceVaultSecurityProfile"],
@@ -1982,7 +2009,7 @@ iSVIPolicyItems[] := Module[{ex},
     "ApprovalSetSymbols" -> With[{v = iSVIValueByName["$NBApprovalSetSymbols"]}, If[ListQ[v], Sort[v], v]],
     "SourceVaultApprovalHeads" -> Sort[$SourceVaultApprovalHeads], "SourceVaultApprovalSetSymbols" -> Sort[$SourceVaultApprovalSetSymbols],
     "ToolLoopAllowlist" -> iSVIValueByName["$ClaudeLocalToolLoopTools"], "MCPDisabledTools" -> iSVIValueByName["$iSVMCPDisabledTools"],
-    "AccessibleDirs" -> iSVIValueByName["$ClaudeAccessibleDirs"],
+    "AccessibleDirs" -> iSVIPolicyAccessibleDirs[iSVIValueByName["$ClaudeAccessibleDirs"]],
     "IntegritySettings" -> <|"LoadVerifyEnforce" -> $SourceVaultIntegrityLoadVerifyEnforce, "FilterFailClosed" -> $SourceVaultIntegrityFilterFailClosed,
       "BaselineAsAuthorization" -> $SourceVaultIntegrityBaselineAsAuthorization, "StateMaxAge" -> $SourceVaultIntegrityStateMaxAge,
       "DriftInterval" -> $SourceVaultIntegrityDriftIntervalSeconds, "VerifyInterval" -> $SourceVaultIntegrityVerifyIntervalSeconds,
@@ -2012,7 +2039,9 @@ $iSVIPolicyRuntimeStateSymbols = {
   (* SourceVault_webingest.wl: 補助の検索の取得のキャッシュ・速さの制限・止まっているサイト・公式サイトの実体名 *)
   "$iFBCache", "$iFBRate", "$iFBSiteDown", "$iFBEntityName",
   (* SourceVault_webguard.wl: 評判リスト (読み込んだ集合と確認の時刻)・会話の記録・来歴・公開の語の集まり・今のセッション・回答の文脈 (Block) *)
-  "$iWGRep", "$iWGConversations", "$iWGProvenance", "$iWGPublicCorpus", "$SourceVaultWebGuardSession", "$iWGDecisionContext"};
+  "$iWGRep", "$iWGConversations", "$iWGProvenance", "$iWGPublicCorpus", "$SourceVaultWebGuardSession", "$iWGDecisionContext",
+  (* claudecode.wl (2026-12-18): 使うたびに作業フォルダなどが書き足される。中身は AccessibleDirs の項目 (iSVIPolicyAccessibleDirs) が見る *)
+  "$ClaudeAccessibleDirs"};
 (* 値の要約: literal: の鍵とバイト列は値を残さない。関数・記号はモジュールの局所名の番号 (x$123) を落として、カーネルごとに変わらない形にする *)
 iSVIPolicyStable[a_Association] := iSVIPolicyStable /@ a;
 iSVIPolicyStable[l_List] := iSVIPolicyStable /@ l;
@@ -2026,7 +2055,12 @@ iSVIApprovalGatedSettings[] := Module[{names},
     With[{v = iSVIValueByName["$NBApprovalSetSymbols"]}, If[ListQ[v], Select[v, StringQ], {}]]], $iSVIPolicyDynamicSymbols];
   (* 記号がまだ無い ("Absent") と値が無い ("Unset") は同じ扱い: 後から別のコードが記号に触れただけで要約が変わらないように *)
   Association[(# -> If[MemberQ[$iSVIPolicyRuntimeStateSymbols, #], "RuntimeState",
-      iSVIPolicyStable[With[{v = iSVIValueByName[#]}, If[v === "Absent", "Unset", v]]]]) & /@ names]];
+      iSVIPolicyStable[With[{v = iSVIGatedValue[#]}, If[v === "Absent", "Unset", v]]]]) & /@ names]];
+(* 2026-12-18: $packageDirectory は Global` の変数。iSVIValueByName は Global` を除くが、Names は $ContextPath にある文脈の名前を短い形で返すので、
+   読めるかどうかがそのときの $ContextPath で変わる。要約が揺れないよう、文脈を付けて読む *)
+iSVIGatedValue["$packageDirectory"] := If[ValueQ[Global`$packageDirectory],
+  Replace[iSVIPolicyDirForm[Global`$packageDirectory], _Missing :> Global`$packageDirectory], "Unset"];
+iSVIGatedValue[name_] := iSVIValueByName[name];
 SourceVaultIntegrityPolicySnapshot[] := Module[{items = iSVIPolicyItems[], dig},
   dig = Hash[#, "SHA256", "HexString"] & /@ items;
   <|"Format" -> "SourceVaultPolicySnapshot/1", "Role" -> iSVIRole[], "Items" -> dig, "Digest" -> Hash[KeySort[dig], "SHA256", "HexString"],

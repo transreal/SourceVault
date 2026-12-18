@@ -114,6 +114,8 @@ SourceVaultAtRestInventory::usage =
 (* ---- 段 1 の鍵を PRF で守る (2026-11-27、文書 13 の Y4・14 章) ---- *)
 SourceVaultRotateClassKeyPRF::usage =
   "SourceVaultRotateClassKeyPRF[opts] は段 1 の鍵の組 (既定は全部) を、所有者のセキュリティキーで守る新しい版 (SVEF v2) に交代させる。版ごとに RSA-3072 の組の鍵を作り、公開鍵は台帳に置く (書き手はそれだけで書ける)。秘密鍵は、所有者の鍵ごとの PRF と紙の回復キーで包む。使用中の鍵ごとにタッチ + PIN を 1 回ずつ求める (鍵を挿し替える案内が出る)。今の版は退役させ、書き直すまで古い版の暗号文はそのまま読める。opts: \"Groups\" -> Automatic (台帳にある段 1 の組の全部) | {組..}、\"AllowSingleKey\" -> False。FE 専用。その後 SourceVaultRecoveryDrill[] に合格すると、新しい書き込みが新しい版になる。表で \"PRFOnly\" -> True の組 (nbcell・nbindex) は、台帳に無ければ \"Groups\" に名前を挙げたときにここで作る (版 1 から SVEF v2。戻り値の Created に入る)。";
+SourceVaultAtRestAddOwnerKey::usage =
+  "SourceVaultAtRestAddOwnerKey[name, opts] は、後から登録した所有者の鍵 name (SourceVaultOwnerKeyEnroll で登録簿に足した、使用中の鍵) を、PRF で守る鍵の組の既存の版 (今の版と退役した版) の受取人に足す。暗号文・組の鍵・公開鍵は変えないので、書き直しは要らない。既に受取人の鍵でタッチ + PIN を 1 回 (各版の秘密をほどく)、name の鍵で 1 回 (Bio は指紋) 求め、足した包みをその場でほどき直して確かめてから台帳に書く。opts: \"Groups\" -> Automatic (PRF で守る組の全部) | {組..}。FE 専用。返すのは状態・鍵の名前・足した版・足せなかった版と理由・ほどくのに使った鍵の名前・台帳の世代だけ。";
 SourceVaultAtRestUnlock::usage =
   "SourceVaultAtRestUnlock[opts] は、PRF で守る鍵の組の暗号文を読めるように解錠する。セキュリティキーにタッチ + PIN を 1 回求め、組の秘密鍵を FE のカーネルのメモリにだけ置く。最長 2 時間・使わない 30 分で終わり、スリープ・画面ロックを見つけたら終わる。service には渡さない。opts: \"Groups\" -> Automatic、\"MaxSeconds\" -> 7200、\"IdleSeconds\" -> 1800 (どちらも上限より長くはできない)、\"Method\" -> \"Key\" | \"Paper\" (紙の回復キー)。返すのは状態だけ。";
 SourceVaultAtRestLock::usage =
@@ -1510,6 +1512,123 @@ SourceVaultRotateClassKeyPRF[OptionsPattern[]] := Module[
 SourceVaultRotateClassKeyPRF[___] := iATFail["BadArguments", "SourceVaultRotateClassKeyPRF[] か、\"Groups\" などのオプションを渡してください。"];
 
 (* ------------------------------------------------------------
+   受取人を足す: 後から登録した所有者の鍵 (2026-12-18、所有者の依頼: 人の多い出先では PIN を打たずに、指紋の YubiKey C Bio で解錠する)
+   SourceVaultRotateClassKeyPRF は新しい版を作るだけなので、後から登録した鍵は、今ある暗号文 (今の版と退役した版。
+   ノートブックのセルと索引の断片を含む) を読めない。ここでは既存の版 (SVEF v2) の秘密 S を、既に受取人の鍵で 1 回ほどき、
+   新しい鍵の PRF から導いた KEK で包んで受取人に足す。組の鍵・公開鍵・裏付けの署名・暗号文は変えない (書き直しは要らない)。
+   - 足す鍵は、この機が確かめた登録簿で使用中の鍵だけ (登録簿に足すときに、登録済みの鍵の PIN つきの承認が要る)
+   - S をほどくのは、既に受取人の鍵 (タッチ + PIN)。紙の回復キーからは足さない
+   - 足した包みは、その場で新しい鍵の PRF の値でほどき直して S と一致することを確かめ、ほどいた S で組の秘密鍵が開くことも確かめてから台帳に書く
+   - 台帳を書き換えられる者が偽の包みを足しても、S を知らなければ MAC で落ちる (読めないだけ)。S と PRF の値はファイルにも戻り値にも出さない
+   ------------------------------------------------------------ *)
+iATPrfRecipients[ks_Association] := Lookup[Lookup[Lookup[ks, "Record", <||>], "Recipients", <||>], "PRF", <||>];
+(* 台帳の組の項目 e の版 v (今の版か、退役した SVEF v2 の版) の PRF の受取人に、fp → wrec を足した項目。見つからなければ $Failed。
+   既にある鍵は代入で置き換え、台帳の項目の並びを変えない (Append は既にある鍵を末尾へ動かす) *)
+iATWithPrfRecipient[x_Association, fp_String, wrec_Association] := Module[{y = x, rec = Lookup[x, "Recipients", None], prf},
+  prf = If[AssociationQ[rec], Lookup[rec, "PRF", None], None];
+  If[! AssociationQ[prf], Return[$Failed]];
+  prf[fp] = wrec; rec["PRF"] = prf; y["Recipients"] = rec;
+  y];
+iATAddPrfRecipient[e_Association, v_Integer, fp_String, wrec_Association] := Module[{ret, i, r, e2 = e},
+  If[iATEntryVersion[e] === v && Lookup[e, "Scheme", "svef1"] === "svef2", Return[iATWithPrfRecipient[e, fp, wrec]]];
+  ret = Lookup[e, "Retired", {}];
+  i = FirstPosition[ret, x_ /; AssociationQ[x] && Lookup[x, "KeyVersion", 0] === v && Lookup[x, "Scheme", "svef1"] === "svef2", None, {1}, Heads -> False];
+  If[i === None, Return[$Failed]];
+  r = iATWithPrfRecipient[ret[[First[i]]], fp, wrec];
+  If[! AssociationQ[r], Return[$Failed]];
+  ret[[First[i]]] = r; e2["Retired"] = ret;
+  e2];
+iATAddPrfRecipient[___] := $Failed;
+
+Options[SourceVaultAtRestAddOwnerKey] = {"Groups" -> Automatic};
+SourceVaultAtRestAddOwnerKey[name_String, OptionsPattern[]] := Module[
+  {rd, ring, owners, target, fpT, all, groups, versions, todo, have, haveNames, nonce, r1, r2, secrets = <||>, notOpened = {},
+   newRing, added = {}, res, lines},
+  res = Catch[
+    If[! iATInteractiveQ[], Throw[iATFail["NoFrontEnd", "受取人を足すのは FE のノートブックで評価してください (セキュリティキーに触れます)。"], "atAdd"]];
+    If[! iATOwnerKeyQ[], Throw[iATFail["OwnerKeyModuleAbsent", "SourceVault_ownerkey.wl が読み込まれていません。"], "atAdd"]];
+    owners = SourceVault`OwnerKeyPrivate`iSVOKActiveKeys[];
+    If[MatchQ[owners, _Failure], Throw[owners, "atAdd"]];
+    target = SelectFirst[owners, Lookup[#, "Name", None] === name &, None];
+    If[target === None,
+      Throw[iATFail["OwnerKeyNotFound", "使用中の所有者の鍵に \"" <> name <> "\" がありません。先に SourceVaultOwnerKeyEnroll[\"" <> name <> "\"] で登録簿に足してください。",
+        <|"Name" -> name|>], "atAdd"]];
+    fpT = target["Fingerprint"];
+    rd = iATReadKeyring[]; If[FailureQ[rd], Throw[rd, "atAdd"]];
+    If[rd["Status"] =!= "OK", Throw[iATFail["KeyringUnverified", "鍵の台帳を検証できません。SourceVaultAtRestStatus[] で確かめてください。"], "atAdd"]];
+    ring = rd["Ring"];
+    all = Select[Keys[Lookup[ring, "KeyGroups", <||>]], AnyTrue[iATEntryKeySets[ring["KeyGroups", #]], Function[ks, ks["Scheme"] === "svef2"]] &];
+    If[all === {}, Throw[iATFail["NoPRFGroups", "セキュリティキーで守る鍵の組がまだありません (SourceVaultRotateClassKeyPRF で交代させます)。"], "atAdd"]];
+    groups = Replace[OptionValue["Groups"], Automatic -> all];
+    If[StringQ[groups], groups = {groups}];
+    If[! ListQ[groups] || groups === {} || ! SubsetQ[all, groups],
+      Throw[iATFail["BadGroups", "受取人を足せる鍵の組は " <> StringRiffle[all, ", "] <> " です。"], "atAdd"]];
+    groups = DeleteDuplicates[groups];
+    versions = iATV2Versions[ring, groups];
+    todo = Select[versions, ! KeyExistsQ[iATPrfRecipients[#[[2]]], fpT] &];
+    If[todo === {},
+      Throw[<|"Status" -> "AlreadyRecipient", "KeyName" -> name, "Groups" -> groups, "Versions" -> Length[versions]|>, "atAdd"]];
+    (* ほどく側: 足す鍵以外の使用中の鍵で、足す版のどれかの受取人になっているもの *)
+    have = Select[owners, Function[k, k["Fingerprint"] =!= fpT && AnyTrue[todo, KeyExistsQ[iATPrfRecipients[#[[2]]], k["Fingerprint"]] &]]];
+    If[have === {},
+      Throw[iATFail["NoRecipientKey", "足す版をほどける所有者の鍵 (今の受取人) が、使用中の鍵にありません。紙の回復キーからは足しません。"], "atAdd"]];
+    haveNames = StringRiffle[Lookup[have, "Name"], "・"];
+    nonce = iATNonce[];
+    lines = Sort[iATEndorseLine[#[[1]], #[[2]]["Version"], #[[2]]["Record"]["GroupKeyFingerprint"]] & /@ todo];
+    (* 1. 既に受取人の鍵で、足す版の秘密 S をほどく (タッチ + PIN) *)
+    If[! iATAsk["AddOwnerKeyOpen", "鍵の組 (" <> StringRiffle[Union[First /@ todo], "・"] <> ") の版 " <> ToString[Length[todo]] <>
+        " 個に、所有者の鍵 \"" <> name <> "\" を受取人として足します。暗号文と組の鍵は変えません (書き直しは要りません)。\n\n" <>
+        "1 回目: 今の受取人の鍵 (" <> haveNames <> " のどれか) で、版の秘密をほどきます。「進める」を押し、そのキーに PIN を入れてタッチしてください。\n" <>
+        "2 回目: \"" <> name <> "\" で、足す包みを作ります。"],
+      Throw[iATFail["OwnerCancelled", "受取人の追加を取り消しました。台帳は変えていません。"], "atAdd"]];
+    r1 = SourceVault`OwnerKeyPrivate`iSVOKUnlockPrf[
+      $iATProofPrefix <> StringRiffle[Join[{"atrest-addrecipient-open", iATMachine[], nonce, name}, lines], "\n"], iATPrfSalt[], Lookup[have, "Fingerprint"]];
+    If[MatchQ[r1, _Failure], Throw[r1, "atAdd"]];
+    If[r1["Fingerprint"] === fpT, Throw[iATFail["OwnerKeyMismatch", "足す鍵自身が答えました。今の受取人の鍵 (" <> haveNames <> ") でやり直してください。"], "atAdd"]];
+    Scan[Function[gk, Module[{w = Lookup[iATPrfRecipients[gk[[2]]], r1["Fingerprint"], None], s},
+        s = If[AssociationQ[w], With[{k = iATKek[r1["PRF"], gk[[1]], gk[[2]]["Version"]]}, iATUnwrapSym[w, k["Enc"], k["Mac"]]], $Failed];
+        If[ByteArrayQ[s] && Length[s] === 32 && Head[iATOpenGroupPrivate[gk[[2]]["Record"], s]] === PrivateKey,
+          secrets[{gk[[1]], gk[[2]]["Version"]}] = s,
+          AppendTo[notOpened, <|"KeyGroup" -> gk[[1]], "KeyVersion" -> gk[[2]]["Version"],
+            "Reason" -> If[AssociationQ[w], "UnwrapFailed", "OpenerNotARecipient"]|>]]]], todo];
+    If[secrets === <||>,
+      Throw[iATFail["UnlockFailed", "\"" <> r1["KeyName"] <> "\" では、足す版をどれもほどけませんでした。", <|"NotOpened" -> notOpened|>], "atAdd"]];
+    (* 2. 足す鍵の PRF (タッチ + 本人確認。Bio は指紋) *)
+    If[! iATAsk["AddOwnerKeyNew", "\"" <> r1["KeyName"] <> "\" で版 " <> ToString[Length[secrets]] <> " 個の秘密をほどきました。\n\n" <>
+        "次に、\"" <> name <> "\" を挿してから「進める」を押し、そのキーで本人確認をしてタッチしてください (YubiKey Bio は指紋、ほかのキーは PIN)。"],
+      Throw[iATFail["OwnerCancelled", "受取人の追加を取り消しました。台帳は変えていません。"], "atAdd"]];
+    r2 = SourceVault`OwnerKeyPrivate`iSVOKUnlockPrf[
+      $iATProofPrefix <> StringRiffle[Join[{"atrest-addrecipient-add", iATMachine[], nonce, name}, lines], "\n"], iATPrfSalt[], {fpT}];
+    If[MatchQ[r2, _Failure], Throw[r2, "atAdd"]];
+    If[r2["Fingerprint"] =!= fpT, Throw[iATFail["OwnerKeyMismatch", "別の鍵が答えました。\"" <> name <> "\" を挿してやり直してください。"], "atAdd"]];
+    (* 3. 包み、ほどき直して確かめ、台帳に足す (全部の版を 1 回で書く) *)
+    newRing = ring;
+    KeyValueMap[Function[{gv, s}, Module[{g = gv[[1]], v = gv[[2]], k, w, back, e2},
+        k = iATKek[r2["PRF"], g, v];
+        w = iATWrapSym[k["Enc"], k["Mac"], s];
+        back = iATUnwrapSym[w, k["Enc"], k["Mac"]];
+        If[! ByteArrayQ[back] || back =!= s,
+          Throw[iATFail["WrapVerifyFailed", "足す包みをほどき直して確かめられませんでした。台帳は変えていません。", <|"KeyGroup" -> g, "KeyVersion" -> v|>], "atAdd"]];
+        e2 = iATAddPrfRecipient[newRing["KeyGroups", g], v, fpT,
+          Join[w, <|"KeyName" -> name, "WrappedAt" -> iATNowIso[], "AddedBy" -> r1["KeyName"]|>]];
+        If[! AssociationQ[e2],
+          Throw[iATFail["KeyringEntryMissing", "台帳に足す版が見つかりませんでした。台帳は変えていません。", <|"KeyGroup" -> g, "KeyVersion" -> v|>], "atAdd"]];
+        newRing["KeyGroups", g] = e2;
+        AppendTo[added, <|"KeyGroup" -> g, "KeyVersion" -> v|>]]], secrets];
+    newRing = iATWriteKeyring[newRing];
+    If[FailureQ[newRing], Throw[newRing, "atAdd"]];
+    iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "RecipientAdded", "Key" -> name, "OpenedBy" -> r1["KeyName"],
+      "Machine" -> iATMachine[], "Groups" -> Union[Lookup[added, "KeyGroup"]], "Versions" -> Length[added], "NotAdded" -> Length[notOpened]|>];
+    <|"Status" -> "Added", "KeyName" -> name, "Added" -> added, "NotAdded" -> notOpened, "OpenedWith" -> r1["KeyName"],
+      "KeyringGeneration" -> newRing["Generation"],
+      "Next" -> If[notOpened === {}, "\"" <> name <> "\" だけで SourceVaultAtRestUnlock[] を試してください。",
+        "足せなかった版があります (NotAdded)。その版の受取人の鍵で、もう一度 SourceVaultAtRestAddOwnerKey[\"" <> name <> "\"] を行ってください。"]|>,
+    "atAdd"];
+  r1 = r2 = Null; secrets = <||>;
+  res];
+SourceVaultAtRestAddOwnerKey[___] := iATFail["BadArguments", "SourceVaultAtRestAddOwnerKey[\"bio\"] のように、足す所有者の鍵の名前を渡してください。"];
+
+(* ------------------------------------------------------------
    SVEF v1
    ------------------------------------------------------------ *)
 $iATMagic = ByteArray[{83, 86, 69, 70, 1, 0}];   (* "SVEF" 01 00 *)
@@ -2552,6 +2671,8 @@ Quiet @ Check[
     "SourceVaultMigrateToEncrypted", "SourceVaultDecryptStoreToPlaintext", "SourceVaultAtRestSetEnforced", "SourceVaultAtRestEndMaintenance",
     (* 2026-11-27 (Y4): 鍵の交代・解錠 (この FE のカーネルが段 1 を読めるようになる)・書き直し・破棄 *)
     "SourceVaultRotateClassKeyPRF", "SourceVaultAtRestUnlock", "SourceVaultAtRestReencryptStore", "SourceVaultAtRestPurgeRetiredKeys",
+    (* 2026-12-18: 後から登録した所有者の鍵を、既存の版の受取人に足す *)
+    "SourceVaultAtRestAddOwnerKey",
     (* 任意のパスの暗号文を復号して返す / 書く / 平文の表示用ファイルを作る口。
        SourceVault の中からの呼び出しは承認の対象外 (関所はモデルの提案コードだけを見る) *)
     "SourceVaultAtRestReadBytes", "SourceVaultAtRestWriteBytes", "SourceVaultAtRestViewFile",
@@ -2611,6 +2732,8 @@ iATRegisterPrivacyContracts[] := Quiet @ Check[
        {"SourceVaultRotateClassKey", "新しい版の鍵を鍵ストアに作って台帳に記録する。返すのは状態・鍵の組の名前・版の番号だけで、鍵は戻り値に出ない。"},
        (* 2026-11-27 (Y4) *)
        {"SourceVaultRotateClassKeyPRF", "新しい版の組の鍵を作り、所有者の鍵の PRF と紙の回復の公開鍵で包んで台帳に記録する。返すのは状態・組ごとの版・受取人の鍵の名前・台帳の世代だけで、鍵・PRF の値・組の秘密は戻り値に出ない。保管先のデータは読まない。"},
+       (* 2026-12-18 *)
+       {"SourceVaultAtRestAddOwnerKey", "既存の版の秘密を所有者の鍵の PRF でほどき、別の所有者の鍵の PRF で包み直して台帳の受取人に足す。返すのは状態・鍵の名前・足した組と版の番号・足せなかった版と理由のタグ・ほどくのに使った鍵の名前・台帳の世代だけで、秘密・PRF の値・組の鍵は戻り値に出ない。保管先のデータは読まない。"},
        {"SourceVaultAtRestUnlock", "組の秘密鍵をほどいてこのカーネルのメモリに置き、状態・組の名前・版の数・方式・鍵の名前・期限・ほどけなかった版の理由だけを返す。秘密鍵と PRF の値は戻り値に出ない。保管先のデータは読まない (読むのは呼び出し側の読み出しの関数で、その出口は SourceVaultAtRestReadBytes の機密ヘッド)。"},
        {"SourceVaultAtRestLock", "メモリの組の秘密鍵を消し、ノートブックの解錠 (復号したセルの中身を持つ期間) も閉じ、検索のために復号した索引も捨てる。返すのは状態・開いていたかの真偽・閉じたノートブックの数・消えた保留の中身の数・索引を捨てたかの真偽だけ。"},
        (* 2026-12-04: 尋ねられずに断った読み出しの記録と、評価の中の区切り *)

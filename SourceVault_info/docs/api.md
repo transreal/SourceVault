@@ -31,6 +31,7 @@ Options: `"Confirm"` -> False (無いと DryRun 扱いで実際には削除し�
 vault 内の全 source ID リスト。
 ### SourceVaultSnapshots[sourceRef] → List
 指定 source に限定した snapshot ID リスト。
+
 ## ソース一覧 / 横断検索
 **core / View 分離**: 一覧・検索の関数は「連想リストを返す core」と「表を返す View」の対で用意してある。core (`SourceVaultSources` / `SourceVaultArXiv` / `SourceVaultSummaries`) は `List[Association]` を返すので Select/SortBy/JoinAcross や LLM の後段処理へそのまま連鎖でき、ユーザーへ提示する表は View (`…View`) が作る。表示行数の上限も View 層のみで掛ける (`$SourceVaultCatalogViewMaxRows`)。素の Dataset/Grid を手組みしないこと (行アクション ▶開く / 種別ごとのクリック動作が失われる)。
 ### SourceVaultSources[query, opts]
@@ -98,6 +99,7 @@ Options: SourceVaultSummaries と同じ (`"Folder"` を含む) + `"MaxRows"` -> 
 ### $SourceVaultSummaryProviders
 型: Association
 `SourceVaultSummaries` が横断する provider の Association (name -> fn)。
+
 ## Stage 1: Lookup / Resolve
 ### SourceVaultLookup[topic, key, opts]
 compiled registry からキーに対応する entry を返す。key は文字列または Association (Resolve 同様の structured query)。compiled registry に見つからなければ seed に fallback。
@@ -112,6 +114,7 @@ Options: `"Channel"` -> `"public"`|`"private"`, `"AllowSeed"` -> True, `"Topic"`
 ### ClaudeResolveModel[provider, intent] → Association | Missing["NotFound"]
 `SourceVaultResolve["Model", ...]` の互換 wrapper。旧 WikiDBResolveModel の置き換えとして利用できる。
 例: `ClaudeResolveModel["anthropic", "heavy"]`
+
 ## Stage 1.5 / 2: Ingest
 ### $SourceVaultMaxFileSizeMB
 型: Real, 初期値: 50
@@ -120,7 +123,7 @@ index 時のサイズ上限 (MB)。`NBAccess`NBFileLoadSlim` 経由でグラフ�
 型: Real, 初期値: 500
 index 時に `.nb` をそもそも読み込む (Import する) かどうかの上限 (MB)。これを超えるファイルは一切読まずファイル情報だけの軽量 snapshot を作る (Skipped)。グラフィック剥離が失敗し原文 parse に fallback した場合のメモリ枯渇を防ぐハード上限。
 ### SourceVaultIngest[source, opts]
-外部 source を登録し raw snapshot を PrivateVault に保存する。source は ローカルファイルパス / HTTP(S) URL / arXiv ID (`arXiv:NNNN.NNNNN[vN]`) を受け付ける。arXiv ID は `arxiv.org/pdf/...` に canonicalize して URL ingest する。戻り値に content-addressed 正準 URI `"URI" -> sv://snapshot/sha256/<hex>` を含む (SourceVaultSources の行・SourceVaultParseURI/mcp との join/参照キー)。
+外部 source を登録し raw snapshot を PrivateVault に保存する。source は ローカルファイルパス / HTTP(S) URL / arXiv ID (`arXiv:NNNN.NNNNN[vN]`) を受け付ける。arXiv ID は `arxiv.org/pdf/...` に canonicalize して URL ingest する。GitHub の PDF (`https://github.com/<owner>/<repo>/blob/<ref>/<path>.pdf`、`/raw/` や `?raw=true` 付きも同じ) は閲覧ページ (HTML) ではなく PDF 本体を取り込み、登録の URL は閲覧ページのままにする (題と著者は PDF の埋め込み情報から)。PDF が返らなければ `"Reason" -> "NotPDF"` で失敗する。以前 HTML で登録されたものは、同じ URL をもう一度 ingest すると同じ SourceId のまま PDF に置き換わる (`"ReplacedSnapshotId"` に古い snapshot)。戻り値に content-addressed 正準 URI `"URI" -> sv://snapshot/sha256/<hex>` を含む (SourceVaultSources の行・SourceVaultParseURI/mcp との join/参照キー)。
 → Association (`"Status"`, `"SourceId"`, `"SnapshotId"`, `"URI"`, ...)
 Options:
 - `Topic` -> Automatic | String
@@ -142,6 +145,7 @@ ingest 済みの公開 origin ソース (arXiv / 公開 URL) の PrivacyLevel �
 Options: `"LegacyPublicWeb"` -> True ((b) を対象にするか), `"RecheckTrust"` -> True (保存済み URL から TrustLevel を再判定し、LAN 内ページを PrivateHost へ引き上げる), `"DryRun"` -> False (True で書き換えず対象だけ返す)
 ### Ingest オプションシンボル
 `Topic` / `PinVersion` / `TrustLevel` / `PrivacyLabel` は `SourceVaultIngest` のオプションシンボル。`MaxCharacters` は `SourceVaultContext` / `SourceVaultContextAssemble` のオプションシンボル。
+
 ## Stage 3: Context 取得 / Attach / Materialization
 ### SourceVaultSpan[snapshotOrRef, opts] → Association
 SourceSpan association を作る。snapshotOrRef は SnapshotId / SourceRef / file path のいずれか。
@@ -177,6 +181,7 @@ source/snapshot の物理 path を返す。`"Tier"` -> `"PrivateVault"` は loca
 Options: `"Tier"` -> `"PrivateVault"` (既定)
 ### SourceVaultObjectSpec[ref, opts] → Association
 source/snapshot を NBAuthorize が受け取れる object spec association に変換する。
+
 ## Stage 4 Phase 4B: PDF ページ抽出
 ### SourceVaultExtractPages[snapshot, pages, opts]
 snapshot の指定ページを抽出して cache に保存する。snapshot は SnapshotId String または SourceId String (latest snapshot を使用)。pages は Integer (単ページ) / List of Integer / All。各ページを `parsed/by-snap/<id>/pages/NNNN.txt` に cache し `page-hashes.json` に SHA-256 hash を保存する。cache hit 時は Import しない。抽出結果が空または 5 文字未満の時は `$SourceVaultOCRHook` (定義されていれば) を呼ぶ。
@@ -191,6 +196,7 @@ OCR 発火モードを制御する変数。`"Auto"`: Plaintext 抽出結果が 5
 ### $SourceVaultOCRVerbose
 型: Boolean, 初期値: False
 OCR 実行時の進捗 Print を制御する変数。True で rasterization / API 呼び出し / レスポンス長等の進捗を Print する。`SourceVaultOCREnable[..., "Verbose" -> True]` で有効化可能。
+
 ## Stage 4 Phase 4C: OCR バックエンド
 ### SourceVaultOCREnable[backend, opts]
 OCR hook を有効化する。backend 既定 `"ClaudeVision"`。全 backend は単一の共有 Options プール (`Options[SourceVaultOCREnable]`: `"DPI"` -> 300, `"SplitHalves"` -> True, `"Timeout"` -> 180, `"Language"` -> `"Japanese"`, `"Prompt"` -> Automatic, `"Hook"` -> None, `"Mode"` -> `"Auto"`, `"Verbose"` -> False) で opts を検証するが、未指定キーの実効既定値は backend の内部実装依存 (下記)。
@@ -205,6 +211,7 @@ OCR hook を無効化する (`$SourceVaultOCRHook = None`)。
 → Association
 ### SourceVaultOCRStatus[] → Association
 現在の OCR hook 設定を返す。キー: `Backend` (Disabled / ClaudeVision / TextRecognize / Custom), `HookSet` (True なら `$SourceVaultOCRHook` に Function が設定済み), `Mode`, `Verbose`。
+
 ## Stage 5: Claim 抽出
 ### SourceVaultExtract[sourceSpan, schema, opts]
 sourceSpan のページテキストを LLM に渡して claim を抽出する。sourceSpan は `SourceVaultSpan[...]` の結果または SnapshotId/SourceId String。schema は文字列 (登録済み schema 名) または Association (インライン定義)。schema の説明・JSON 出力形式・項目名を prompt に差し込み、文字列・数値・配列を抽出。AuthorizationCheck -> True 時は sendDecision (LLM 送信前) → context 取得 + LLM 抽出 → persistDecision (claim 保存前) の 3 フェーズで実行される。
@@ -244,6 +251,7 @@ ClaimStore の状態を返す (debug 用)。キー: `ClaimsDir`, `MasterPath`, `
 master + by-topic + by-source を全読みし ContentHash キーで dedup して全インデックスを rebuild する。atomic rewrite (tmp ファイル → rename)。dedup 記録は master の先頭行を残す (最古の結果を保存)。
 → `<|"Status" -> "OK"|"Failed", "BeforeCount" -> _Integer, "AfterCount" -> _Integer, "Removed" -> _Integer, "BackupPaths" -> {...}, "DryRun" -> _|>`
 Options: `"Backup"` -> True (`.bak.<timestamp>` サフィックス), `"DryRun"` -> False (True 時は統計のみ返す)
+
 ## Stage 6c: Evidence Bundle
 ### SourceVaultBundleCreate[name, deps, opts]
 生成 artifact の依存を evidence bundle として保存する。name は表示名 (BundleId は自動生成)。
@@ -268,6 +276,7 @@ bundle を手動で invalidate する。reason は文字列。記録され、後
 ### SourceVaultBundleDelete[bundleId]
 bundle ファイルを削除する (debug 用)。
 → Association
+
 ## Stage 8: vN diff + snapshot ライフサイクル
 ### SourceVaultDiffVersions[v1Snap, v2Snap]
 二つの snapshot の page hash 集合を比較し差分を返す。各 snapshot の page-hashes.json (Stage 4B) を読み込み、ページ番号ごとに hash を比較する。
@@ -289,6 +298,7 @@ Options: `"SourceId"` -> All (既定)|String (指定 source に関連する even
 ### SourceVaultSourceEventAppend[event]
 event Association を `events/source-events.jsonl` に append する。event には `EventType` / `SourceId` / `Reason` が必須。`OldSnapshotId` / `NewSnapshotId` / `Metadata` は任意。EventId と Timestamp は自動生成される。
 → Association
+
 ## Stage 6b: Compiled Registry
 ### SourceVaultListModels[provider, opts] → List
 指定 provider に登録された選択可能な全モデル ID リスト。SourceVaultResolve が intent 単位の最適 1 件を返すのに対し、これは catalog を列挙する (例: パレットのモデル選択)。compiled registry を優先し、無ければ seed に fallback。Availability が Unavailable のエントリは除外。
@@ -313,6 +323,7 @@ Options: `"Channel"` -> `"public"` (既定)|`"private"`, `"Sources"` -> `{}` (�
 ### SourceVaultRegisterSeed[topic, entries]
 seed entries を `seeds/<topic>-seed.json` に保存する (bootstrap 用)。seed は production truth ではなく、compiled registry が無い場合の fallback のみに使われる。
 → なし
+
 ## モデルレジストリ管理 / エンドポイント
 ### $SourceVaultModelEndpoints
 型: Association
@@ -348,6 +359,7 @@ Options: `"Verbose"` -> False (既定), `"Force"` -> False (既定。True で $C
 クラウド (anthropic/openai) とローカル (LM Studio) のエンドポイントからモデル一覧を取得し compiled model registry を更新する。クラウド API キーは `NBAccess`NBGetAPIKey` 経由で取得し、キーが無い provider はスキップ。取得エントリは Source -> "auto-fetch" でマークし、既存の seed/manual エントリは温存してマージする。registry エントリ形式: `{Provider, ModelId, Endpoint, Class, Availability, Source}`。
 → `<|"Status" -> _, "FetchedCount" -> _, "RegistryTotal" -> _, "PerProvider" -> _, "RegistryPath" -> _|>`
 Options: `"Providers"` -> All (既定), `"IncludeCloud"` -> Automatic, `"DryRun"` -> False
+
 ## Notebook UUID
 ### SourceVaultNotebookUUID[path] → String | Missing[]
 notebook に埋め込まれた UUID (TaggingRules > SourceVault > NotebookUUID) を返す。未設定なら Missing[]。読み取りのみ (ファイルは書き換えない)。
@@ -359,6 +371,7 @@ Options: `Force` -> False (True で既存 UUID も再生成)
 folder 配下の `.nb` 全てに UUID を付与する。
 → `<|"Status" -> _, "TotalFiles" -> _, "Created" -> _, "AlreadyPresent" -> _, "Skipped" -> _ (巨大ファイル等), "Failed" -> _|>`
 Options: `"Recursive"` -> True, `"ExcludePatterns"` -> {...}, `"MaxFileSizeMB"` -> Automatic (既定 `$SourceVaultMaxFileSizeMB` を使用)
+
 ## 同期 / Relink / Privacy
 > **関数の出力に PrivacyLevel を伝えるしくみは `api_privacy.md` を参照。**
 > `SourceVault_privacy.wl` (`SourceVault.wl` の補助ロード列の先頭。maildb より前にロードされる) が
@@ -389,6 +402,7 @@ Options: `"Scope"` -> Automatic, `"Recursive"` -> True, `"Kind"` -> `"Notebook"`
 OriginalPath が存在しなくなった (移動された) notebook source を検出し、Scope 配下から移動先を探して再リンクする。照合は (1) 埋め込み UUID (TaggingRules の SourceVault > NotebookUUID)、(2) 内容ハッシュ (RawContentHash 完全一致)、(3) ファイル名一意一致 の順。移動判定はシンボリックパス解決ベース (単なる PC・ルートパス差を移動と誤検出しない)。UUID/ContentHash 一致は自動適用、NameOnly (弱い証拠) は ApplyNameOnly -> True のときのみ。マッチ先が既に別の現役 record の指す実ファイルなら StaleDuplicate (旧 PC index の残骸) として分類。DryRun -> False のとき移動先を再 index し旧 record に Superseded マークを付ける (旧 record は削除しない、可逆)。relink/relink-log.jsonl に記録。
 → `<|"Status" -> _, "Linked" -> _, "Relinked" -> {..}, "RelinkedCount" -> _, "ByMethod" -> <|"UUID"/"ContentHash"/"NameOnly" -> _|>, "Unresolved" -> {..}, "DryRun" -> _|>`
 Options: `"Scope"` -> Automatic, `"Recursive"` -> True, `"DryRun"` -> True (既定、安全側), `"ApplyNameOnly"` -> False, `"DeleteStale"` -> False (True で StaleDuplicate の残骸 record を sources/ から削除), `"ExcludePatterns"` -> `{"*.bak.nb", "Untitled*.nb"}`
+
 ## Stage 9: Notebook 管理 (P0)
 ### SourceVaultRegisterNotebook[path] → Association
 指定 path の notebook を SourceVault に登録する。path は絶対パスまたはローカルパス。NotebookRef は path-based hash で安定生成される。
@@ -420,7 +434,7 @@ Options:
 - `"OpenTodos"` -> True | False (未完了 Todo を含む / 含まない notebook。既定 Missing[] = 絞り込まない)
 - `"NextReview"` -> `"Today"` | `"Overdue"` | `"ThisWeek"` | `"DueSoon"` | `<|"From" -> _, "To" -> _|>`  (`"Today"` は厳密に今日のみ、`"ThisWeek"`/`"DueSoon"` は今日±7 日以内で遠い過去は除外、`"Overdue"` は期限切れ全部。既定 Missing[])
 - `"Deadline"` -> `"Today"` | `"Overdue"` | `"ThisWeek"` | `"DueSoon"` | `<|"From" -> _, "To" -> _|>`
-- `"Eventdate"` -> `"Today"` | `"ThisWeek"` (今日から 7 日先まで) | `"Upcoming"` | `"Past"` | `<|"From" -> _, "To" -> _|>` (ノートが扱うイベントの日付で絞る)
+- `"Eventdate"` -> `"Today"` | `"ThisWeek"` (今日から 7 日先まで) | `"Upcoming"` | `"Past"` | `<|"From" -> _, "To" -> _|>` (ノートが扱うイベントの日付で絞る。`"Scope" -> "Today"` もこのフィールドが今日のノートを含む)
 - `"Keywords"` -> `{_String, ...}` | String (部分一致 OR。検索対象: Header.Keywords + Header.Title + FileBaseName[Path] + 親フォルダ名)
 - `"Title"` -> String | `{_String, ...}` (`"Keywords"` と同じ検索プールを見るエイリアス)
 - `"Status"` -> `"Todo"` | `"Done"` | String
@@ -453,14 +467,17 @@ Options: `"TemplatePath"` -> Automatic | path, `"Title"` -> Automatic (既定 "�
 Scope 配下全 notebook の概要を一括再生成する。
 → `<|"Status" -> "OK", "Scope", "TotalFiles", "Refreshed", "Cached", "Inconsistent", "Failed", "Details"|>`
 Options: `"Scope"` -> Automatic (既定 $onWork), `"Recursive"` -> True, `"ForceRefresh"` -> False, `"FallbackToCloud"` -> `"Deny"` (一括時推奨), `"OpenTodosOnly"` -> False (True で OpenTodoCount>0 のノートだけ生成対象), `"Model"` -> Automatic, `"Progress"` -> False (True で 10 件毎に進捗 Print), `"Limit"` -> Infinity
+
 ## Stage 9 P1 Step 1: TaggingRules 標準化
 ### SourceVaultExtractNotebookTaggingRules[path]
 notebook 全体および各 TodoItem cell の TaggingRules を取得する。Wolfram 標準関数優先原則 (rule 102) に基づき `Import[path, "Notebook"]` の Notebook 式から TaggingRules を抽出 + `NotebookImport[path, style -> "Cell"]` で各 TodoItem cell の options から TaggingRules を抽出する。
 → `<|"Status" -> "OK"|"Failed", "Path" -> _String, "NotebookTaggingRules" -> _Association (無ければ <||>), "CellTaggingRules" -> {<|"Index" -> _Integer, "CellStyle" -> _String, "TaggingRules" -> _Association|>, ...}|>`
+
 ## Stage 9 P1 Step 2: NotebookSemanticHash
 ### SourceVaultNotebookSemanticHash[path]
 notebook の意味的内容のみを対象としたハッシュを計算する。表示メタデータ (ExpressionUUID / CellChangeTimes / CellLabel / FontFamily 等) やウィンドウ設定 (WindowSize / WindowMargins / FrontEndVersion 等) は除外し、意味的に重要な要素 (content / style / TaggingRules / FontVariations / FontColor / Background) だけをハッシュ対象とする。Stage 8 (vN diff / snapshot lifecycle) と連携し、formatting のみの変更で Stale 化誤判定を防ぐ。Wolfram 標準関数優先原則 (rule 102): `Import[path, "Notebook"]` + `Hash[normalizedExpr, "SHA256", "HexString"]`。SourceVaultIndexNotebook の snapshot に SemanticHash が自動追加される。
 → `<|"Status" -> "OK"|"Failed", "Path" -> _String, "SemanticHash" -> _String|>`
+
 ## Stage 9 P1 Step 4: Summary artifact stale 判定
 ### SourceVaultRegisterNotebookSummary[path, summary, opts]
 notebook の summary artifact を登録する。現在の snapshot (SnapshotId + SemanticHash) に紐づけて保存されるため、後日 stale 判定が可能。summary 文字列を外部から受け取って保存する形式。SourceVaultNotebookSummary (Step 5) が内部でこれを呼び、PrivacyLevel 以下の追加フィールドを自動計算して渡す。
@@ -477,6 +494,7 @@ Status 値:
 - `Current` — summary の BasedOnSnapshot が現在の snapshot と一致
 - `StaleFormattingOnly` — SemanticHash が一致 (formatting のみの変更、再生成任意)
 - `Stale` — SemanticHash が変わった (再生成推奨)
+
 ## Stage 9 P1 Step 5: LLM 要約
 ### SourceVaultNotebookSummary[path, opts]
 notebook の内容を LLM で要約し Summary artifact として保存する (内部で SourceVaultRegisterNotebookSummary を SummaryFormat -> "text" 固定で呼ぶため、生成される SummaryFormat は常に text)。snapshot・SemanticHash 紐づけ・lifecycle 管理は自動。prompt は Header / Todo / Lint / 先頭複数セル (MaxCells 件) のテキストから構築する。`ClaudeCode`ClaudeQuerySync` 経由 (claudecode.wl 依存)。既定で PrivacyLevel 1.0 (ローカル LM 経由で notebook 内容を API に送らない)。送信先が LAN 上のローカル LLM で、距離で決まる上限 (rule 107。Subnet を信用していない同じ LAN の別機は 0.25) がその PL に届かなければ送らない (`ClaudeCode`ClaudeLocalLLMAccessCheck` で判定。claudecode が未ロードなら確認しない)。クラウドへ回せないノートでは `"Status" -> "Failed"`, `"Reason" -> "AccessLevelExceeded"` を返し、回せるノートではローカル失敗として `"FallbackToCloud"` の扱いに進む。
@@ -488,11 +506,13 @@ Options: `"ForceRefresh"` -> False (True で Current でも強制再生成), `"U
 型: List, 初期値: `{}`
 SourceVaultNotebookSummary の匿名化ダブルチェックに追加する禁止パターンのリスト。形式: `{"名前" -> "PCRE 文字列", ...}`。組み込み既定パターンにマージされる。1 件でも要約本文にマッチすれば、生成された要約は破棄される (Status -> `"SchemaViolation"`)。所属機関固有の学籍番号書式など、既定パターンでは拾えない ID 体系をここに追加する。
 例: `$SourceVaultSummaryForbiddenPatterns = {"StudentIDFukuyama" -> "(?<![0-9A-Za-z])[A-Z]{2}\\d{6}(?![0-9A-Za-z])"};`
+
 ## Stage 9 P1 Step 6: MarkTodo
 ### SourceVaultMarkTodo[path, target, newStatus, opts]
 notebook 内の Todo cell の Status を変更する。NBAccess の高レベル API `NBWriteTodoStatus` への薄いラッパ。target は Integer (1-based Todo インデックス) / String (TodoId) / Association (`<|"Index" -> n, "Text" -> "..."|>`)。newStatus は `"Open"` | `"Done"` | `"Pass"`。変更内容 (NBWriteTodoStatus に委任): Cell options の FontVariations StrikeThrough + FontColor (緑/灰) と Cell TaggingRules の `<|"SourceVault" -> <|"TodoStatus" -> newStatus|>|>`。
 → DryRun 時: `<|"Status" -> "DryRunOK", "Target", "MatchedTodo", "OldStatus", "NewStatus", "CellPath", "Before" -> HoldComplete[...], "After" -> HoldComplete[...]|>`。実行時: `<|"Status" -> "OK"|"Failed", "Target", "MatchedTodo", "OldStatus", "NewStatus", "ReindexResult" -> _Association|Missing["NotRequested"]|>`
 Options: `"DryRun"` -> True (既定、安全側。True は preview のみ), `"AutoReindex"` -> True (編集成功後に SourceVaultIndexNotebook を自動呼び出し、実行時のみ), `"AccessSpec"` -> Automatic (既定で write-eligible な `<|"AccessLevel" -> 0.7, "Environment" -> "Notebook", "AllowedSinks" -> {"LocalOnly", "Notebook"}|>` を渡す。NBAccess に渡される)
+
 ## 統合 hook (ClaudeAttach / Attachments / WorkerPrompt / ParseProposal)
 ### SourceVaultClaudeAttachIntegrationEnable[] → Association
 ClaudeAttach 呼出時に SourceVault への side-channel ingest を行う hook を有効化する。既に有効なら noop。元の DownValue は保持され Disable で復元可。前提: claudecode.wl (`ClaudeCode`ClaudeAttach`) がロード済み。
@@ -523,11 +543,13 @@ ClaudeOrchestrator の A6 hook に parseProposal post-processing 関数を登録
 A6 hook の定義をクリアし iApplyA6Hook を no-op に戻す。
 ### SourceVaultParseProposalIntegrationStatus[] → Association
 現在の A6 hook 状態を返す。
+
 ## ComfyUI アダプタ (on-demand load)
 依存: [SourceVault_comfyui](https://github.com/transreal/SourceVault_comfyui) (`SourceVault_comfyui.wl`、$packageDirectory 配下)。BeginPackage には追加せず ForbiddenHead-safe な auto-load stub 経由でロードする。
 ### SourceVaultComfyUIEnsureLoaded[] → Association
 `SourceVault_comfyui.wl` をオンデマンドでロードする (冪等)。ClaudeEval 生成コードは `Get` が forbidden head のため、直接 Get せずこの関数 (または任意の auto-load 対応 SourceVaultComfyUI* エントリポイント) を呼ぶこと。`SourceVaultComfyUIGenerateToNotebook` / `SourceVaultComfyUIServerWorkflowsView` / `SourceVaultComfyUIImportServerWorkflow` 等の呼び出し時は、アダプタ未ロードなら自動でこの関数を呼んでから再ディスパッチする auto-load stub が効くため、通常は明示呼び出し不要。
 → `<|"Status" -> "AlreadyLoaded"|"Loaded"|"Error", "Reason" -> _, "Path" -> _|>`
+
 ## DirectiveRepository / HarnessMaterialization
 依存: `ClaudeDirectives`` (BeginPackage には追加せず各関数が遅延 Needs でロード)。
 ### SourceVaultRegisterDirectiveRepository[root] → Association

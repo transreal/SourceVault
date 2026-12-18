@@ -31,7 +31,7 @@ Options: 共通オプション。"States" -> All (All | "Open" | "Untracked" | "
 引数が合わないときは空の結果を返す。
 
 ### SourceVaultMailWorkStateMap[rids | All, opts] → Association
-RecordId -> <|"State", "Label", "Short", "Actor", "WorkId", "Tracked", "Flags", "Track"|>。メール一覧の「業務」列と絞り込みが使う。
+RecordId -> <|"State", "Label", "Short", "Actor", "WorkId", "Tracked", "Flags"|>。メール一覧の「業務」列と絞り込みが使う。
 Options: 共通オプション。"Window" の既定は $SourceVaultSeriesWindow。
 
 ### SourceVaultMailWorkStateMap[rows, opts] → Association
@@ -198,14 +198,12 @@ Options: 共通オプション ("Window" の既定は $SourceVaultMailWorkWindow
 ### SourceVaultSeriesRelatedFiles[ref, opts]
 作業項目(RecordId か WorkId)に関連するファイルを探して返す。
 → <|"Status", "RecordId", "Subject", "NotebookPath", "Groups", "Count", "Notes", "MaxPrivacyLevel"|>
-グループ ("Group"):
+グループ ("Group") は 4 種:
 - "Own": この業務のノートブックが入っているプロジェクトのフォルダのファイル。
 - "Previous": 過去の回のノートブックが入っているフォルダのファイル(ノートブックとメールのリンクで決まる)。
-- "Event": 日付のあるイベントの、以前の回(3 件まで)のフォルダのファイル。
-- "Business": 上位業務の今年度と前年度のメールのノートブックがあるフォルダのファイル。
 - "OnWork": $onWork の直下で、業務の名前を含むか名前の中身が近いフォルダとファイル(未確認の候補)。
 - "Eagle": Eagle の $SourceVaultSeriesRelatedEagleFolders のフォルダ(既定 ScanSnap)で、題名・要約・タグが系列のメールの内容と近いもの(未確認の候補)。
-"Own"・"Previous"・"Event" は決定的なリンクで "Confirmed" -> True。"Business"・"OnWork"・"Eagle" は候補で False。
+"Own"・"Previous" は決定的なリンクで "Confirmed" -> True。"OnWork"・"Eagle" は候補で False。
 各グループは "Files" と "Total" を持ち、フォルダ系は "Folder"(Eagle は "Folders")を持つ。
 "Notes" は取得できなかった理由("OnWorkUnavailable", "EagleUnavailable", "EagleOffline")。
 ファイルの中身は読まない(名前だけ。Eagle は保存済みの要約とタグ)。
@@ -275,6 +273,12 @@ Re: でもこの日数より空いたら別の回にする。
 ### $SourceVaultMailWorkSubjectCues
 型: {String...}, 初期値: {"依頼", "お願い", "相談", "ご確認", "確認依頼", "回答", "提出", "締切", "〆切", "出欠", "調査", "照会", "要返信", "ご意見", "査読", "推薦", "申請", "至急", "リマインド", "request", "please", "action required", "reminder", "rsvp", "review"}
 件名にあれば依頼の手がかりにする語のリスト。
+
+### $SourceVaultMailWorkOneTimeCodeTitles
+型: {String...} (正規表現の文字列。小文字・半角 (NFKC) にした件名と比べる)
+ワンタイムパスワード・認証コードを届けるメールの件名の型。当たるメールは、分類・点数・系列の確定によらず状態を NoAction (対応不要)、理由を "OneTimeCode" にし、提案タスクと「予定」に出さない。件数には数える。
+型の後ろに「設定」「導入」「手順」「について」などの語が続く件名 (コードの配信でなく、コードについての用件) と、返信・転送 (Re: / Fw:) には当てはめない。所有者が [タスクにする]・採用・保留・処理済みにした項目は、その判断のとおりになる。{} にすると判定しない。
+例: AppendTo[$SourceVaultMailWorkOneTimeCodeTitles, "example の合言葉"]
 
 ### $SourceVaultMailWorkStateLabels
 型: Association, 初期値: 状態名 -> <|"Label", "Short"|>

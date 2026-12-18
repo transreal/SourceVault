@@ -1656,13 +1656,20 @@ iSVOOPSConfCellOpts[] := With[{o = NBAccess`$NBConfidentialCellOpts},
    Out を見つけて NBAccess 規約のオプション/TaggingRules を適用する
    (SetOptions は冪等なので複数回発火しても安全)。ボタン経路
    (iSVOOPSMailDocCell) はセル式に焼き込み済みでここは通らない。 *)
+(* 2026-12-16: 裏のタスクが、割り込んだ評価の FE への書き込みの途中 (外側が CallFrontEnd) に FE を呼ぶと、FE とカーネルが
+   待ち合って止まる (claudecode.wl の iClaudeFETalkingQ の注)。途中なら 0.5 秒後にやり直す。印付けなので諦めない *)
+SetAttributes[iSVOOPSWhenFEFree, HoldFirst];
+iSVOOPSWhenFEFree[body_] := If[IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}],
+  SessionSubmit[ScheduledTask[iSVOOPSWhenFEFree[body], {0.5}]]; Null,
+  body];
+
 iSVOOPSMarkEvaluationOutput[pl_?NumericQ] := Quiet @ Check[
   If[pl > 0.5 && ! TrueQ[$svOOPSInDocCell] && TrueQ[$Notebooks],
     Module[{ec = EvaluationCell[]},
       If[Head[ec] === CellObject,
         With[{ecL = ec, plL = N[pl]},
           SessionSubmit[ScheduledTask[
-            Module[{out = NextCell[ecL, CellStyle -> "Output"]},
+            iSVOOPSWhenFEFree @ Module[{out = NextCell[ecL, CellStyle -> "Output"]},
               If[Head[out] === CellObject,
                 SetOptions[out, Sequence @@ iSVOOPSConfCellOpts[],
                   TaggingRules -> {"claudecode" ->

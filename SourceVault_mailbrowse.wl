@@ -617,13 +617,20 @@ iSVMBTextBlock[s_, size_: 11] := Style[ToString[s], size, GrayLevel[0.5]];
 (* インライン評価の Out セルを機密マーク (OOPS 第8.5R と同型)。
    Out セルは評価終了後に FE が書くため、EvaluationCell を捕まえ ScheduledTask で
    NextCell[Out] に SetOptions する (冪等)。headless は $Notebooks ガードで no-op。 *)
+(* 2026-12-16: 裏のタスクが、割り込んだ評価の FE への書き込みの途中 (外側が CallFrontEnd) に FE を呼ぶと、FE とカーネルが
+   待ち合って止まる (claudecode.wl の iClaudeFETalkingQ の注)。途中なら 0.5 秒後にやり直す。印付けなので諦めない *)
+SetAttributes[iSVMBWhenFEFree, HoldFirst];
+iSVMBWhenFEFree[body_] := If[IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}],
+  SessionSubmit[ScheduledTask[iSVMBWhenFEFree[body], {0.5}]]; Null,
+  body];
+
 iSVMBMarkEvaluationOutput[pl_?NumericQ] := Quiet @ Check[
   If[pl > 0.5 && ! TrueQ[$svMBInDocCell] && TrueQ[$Notebooks],
     Module[{ec = EvaluationCell[]},
       If[Head[ec] === CellObject,
         With[{ecL = ec, plL = N[pl]},
           SessionSubmit[ScheduledTask[
-            Module[{out = NextCell[ecL, CellStyle -> "Output"]},
+            iSVMBWhenFEFree @ Module[{out = NextCell[ecL, CellStyle -> "Output"]},
               If[Head[out] === CellObject,
                 SetOptions[out, Sequence @@ iSVMBConfCellOpts[],
                   TaggingRules -> {"claudecode" ->

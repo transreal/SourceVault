@@ -97,7 +97,7 @@ Options: Options[SourceVaultSeriesRelatedFiles] を継承: "MaxPrevious" -> 6, "
 既に開いていれば閉じて作り直す。WindowTitle "Routine Work", WindowSize {105, All}, WindowFloating -> True, WindowClickSelect -> False, Saveable -> False。位置は開いている "Claude Code" パレットの左隣・同じ高さ (間隔 4)。それが開いていないか FE がなければ WindowMargins -> {{Automatic, 113}, {Automatic, 4}}。メニューの パレット > Routine Work からも開ける。
 ラベルは $Language が "Japanese" なら日本語、他は英語。パレットの項目:
 - 一覧: 提案タスク ("proposals")、予定 ("agenda", SourceVaultRoutineAgendaView)、系列の候補 ("series")、上位の業務 ("business")
-- メールの一覧: 未反映 ("mail-untracked", SourceVaultMailSearchIndexView "Work" -> "Untracked")、未処理 ("mail-open", "Work" -> "Open")。どちらも "DateFrom" は $SourceVaultMailWorkWindow (既定 60) 日前から。
+- メールの一覧: 未反映 ("mail-untracked", SourceVaultMailSearchIndexView "Work" -> "Untracked")、未処理 ("mail-open", "Work" -> "Open")。どちらも "DateFrom" は $SourceVaultMailWorkWindow (既定 60) 日前から。新着メール: SourceVaultMailEnsureLoaded + SourceVaultMailView で一覧を開き、ClaudeCode`ClaudeSubmitMailJob でバックグラウンドジョブを送信して SourceVaultMailFetchNew + SourceVaultMailAddSummaries を実行する。同じメールボックスのジョブが実行中かつ窓が開いていれば、その窓を前面に出す。ジョブ終了時の OnDone で iSVSPNewMailEnded を呼び、MailDB のシャードを再読み込みして $iSVSPNewMailJobs から除く。ジョブ進捗は NBAccess`NBWritePrintNotice で窓に書き込む。
 - 業務: 木を開く… / 確定… (名前・件名の語・除く語 (確定時のみ) を入力するダイアログ。確定済みの業務は選択メニューから選べる。除く語は「、」「,」「，」「;」区切り)
 - ノート: 関連を更新 (InputNotebook に SourceVaultSeriesRelatedFilesRefresh)
 - 比較 (ローカル): 比較更新 (SourceVaultSeriesEmbedRefresh[]) とラベル更新 (SourceVaultSeriesLabelRefresh["TimeLimit" -> 240])
@@ -183,6 +183,18 @@ False なら実行記録はカーネル内のみ。
 型: Integer, 初期値: 4
 Claude Code パレットとの間隔。
 
+### $iSVSPNewMailJobs
+型: Association, 初期値: <||>
+実行中の新着メールジョブを mbox_String → <|"StartedAt" -> AbsoluteTime, "JobID" -> id, ...|> で保持する。iSVSPNewMailRunningQ が参照し、ジョブ終了時の OnDone (iSVSPNewMailEnded) で該当エントリを KeyDrop する。
+
+### $iSVSPNewMailDeadline
+型: Real
+ジョブが実行中とみなす秒数の閾値。StartedAt からこの秒数以内なら実行中と判断する。
+
+### $iSVSPNewMailLastNote
+型: Association | None, 初期値: None
+直前の新着メール送信結果のノート (<|"Ok", "Note", "Color", ...|>)。テスト用。
+
 ## 内部の表示ラベル
 - $iSVSVAction: Reply→返信, Notebook→ノート, Todo→Todo, Confirm→確認のみ
 - $iSVSVBasis: SameAsLast→前回と同じ, BusinessLastYear→昨年度の同じ段階と同じ, Category→分類から
@@ -193,4 +205,4 @@ Claude Code パレットとの間隔。
 ## 利用上の注意
 - ビュー関数は評価時にメイン評価でデータを計算するため、実メールストアでは時間がかかる (メール索引の構造を作り直すときは数十秒)。表示は Dynamic (DynamicEvaluationTimeout -> 60) がストアを描くだけである。
 - ボタン操作の結果の "Status" が "OK" でない場合 (所有者でないアクターの Refused 等) は「操作を記録できませんでした」のダイアログが出る。内容比較・ラベル更新ボタンは "Refused" の場合のみ出す。
-- 関連パッケージの依存: SourceVault_series (https://github.com/transreal/SourceVault_series, core)、SourceVault_mailagenda (https://github.com/transreal/SourceVault_mailagenda, SourceVaultMailAgendaOpen / SourceVaultMailShowBody / ノートブックの MailRecordId 読み取り)、NBAccess (https://github.com/transreal/NBAccess, 開いているノートブックの書き換え)、SourceVault_todo (https://github.com/transreal/SourceVault_todo, SourceVaultTodoShowSummary, 任意)、SourceVault_searchview (https://github.com/transreal/SourceVault_searchview, SourceVaultMailSearchIndexView, 任意)、SourceVault_routine (https://github.com/transreal/SourceVault_routine, SourceVaultRoutineAgendaView, 任意)、claudecode (https://github.com/transreal/claudecode, ClaudeHoldFrontEnd, 任意)。ノートブックのパスは SourceVaultWorkPathOpen で開く。
+- 関連パッケージの依存: SourceVault_series (https://github.com/transreal/SourceVault_series, core)、SourceVault_mailagenda (https://github.com/transreal/SourceVault_mailagenda, SourceVaultMailAgendaOpen / SourceVaultMailShowBody / ノートブックの MailRecordId 読み取り)、NBAccess (https://github.com/transreal/NBAccess, 開いているノートブックの書き換え / 新着メール窓への進捗書き込み)、SourceVault_todo (https://github.com/transreal/SourceVault_todo, SourceVaultTodoShowSummary, 任意)、SourceVault_searchview (https://github.com/transreal/SourceVault_searchview, SourceVaultMailSearchIndexView, 任意)、SourceVault_routine (https://github.com/transreal/SourceVault_routine, SourceVaultRoutineAgendaView, 任意)、SourceVault_maildb (https://github.com/transreal/SourceVault_maildb, SourceVaultMailView / SourceVaultMailEnsureLoaded / SourceVaultMailFetchNew / SourceVaultMailAddSummaries, 任意: 新着メール機能)、claudecode (https://github.com/transreal/claudecode, ClaudeHoldFrontEnd / ClaudeSubmitMailJob, 任意)。ノートブックのパスは SourceVaultWorkPathOpen で開く。
