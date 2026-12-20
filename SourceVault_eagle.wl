@@ -146,7 +146,7 @@ SourceVaultEagleBuildExifIndex::usage = "SourceVaultEagleBuildExifIndex[query, o
 SourceVaultEagleIndexRecord::usage = "SourceVaultEagleIndexRecord[item] は検索用の統合 record を返す: <|Id, Name, Ext, Kind, Star(★数), Width, Height, Megapixels, Size, SizeMB, Added(追加日), Created(作成日), Modified(変更日), Tags, Folders, Annotation, URL, Deleted, Summary(保存済みサマリー本文), HasSummary, SummaryStatus, FrameCount(動画のフレーム数。動画以外は Missing), Note(サマリーノート補足の本文), HasNote, HasExif, CameraModel, TakenAt(撮影日), ISO, FNumber, ExposureTime, FocalLength, GPS, Exif|>。日付は DateObject。Exif は SourceVaultEagleBuildExifIndex 済み分のみ (未索引は Missing)。";
 SourceVaultEagleIndexSearch::usage = "SourceVaultEagleIndexSearch[pred, opts] は統合 record (SourceVaultEagleIndexRecord) に述語 pred を適用して検索する。pred 内で && / || を使えば AND / OR 検索になる。例: SourceVaultEagleIndexSearch[#Star >= 2 && (#Width >= 3000 || MemberQ[#Tags, \"Lumix\"]) &]、SourceVaultEagleIndexSearch[TrueQ[#HasSummary] && StringContainsQ[#Summary, \"自然計算\"] &]。opts: SourceVaultEagleSearch と同じ + \"Query\" (文字列部分一致)。Limit は pred 適用後に効く。";
 SourceVaultEagleIndexDataset::usage = "SourceVaultEagleIndexDataset[pred, opts] は SourceVaultEagleIndexSearch の結果を Dataset で返す (Exif 生データ列は除く)。";
-SourceVaultEagleFolderView::usage = "SourceVaultEagleFolderView[folder, opts] はフォルダ内のファイル情報一覧 (★/解像度/サイズ/追加・作成・変更日/タグ/サマリー) をノートブックリスト風の表で表示する。ファイル名クリックで原本を SystemOpen、サマリー列 (生成済みの場合) クリックで全文をウインドウ表示。folder はスマートフォルダ名/id も可。既定 \"Limit\"->200 で並び順上位のみ表示し、切り詰め時は「全 N 件中 200 件」の注記を付ける (\"Limit\"->All で全件)。opts: \"Recursive\", \"Where\"->述語 (AND/OR 絞り込み), \"SortBy\"(\"Added\"|\"Created\"|\"Modified\"|\"Name\"|\"Size\"|\"Star\"), \"SortOrder\", \"Limit\", \"IncludeDeleted\", \"ShowExif\"。";
+SourceVaultEagleFolderView::usage = "SourceVaultEagleFolderView[folder, opts] はフォルダ内のファイル情報一覧 (★/解像度/サイズ/追加・作成・変更日/タグ/サマリー) をノートブックリスト風の表で表示する。ファイル名クリックで原本を SystemOpen、サマリー列 (生成済みの場合) クリックで全文をウインドウ表示。PDF を含む表には「翻訳NB」列が付く (▶: $Language の翻訳ノートブックを開く、＋: 生成して登録。PL は item の実効 PrivacyLevel を継承。SourceVault_papernb.wl。生成は現在のライブラリの item だけ)。folder はスマートフォルダ名/id も可。既定 \"Limit\"->200 で並び順上位のみ表示し、切り詰め時は「全 N 件中 200 件」の注記を付ける (\"Limit\"->All で全件)。opts: \"Recursive\", \"Where\"->述語 (AND/OR 絞り込み), \"SortBy\"(\"Added\"|\"Created\"|\"Modified\"|\"Name\"|\"Size\"|\"Star\"), \"SortOrder\", \"Limit\", \"IncludeDeleted\", \"ShowExif\"。";
 
 (* ---- 表示 ---- *)
 SourceVaultEagleSummaryRow::usage = "SourceVaultEagleSummaryRow[item] は一覧用の低漏洩行を SourceVault 共通スキーマで返す: <|Kind(\"eagle\"),Id,URI(sv://object/eagle-<id>),Title,Authors,Published,Summary,URL,File,Date,PrivacyLevel|> + eagle 固有の <|Ext,Size,Tags,Folders,Annotation|>。SourceVaultSourceRow (SourceVault.wl) と同じ共通キーを共有し、SourceVaultSummaries の横断検索行と互換。混在データセットの汎用 join/参照キーは \"URI\"。(旧キー \"Name\" は \"Title\" に改名)";
@@ -3199,12 +3199,44 @@ iSVEGRecSortKey[by_][r_] := Switch[by,
   "Modified", Quiet@Check[AbsoluteTime[r["Modified"]], 0],
   _, Quiet@Check[AbsoluteTime[r["Added"]], 0]];
 
+(* FolderView の「翻訳NB」欄 (SourceVaultSourcesView の同名の列・SourceVaultEagleView の「訳」と同じ登録簿
+   SourceVault_papernb.wl)。PDF だけ: $Language の訳が登録済みなら ▶ で開く、無ければ ＋ で生成
+   (item の実効 PL を継承)。ボタンには正準 URI だけを焼く。
+   生成は URI を現在のライブラリで解決する (SourceVaultEagleObjectInfo) ので、別ライブラリの表では
+   押しても失敗する ＋ を出さず、切り替え方を案内する。登録済みの ▶ はライブラリに依らず開ける *)
+iSVEGPaperNBReadyQ[] := Length[DownValues[SourceVault`SourceVaultPaperNotebook]] > 0;
+iSVEGPaperNBCell[id_String, ext_String, currentLibQ_, libSpec_String, ff_] :=
+  Module[{reg},
+    If[ToLowerCase[ext] =!= "pdf", Return[""]];
+    reg = Quiet@Check[SourceVault`SourceVaultPaperNotebook[iSVEGObjectURI[id],
+      "Language" -> $Language], $Failed];
+    With[{u = iSVEGObjectURI[id]},
+      Which[
+        StringQ[reg],
+          Tooltip[
+            Button[Style[Row[{"▶ 翻訳NB"}], "Hyperlink", FontFamily -> ff],
+              SourceVault`SourceVaultOpenPaperNotebook[u],
+              Appearance -> "Frameless", Method -> "Queued", BaseStyle -> "Hyperlink"],
+            reg],
+        TrueQ[currentLibQ],
+          Tooltip[
+            Button[Style[Row[{"＋ 翻訳NB"}], "Hyperlink", FontFamily -> ff],
+              SourceVault`SourceVaultMakePaperNotebook[u, "Interactive" -> True],
+              Appearance -> "Frameless", Method -> "Queued", BaseStyle -> "Hyperlink"],
+            "翻訳ノートブック (" <> ToString[$Language] <>
+              " へ。原文が同じ言語なら翻訳せず構造化だけ) を生成して登録 (item の実効 PL を継承)"],
+        True,
+          Tooltip[Style[Row[{"＋ 翻訳NB"}], FontFamily -> ff, GrayLevel[0.6]],
+            "翻訳ノートブックの生成は現在の Eagle ライブラリの PDF だけです。" <>
+              "SourceVaultEagleSetLibrary[\"" <> libSpec <> "\"] で切り替えてから一覧を出し直してください。"]]]];
+
 Options[SourceVaultEagleFolderView] = {"Library" -> Automatic, "Recursive" -> False,
   "Where" -> All, "SortBy" -> "Added", "SortOrder" -> "Desc",
   "Limit" -> 200, "IncludeDeleted" -> False, "ShowExif" -> False};
 SourceVaultEagleFolderView[folderSpec_, OptionsPattern[]] :=
   Module[{lib = iSVEGLib[OptionValue["Library"]], libSpec, f, items, recs, total,
-      pred = OptionValue["Where"], ff, cols, header, body, showExif, grid},
+      pred = OptionValue["Where"], ff, cols, header, body, showExif, grid,
+      showNB, currentLibQ},
     If[! StringQ[lib],
       Return[Style["Eagle ライブラリが未登録です。", "Text"]]];
     (* 開くボタンには絶対パスでなく可搬な登録名を焼く (別 PC でも解決) *)
@@ -3230,8 +3262,14 @@ SourceVaultEagleFolderView[folderSpec_, OptionsPattern[]] :=
     If[recs === {}, Return[Style["該当する item がありません。", "Text"]]];
     ff = iSVEGFont[];
     showExif = TrueQ[OptionValue["ShowExif"]];
+    (* 翻訳NB 列は PDF を含む表だけ (写真フォルダ等に空の列を足さない) *)
+    showNB = iSVEGPaperNBReadyQ[] &&
+      AnyTrue[recs, ToLowerCase[ToString@Lookup[#, "Ext", ""]] === "pdf" &];
+    currentLibQ = With[{cur = iSVEGLib[Automatic]},
+      StringQ[cur] && iSVEGNormPath[cur] === iSVEGNormPath[lib]];
     cols = Join[{"ファイル", "★", "解像度", "サイズ", "追加日", "作成日", "変更日",
         "タグ", "サマリー"},
+      If[showNB, {"翻訳NB"}, {}],
       If[showExif, {"カメラ", "撮影日"}, {}]];
     body = Function[r,
       Join[
@@ -3261,6 +3299,8 @@ SourceVaultEagleFolderView[folderSpec_, OptionsPattern[]] :=
                Appearance -> "Frameless", Method -> "Queued",
                BaseStyle -> "Hyperlink"],
              ""]]},
+        If[showNB,
+          {iSVEGPaperNBCell[r["Id"], ToString@Lookup[r, "Ext", ""], currentLibQ, libSpec, ff]}, {}],
         If[showExif,
           {With[{cm = r["CameraModel"]}, If[StringQ[cm], cm, ""]],
            iSVEGRecDateStr[r["TakenAt"]]}, {}]]] /@ recs;
