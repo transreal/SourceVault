@@ -356,7 +356,7 @@ intent マッピング (SourceVault) と信頼ローカルサーバ (`NBAccess`N
 → Association
 Options: `"Verbose"` -> False (既定), `"Force"` -> False (既定。True で $ClaudeAdvisaryModel のセッション上書き保護を無視して強制反映。SourceVaultSetModelIntent が内部でこれを使う)
 ### SourceVaultRefreshModelRegistry[opts]
-クラウド (anthropic/openai) とローカル (LM Studio) のエンドポイントからモデル一覧を取得し compiled model registry を更新する。クラウド API キーは `NBAccess`NBGetAPIKey` 経由で取得し、キーが無い provider はスキップ。取得エントリは Source -> "auto-fetch" でマークし、既存の seed/manual エントリは温存してマージする。registry エントリ形式: `{Provider, ModelId, Endpoint, Class, Availability, Source}`。
+クラウド (anthropic/openai) とローカル (LM Studio) のエンドポイントからモデル一覧を取得し compiled model registry を更新する。クラウド API キーは `NBAccess`NBGetAPIKey` 経由で取得し、キーが無い provider はスキップ。取得エントリは Source -> "auto-fetch" でマークし、既存の seed/manual エントリは温存してマージする。前に取得したエントリのうち今回の一覧に無いものは、Codex CLI(完全なカタログを返す)では提供終了とみなして外し、ほかの provider では残す(ローカルサーバが PC ごとに違うため。2026-12-20)。取得に失敗した provider のエントリは外さない。registry エントリ形式: `{Provider, ModelId, Endpoint, Class, Availability, Source}`。
 → `<|"Status" -> _, "FetchedCount" -> _, "RegistryTotal" -> _, "PerProvider" -> _, "RegistryPath" -> _|>`
 Options: `"Providers"` -> All (既定), `"IncludeCloud"` -> Automatic, `"DryRun"` -> False
 

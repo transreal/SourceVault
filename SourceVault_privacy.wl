@@ -431,12 +431,19 @@ iPMarkCellObject[___] := False;
 If[! BooleanQ[$svPSealContext], $svPSealContext = False];
 iPSealOnQ[] := TrueQ[SourceVault`$SourceVaultNBEncReplaceOutputs] &&
   Length[DownValues[SourceVault`SourceVaultNBEncSealOutputCell]] > 0;
-(* 出力セル 1 つ: 置物に替えられたら True。替えなかったら印を付け、付けたら True *)
-iPSealOrMarkOutput[nb_NotebookObject, cells_List, i_Integer, lv_?NumericQ] :=
+(* 評価した入力が暗号化したセル (置物) か (2026-12-20、文書 16 の 11.42 節)。置物なら、透かしが 0.95 未満でも出力の置き換えを尋ねる。
+   替えるかどうか (段 2 の置物か・保管先) は SourceVault_nbenc.wl が決める *)
+iPEncryptedInputQ[nb_NotebookObject, idx_Integer] :=
+  StringQ[Quiet @ Check[NBAccess`NBCellGetTaggingRule[nb, idx, {"SourceVault", "NBEnc", "CellUUID"}], None]];
+iPEncryptedInputQ[___] := False;
+(* 出力セル 1 つ: 置物に替えられたら True。替えなかったら印を付け、付けたら True。
+   input は、透かしが 0.95 未満で、評価した入力が置物のときの、その入力のセルの番号 (ほかは 0) *)
+iPSealOrMarkOutput[nb_NotebookObject, cells_List, i_Integer, lv_?NumericQ, input_Integer : 0] :=
   Module[{on = iPSealOnQ[], r},
-    If[on && TrueQ[$svPSealContext] && lv >= 0.95,
+    If[on && TrueQ[$svPSealContext] && (lv >= 0.95 || input > 0),
       (* セルは NBAccess のセルの番号で渡す (flush の前に NBAccess のキャッシュを捨てたので、cells の位置と同じ) *)
-      r = Quiet @ Check[SourceVault`SourceVaultNBEncSealOutputCell[nb, i, lv], $Failed];
+      r = Quiet @ Check[If[lv >= 0.95, SourceVault`SourceVaultNBEncSealOutputCell[nb, i, lv],
+        SourceVault`SourceVaultNBEncSealOutputCell[nb, i, lv, input]], $Failed];
       If[AssociationQ[r] && Lookup[r, "Status", ""] === "Replaced", Return[True]]];
     iPMarkCellIndex[nb, i, lv, If[on, "Derived", Automatic]]];
 
@@ -461,7 +468,7 @@ SourceVault`SourceVaultPendingPrivacyMarks[] := $svPPending;
 (* 入力セルに属する出力セル群 (次の Input/Code/ClaudeInput セルの手前まで) をマークする。
    マークできた出力セル数を返す。 *)
 iPFlushEntry[entry_Association] :=
-  Module[{nb, cell, lv, cells, idx, marked = 0, style},
+  Module[{nb, cell, lv, cells, idx, marked = 0, style, input = 0},
     nb = Lookup[entry, "Notebook", Null];
     cell = Lookup[entry, "Cell", Null];
     lv = Lookup[entry, "Level", SourceVault`$SourceVaultPrivacyDefaultLevel];
@@ -473,6 +480,8 @@ iPFlushEntry[entry_Association] :=
     If[idx < 1, Return[0]];
     (* 入力セル自身も念のため (同期マークが落ちていた場合の保険) *)
     iPMarkCellIndex[nb, idx, lv, If[iPSealOnQ[], "Evaluation", Automatic]];
+    (* 2026-12-20: 入力が置物かは 1 回だけ、置き換えてよい流し込みで透かしが 0.95 未満のときだけ読む (FE との往復を増やさない) *)
+    If[lv < 0.95 && TrueQ[$svPSealContext] && iPSealOnQ[] && iPEncryptedInputQ[nb, idx], input = idx];
     (* 評価セルの出力は必ず直後に連続する。Output/Print/Message 以外が現れたら
        そこで打ち切る (無関係なセルを巻き込んで機密化しないため)。
        2026-11-20: 様式は直後のセルから 1 つずつ読む (iPCellStyleOf)。以前は NBAccess`NBCellStyle
@@ -487,7 +496,7 @@ iPFlushEntry[entry_Association] :=
     Do[
       style = iPCellStyleOf[cells[[i]]];
       If[MemberQ[{"Output", "Print", "Message", "MSG", "Echo"}, style],
-        If[iPSealOrMarkOutput[nb, cells, i, lv], marked++],
+        If[iPSealOrMarkOutput[nb, cells, i, lv, input], marked++],
         Break[]],
       {i, idx + 1, Length[cells]}];
     marked];

@@ -2126,7 +2126,7 @@ If[!ListQ[SourceVault`$SourceVaultSeedModelRegistry],
       "ModelId" -> "claude-haiku-4-5-20251001", "Class" -> "Fast-Cloud",
       "Availability" -> "Available", "Source" -> "seed"|>,
     <|"Provider" -> "openai", "Intent" -> "heavy",
-      "ModelId" -> "gpt-5.5", "Class" -> "Heavy-Cloud",
+      "ModelId" -> "gpt-6.3-astra", "Class" -> "Heavy-Cloud",
       "Availability" -> "Unknown", "Source" -> "seed"|>,
     <|"Provider" -> "lmstudio", "Intent" -> "local-confidential",
       "ModelId" -> "qwen-32b", "Class" -> "Local",
@@ -7608,7 +7608,7 @@ iModelSeedEntries[] := {
     "Class" -> "Light-Cloud", "Capabilities" -> {"Reasoning"},
     "Freshness" -> "Fresh", "PolicySource" -> "seed:model-seed"|>,
   <|"Kind" -> "Model", "Provider" -> "openai", "Intent" -> "heavy",
-    "ModelId" -> "gpt-5", "Availability" -> "Available",
+    "ModelId" -> "gpt-6.3-astra", "Availability" -> "Available",
     "Class" -> "Heavy-Cloud", "Capabilities" -> {"Reasoning", "Code", "ToolUse"},
     "Freshness" -> "Fresh", "PolicySource" -> "seed:model-seed"|>,
   <|"Kind" -> "Model", "Provider" -> "lmstudio", "Intent" -> "extraction",
@@ -7622,11 +7622,11 @@ iModelSeedEntries[] := {
      model catalog; SourceVault keeps a minimal set, not the full
      catalog. LLMs must not edit these directly. *)
   <|"Kind" -> "Model", "Provider" -> "chatgptcodex", "Intent" -> "heavy",
-    "ModelId" -> "gpt-5.6-sol", "Availability" -> "Available",
+    "ModelId" -> "gpt-6.3-astra", "Availability" -> "Available",
     "Class" -> "Heavy-Cloud", "Capabilities" -> {"Reasoning", "Code", "ToolUse"},
     "Freshness" -> "Fresh", "PolicySource" -> "seed:model-seed"|>,
   <|"Kind" -> "Model", "Provider" -> "chatgptcodex", "Intent" -> "code-heavy",
-    "ModelId" -> "gpt-5.6-sol", "Availability" -> "Available",
+    "ModelId" -> "gpt-6.3-astra", "Availability" -> "Available",
     "Class" -> "Heavy-Cloud", "Capabilities" -> {"Reasoning", "Code", "ToolUse"},
     "Freshness" -> "Fresh", "PolicySource" -> "seed:model-seed"|>
 };
@@ -13764,10 +13764,21 @@ iSVMirrorAnthropicToClaudecode[entries_List] :=
 iSVMirrorAnthropicToClaudecode[_] := {};
 
 iSVMergeModelRegistry[existing_List, fetched_List] :=
-  Module[{kept, fetchedKeys, merged},
+  Module[{kept, fetchedKeys, catalogProviders, merged},
     fetchedKeys = Map[
       {Lookup[#, "Provider", ""], Lookup[#, "ModelId", ""]} &,
       fetched];
+    (* 2026-12-20: the Codex CLI returns its complete catalog, so an older
+       auto-fetch entry that is no longer in it is a withdrawn model. Keeping
+       it left gpt-5.4 / gpt-5.5 in the palette after they were gone. Other
+       providers keep the union: the registry is shared by several PCs whose
+       local servers differ. A failed fetch adds no entries, so nothing is
+       dropped then. *)
+    catalogProviders = Select[DeleteDuplicates[First /@ fetchedKeys],
+      Lookup[Lookup[
+        If[AssociationQ[SourceVault`$SourceVaultModelEndpoints],
+          SourceVault`$SourceVaultModelEndpoints, <||>],
+        #, <||>], "Kind", ""] === "CodexCLI" &];
     (* \:65e7\:30a8\:30f3\:30c8\:30ea\:306e\:9664\:53bb\:306f Source \:306e\:63a5\:982d\:8f9e\:3067\:5224\:5b9a\:3059\:308b\:3002
        "auto-fetch:mirror-anthropic" \:306a\:3069\:306e\:6d3e\:751f Source \:3092 =!= "auto-fetch" \:3067
        \:5224\:5b9a\:3057\:3066\:3044\:305f\:305f\:3081\:3001mirror \:30a8\:30f3\:30c8\:30ea\:304c refresh \:306e\:305f\:3073\:306b\:91cd\:8907\:3057\:3066
@@ -13776,8 +13787,9 @@ iSVMergeModelRegistry[existing_List, fetched_List] :=
     kept = Select[existing,
       Function[e,
         !StringStartsQ[Lookup[e, "Source", ""], "auto-fetch"] ||
-        !MemberQ[fetchedKeys,
-          {Lookup[e, "Provider", ""], Lookup[e, "ModelId", ""]}]]];
+        !(MemberQ[catalogProviders, Lookup[e, "Provider", ""]] ||
+          MemberQ[fetchedKeys,
+            {Lookup[e, "Provider", ""], Lookup[e, "ModelId", ""]}])]];
     merged = Join[kept, fetched];
     merged
   ];

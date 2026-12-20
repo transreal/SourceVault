@@ -8,7 +8,7 @@
 - 閉じたファイルの書き換えは NBAccess`NBFileMapCells だけ。FE に依らない道具は鍵なし・式の評価なしで動く。
 - 開いているノートのセルの書き換えは NBAccess の口 (NBCellReplaceEncrypted / NBCellInsertEncrypted / NBCellDeleteEncrypted / NBCellUnsealEncrypted) だけ。主リンクの評価 (FE の通常の評価・Queued のボタン) からだけ行う。
 - 戻り値の失敗は Failure[tag, <|"MessageTemplate" -> 文|>]。
-- 段 (11.40 節、2026-12-12): PL 0.95 以上は段 1 (鍵の組 nbcell、セキュリティキーで守る)、0 より大きく 0.95 未満で PL が保管先の AccessLevel を超えるものは段 2 (鍵の組 nbcell2、OS の鍵、見出し「秘匿 2 PL x」)、PL が AccessLevel 以下は段 3 (暗号化せず Declared の印だけ)。AccessLevel: On Work・Off Work と Dropbox は 0.5、保存していないノートは 0。画面の語は「秘匿 1・2・3」。
+- 段 (11.40 節、2026-12-12): PL 0.95 以上は段 1 (鍵の組 nbcell、セキュリティキーで守る)、0 より大きく 0.95 未満で PL が保管先の AccessLevel を超えるものは段 2 (鍵の組 nbcell2、OS の鍵、見出し「秘匿 2 PL x」)、PL が AccessLevel 以下は段 3 (暗号化せず Declared の印だけ)。AccessLevel: LocalState は 0.94、ほかの場所と保存していないノートは 0.5 (11.47 節、2026-12-20。前は、表に無い場所と保存していないノートは 0)。画面の語は「秘匿 1・2・3」。
 - 保留の置物・評価の出力の置き換え・新しい機密セル・暗号化し直し・古い版を外すことは段 1 (nbcell) だけ。
 
 ## 置物セルの形
@@ -103,10 +103,11 @@ nb 指定: <|"State" -> "Locked" | "Unlocked" | "Partial" | "NoEncryptedCells", 
 ## 評価の出力の置き換え・保留の再暗号化 (Inc4)
 ### $SourceVaultNBEncReplaceOutputs
 型: True | False, 初期値: False
-True のとき、評価の終わりの印付けは、透かしが 0.95 以上の評価の出力を、印を付ける代わりに置物 (暗号化できなければ保留の置物) に替え、出力に出どころ "Derived"、評価した入力セルに "Evaluation" を記録する (5.1 節・5.6 節)。既定が False なのは、評価の終わりの置き換えが所有者の FE で動くこと (Inc0 の U4) をまだ確かめていないため。False の間は印だけ。
+True のとき、評価の終わりの印付けは、透かしが 0.95 以上の評価の出力を、印を付ける代わりに置物 (暗号化できなければ保留の置物) に替え、出力に出どころ "Derived"、評価した入力セルに "Evaluation" を記録する (5.1 節・5.6 節)。段 2 の置物の入力 (秘匿2 で暗号化した Input・Code) を評価した出力も、評価の終わりに段 2 の置物 (nbcell2) に替える (2026-12-20、11.42 節)。既定が False なのは、評価の終わりの置き換えが所有者の FE で動くこと (Inc0 の U4) をまだ確かめていないため。False の間は印だけ。
 
-### SourceVaultNBEncSealOutputCell[nb, cellIdx, pl]
+### SourceVaultNBEncSealOutputCell[nb, cellIdx, pl] / SourceVaultNBEncSealOutputCell[nb, cellIdx, pl, inputIdx]
 評価の出力セル (Output・Print・Message・Echo。cellIdx は NBAccess のセルの番号) を置物に替える (5.6 節)。評価の終わりの印付け (SourceVault_privacy.wl の CellEpilog) が、透かし 0.95 以上の出力ごとに呼ぶ。暗号化できればその置物に、できなければ保留の置物 (D9) に替え、中身はこのカーネルのメモリの表に入れる。替えるのは $SourceVaultNBEncReplaceOutputs が True で、セルの暗号化を始めた保管先 (台帳に鍵の組 nbcell がある・台帳が読めない・そのノートに置物がある。D10) のときだけ。FE を書き換えるのは FE の通常の評価からだけ (Dynamic・タスク・tick からは替えない)。
+pl が 0.95 未満のときは、評価した入力セルの番号 inputIdx を渡す (11.42 節)。その入力が段 2 の置物 (鍵の組 nbcell2) で、pl がノートの保管先で段 2 になるときだけ、出力を nbcell2 で暗号化する。それ以外は "NotTier1" (普通の入力の、検索の表示などの 0.85 の出力は印だけ)。段 2 で暗号化できなかった出力は保留の置物にせず、"Status" -> "Mark", "Reason" -> "Tier2NotEncrypted", "EncodeReason" を返して平文のまま残す (パレットの [スキャン] であとから暗号化できる)。
 → <|"Status" -> "Replaced", "Kind" -> "Encoded" | "Pending", "CellUUID", "PendingReason", "Index"|>。替えなかったときは "Status" -> "Off" | "NotTier1" | "NotMainLink" | "Mark" | "Skip" | "WriteFailed" | "Unreadable" と "Reason" ("Mark"・"WriteFailed" は呼び出し側が今までどおり印を付ける)。中身は返さない。
 
 ### SourceVaultNBEncRetryPending[nb, opts]
@@ -154,6 +155,12 @@ Options: "Confirm" -> True (消す前に確認の窓を出す), "Notify"
 2026-12-13 (11.40 節): 選んだ置物の段か PL が渡した PL で変わるときは SourceVaultOwnerTicketDialog でセキュリティキーを確かめてから変える (1 回の呼び出しに 1 回。"Confirm" に依らず必ず。下げる置物があれば "Level" -> "H2" = 触れて PIN、確かさ HardwareVerified の ticket だけ受ける。上げるだけなら触れるだけで HardwarePresence 以上を受ける)。段 1・段 2 へは同じ CellUUID の新しい鍵の組の置物に ("Result" -> "Resealed")、段 3・公開へは平文のセルに戻して出どころ Declared の印を付ける ("Unsealed"。保存するとファイルに平文で入る)。中身は解錠の表にあればそれを使い、無ければ復号する (段 1 は窓 1 回 + PIN + タッチ)。変えられなかった置物は "NotChanged" と "Reason"。取り消せば "Kept"。段も PL も同じ置物は飛ばす ("AlreadyEncrypted")。
 → <|"Status" -> "Declared" | "Partial" | "NotEncrypted" | "Nothing" | "Kept", "Sealed", "SealedTier2", "Marked", "NotEncrypted", "Refused", "Skipped", "PlainSaved", "Store", "AccessLevel", "Tier", "Resealed", "Unsealed", "NotChanged", "Cells" -> {<|"CellIdx", "Result", ...|>..}, ...|> か Failure。セルの中身は返さない。
 Options: "PrivacyLevel" -> Automatic (= 1.0。0〜1), "Confirm" -> False (True で暗号化する前に尋ねる), "Notify" -> False (True で結果を窓で知らせる)
+
+### SourceVaultNBEncDeclare[nb, "Marked", opts]
+機密の印の付いた平文のセルをまとめて暗号化する (11.41 節。パレットの [スキャン] が、ScanConfidentialCells のあとに呼ぶ)。PL はセルの印の数で決まり ("PrivacyLevel" は渡せない)、段 1 は nbcell、段 2 は nbcell2 の鍵を使う。評価の出力 (Output・Print・Message・MSG・Echo) も置物に替える (出どころ Derived)。
+替えない: 置物、見出しなど構造を担うセル ("Structural")、評価が触れただけの入力 ("EvaluationOnly")、PL が保管先の AccessLevel 以下のセル ("BelowStore")、鍵の組の準備がまだの段のセル ("NotReady")。出どころの記録の無い入力と、元の変数をたどれない依存の出力・機密を返す関数の出力は「印だけでは決められない」("Unsure") とし、窓で「すべて」を選んだときだけ替える ("Confirm" -> False なら替えない)。暗号化できなかったセルは、印の付いた平文のまま残る。
+→ <|"Status" -> "Sealed" | "Partial" | "NotEncrypted" | "NotReady" | "OnlyUnsure" | "Nothing" | "Kept", "Marked", "Sealed", "SealedTier2", "SealedOutputs", "NotEncrypted", "NotReady", "Unsure", "UnsureLeft", "Excluded", "AlreadyEncrypted", "Pending", "PlainSaved", "Cells", ...|> か Failure。セルの中身は返さない。
+Options: "Confirm" -> False, "Notify" -> False
 
 ## 既存セルの移行 (Inc7、FE に依らない道具)
 流れ: Inventory (一覧) → Backup (BitLocker の別ドライブ) → Migrate (既定は試し) → VerifyMigration (照合) → 必要なら Restore。選ぶのは所有者で既定は何も選ばない。ファイルの今の SHA-256 がバックアップの目録と写しの両方と一致するときだけ書く (D11、この確かめを外す道は無い)。
