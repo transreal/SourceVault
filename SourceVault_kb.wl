@@ -728,6 +728,16 @@ SourceVaultKBIngestPDFCollection[kbId_String, collection_String, OptionsPattern[
    1-2 文の日本語 + キーワードで返させる。結果は画像ハッシュでキャッシュする。
    ============================================================ *)
 
+(* 2026-12-22: 図の画像ファイル名。取り込みの時点で画像が無かった図 (FE の無い取り込み) は MediaFile が "" のまま残り、
+   その後 media/<Hash>.png が置かれても (再取り込みは Unchanged で飛ばされるので) 説明付けがずっと skip していた。
+   記録が空のときは、取り込みと同じ命名 (<Hash>.png) のファイルがあればそれを使う。 *)
+iKBFigureMediaFile[kbId_String, f_Association] := Module[{mf = Lookup[f, "MediaFile", ""], h = Lookup[f, "Hash", ""]},
+  Which[
+    StringQ[mf] && mf =!= "", mf,
+    StringQ[h] && h =!= "" && FileExistsQ[FileNameJoin[{iKBMediaDir[kbId], h <> ".png"}]], h <> ".png",
+    True, ""]];
+iKBFigureMediaFile[___] := "";
+
 SourceVaultKBPendingFigures[] := SourceVaultKBPendingFigures[$SourceVaultKBDefaultId];
 SourceVaultKBPendingFigures[kbId_String] := Module[{caps},
   caps = iKBLoadCaptions[kbId];
@@ -738,7 +748,7 @@ SourceVaultKBPendingFigures[kbId_String] := Module[{caps},
           <|"FigureId" -> Lookup[f, "FigureId", ""], "Hash" -> Lookup[f, "Hash", ""],
             "SourceId" -> Lookup[d, "SourceId", ""], "SlideIndex" -> Lookup[s, "Index", 0],
             "SlideTitle" -> Lookup[s, "Title", ""],
-            "HasImage" -> (Lookup[f, "MediaFile", ""] =!= "")|>]],
+            "HasImage" -> (iKBFigureMediaFile[kbId, f] =!= "")|>]],
         Lookup[s, "Figures", {}]]],
       Lookup[d, "Slides", {}]]],
     iKBAllSources[kbId]]];
@@ -817,7 +827,7 @@ SourceVaultKBCaptionFigures[kbId_String, OptionsPattern[]] := Module[
         Do[
           Module[{slide = s},
             Do[
-              Module[{h = Lookup[f, "Hash", ""], mf = Lookup[f, "MediaFile", ""],
+              Module[{h = Lookup[f, "Hash", ""], mf = iKBFigureMediaFile[kbId, f],
                       imgPath, img, prompt, out, parsed},
                 If[h === "", skipped++; Continue[]];
                 If[! overwrite && KeyExistsQ[caps, h], Continue[]];
@@ -992,7 +1002,7 @@ iKBSlideChunks[kbId_String, doc_Association, caps_Association, maxChars_Integer,
               "topics" -> StringRiffle[ft["Keywords"], " "]|>,
             "EmbedText" -> iKBTrim[sTitle <> "。" <> ft["Caption"], 800],
             "Tags" -> tags, "PrivacyLevel" -> pl, "State" -> state,
-            "MediaFile" -> Lookup[ft["Fig"], "MediaFile", ""],
+            "MediaFile" -> iKBFigureMediaFile[kbId, ft["Fig"]],
             "ObjectURI" -> "sv://kb/" <> kbId <> "/" <> fid,
             "SourceVaultObjectId" -> "kb:" <> kbId <> ":" <> fid,
             "SourceRef" -> <|"Title" -> docTitle,

@@ -986,7 +986,7 @@ iSVIHeartbeat[] := Module[{st = iSVIProvStatus[], meta, rebuilt, rebuiltAge, las
 Options[SourceVaultIntegrityVerifiers] = {"Force" -> False, "BudgetSeconds" -> 10};
 SourceVaultIntegrityVerifiers[OptionsPattern[]] := Module[
   {t0 = AbsoluteTime[], force = TrueQ[OptionValue["Force"]], budget, ingest, chain, coverage, hb, drift, provHealth, provRc, prov, state, interval, due, meta, st, comps, prevFindings,
-   instrUse, registry, policy, inc4},
+   instrUse, registry, policy, inc4, provisional},
   If[! iSVIOwnerServiceQ[], Return[iSVINotAuthorized["SourceVaultIntegrityVerifiers", {"OwnerFE", "OwnerCode", "Service"}]]];
   If[iSVIHealthDir[] === $Failed, Return[Failure["ProvLocalStateUnresolved", <||>]]];
   budget = If[NumberQ[OptionValue["BudgetSeconds"]], OptionValue["BudgetSeconds"], 10];
@@ -1006,6 +1006,8 @@ SourceVaultIntegrityVerifiers[OptionsPattern[]] := Module[
   (* Inc3: Instructions = drift + 命令使用の認可 + Registry、Policy = SecurityProfile の digest (このカーネルの役割の基準) *)
   instrUse = Quiet @ Check[iSVICheckInstructionUse[], <|"Health" -> "Degraded", "ReasonCode" -> "InstructionUseCheckFailed"|>];
   registry = Quiet @ Check[iSVICheckRegistry[], <|"Health" -> "Degraded", "ReasonCode" -> "RegistryCheckFailed"|>];
+  (* 2026-12-22: 追認の期限を過ぎた仮の承認 (文書 13 の決定 3)。Degraded まで。Instructions の部品に入れる (Registry と同じ、所有者 ticket の話) *)
+  provisional = Quiet @ Check[iSVICheckProvisionalApprovals[], <|"Health" -> "Degraded", "ReasonCode" -> "ProvisionalApprovalCheckFailed"|>];
   policy = Quiet @ Check[iSVIPolicyCheck[], <|"Health" -> "Degraded", "ReasonCode" -> "PolicyCheckFailed"|>];
   provHealth = iSVIWorst[{ingest["Health"], chain["Health"], coverage["Health"]}];
   provRc = Which[chain["Health"] === "Failing", chain["ReasonCode"], coverage["Health"] === "Failing", coverage["ReasonCode"],
@@ -1027,18 +1029,23 @@ SourceVaultIntegrityVerifiers[OptionsPattern[]] := Module[
   comps = <|"Provenance" -> prov,
     "MonitorSelf" -> <|"Health" -> hb["Health"], "ReasonCode" -> hb["ReasonCode"],
       "Message" -> If[hb["Health"] === "OK", "service tick and verifiers are running", "monitor: " <> hb["ReasonCode"]], "Counts" -> hb["Counts"]|>,
-    "Instructions" -> With[{h = iSVIWorst[{Lookup[drift, "Health", "OK"], instrUse["Health"], registry["Health"]}]},
+    "Instructions" -> With[{h = iSVIWorst[{Lookup[drift, "Health", "OK"], instrUse["Health"], registry["Health"], Lookup[provisional, "Health", "OK"]}]},
       <|"Health" -> h,
         "ReasonCode" -> Which[instrUse["Health"] === "Failing", instrUse["ReasonCode"], registry["Health"] === "Failing", registry["ReasonCode"],
           Lookup[drift, "Health", "OK"] =!= "OK", Lookup[drift, "ReasonCode", "?"], registry["Health"] =!= "OK", registry["ReasonCode"],
-          instrUse["Health"] =!= "OK", instrUse["ReasonCode"], True, Lookup[drift, "ReasonCode", "NotYetChecked"]],
+          instrUse["Health"] =!= "OK", instrUse["ReasonCode"], Lookup[provisional, "Health", "OK"] =!= "OK", Lookup[provisional, "ReasonCode", "?"],
+          True, Lookup[drift, "ReasonCode", "NotYetChecked"]],
         "Message" -> Which[instrUse["Health"] === "Failing", "an instruction input was used without a valid authorization (UnauthorizedInstructionUse)",
           registry["Health"] === "Failing", "a label record (authorization / release / resolution / verifier) failed the owner ticket check (RegistryTampered)",
+          Lookup[drift, "Health", "OK"] === "OK" && registry["Health"] === "OK" && instrUse["Health"] === "OK" && Lookup[provisional, "ReasonCode", ""] === "ProvisionalApprovalOverdue",
+            ToString[Lookup[Lookup[provisional, "Counts", <||>], "Overdue", "?"]] <> " provisional approval(s) are past the ratification deadline; ratify them with the security key (SourceVaultOwnerTicketRatify[])",
           True, Lookup[drift, "Message", "instruction drift not checked yet"]],
         "Counts" -> Join[Lookup[drift, "Counts", <||>], <|"UnauthorizedUses" -> Lookup[Lookup[instrUse, "Counts", <||>], "UnauthorizedNow", 0],
-          "RegistryIssues" -> Lookup[Lookup[registry, "Counts", <||>], "Issues", 0], "RegistryAttempts" -> Lookup[Lookup[registry, "Counts", <||>], "Attempts", 0]|>],
+          "RegistryIssues" -> Lookup[Lookup[registry, "Counts", <||>], "Issues", 0], "RegistryAttempts" -> Lookup[Lookup[registry, "Counts", <||>], "Attempts", 0],
+          "ProvisionalOpen" -> Lookup[Lookup[provisional, "Counts", <||>], "Open", 0], "ProvisionalOverdue" -> Lookup[Lookup[provisional, "Counts", <||>], "Overdue", 0]|>],
         "Changed" -> Lookup[drift, "Changed", {}], "ComputedAtUTC" -> Lookup[drift, "ComputedAtUTC", Null],
-        "Checks" -> <|"Drift" -> KeyTake[drift, {"Health", "ReasonCode", "Counts"}], "InstructionAuthorization" -> instrUse, "Registry" -> registry|>|>],
+        "Checks" -> <|"Drift" -> KeyTake[drift, {"Health", "ReasonCode", "Counts"}], "InstructionAuthorization" -> instrUse, "Registry" -> registry,
+          "ProvisionalApprovals" -> provisional|>|>],
     "Policy" -> policy,
     (* Inc4: 残りの部品は watched に加えない (Inc5)。state.json と View で見る *)
     "Integrity" -> iSVIComponentOf["Integrity", KeyTake[inc4, {"EntityDrift", "InjectionResidue", "CitationIntegrity", "GeneratedCodeHealth"}]],
@@ -1959,6 +1966,29 @@ iSVICheckRegistry[] := Module[{st, issues, newI, attemptsPath, nAtt = 0, newAtt,
     "Counts" -> <|"Issues" -> Length[issues], "NewIssues" -> Length[newI], "IssueReasons" -> Tally[Lookup[#, "Reason", "?"] & /@ issues],
       "Attempts" -> nAtt, "NewAttempts" -> newAtt, "Verifiers" -> Length[Lookup[st, "Verifiers", <||>]]|>|>];
 
+(* ---- 仮の承認の追認の期限 (2026-12-22、文書 13 の 6.1 節の決定 3・13.3 節の 3) ----
+   セキュリティキーを登録した後に、キー無しの窓 (確かさ SoftwareDialog) で行った判断は「仮」で、7 日のうちにキーで追認する決まり
+   (SourceVaultOwnerTicketRatify[])。期限を過ぎても追認していないものを、ここで Finding にする (今までは一覧に Overdue と出るだけだった)。
+   - 止めない: 仮の判断はそのまま効いている。Degraded と Finding (Medium、Issue は出さない) で、所有者に追認を促すだけ。
+   - 読むのは SourceVaultOwnerTicketProvisional[] の一覧 (この機の LocalState/owner-tickets。Nonce・Action・時刻だけで、対象の中身は無い)。
+     Finding の Targets は Nonce の頭 8 桁。同じ顔ぶれなら 24 時間に 1 回だけ記録する (iSVIFinding)。
+   - autotrigger が無いカーネルでは NotApplicable。 *)
+iSVICheckProvisionalApprovals[] := Module[{open, overdue, oldest},
+  If[Length[DownValues[SourceVault`SourceVaultOwnerTicketProvisional]] === 0, Return[<|"Health" -> "OK", "ReasonCode" -> "NotApplicable"|>]];
+  open = Quiet @ Check[SourceVault`SourceVaultOwnerTicketProvisional[], $Failed];
+  If[! ListQ[open], Return[<|"Health" -> "Degraded", "ReasonCode" -> "ProvisionalApprovalCheckFailed", "Counts" -> <||>|>]];
+  open = Select[open, AssociationQ];
+  overdue = Select[open, TrueQ[Lookup[#, "Overdue", False]] &];
+  oldest = With[{d = Select[ToString[Lookup[#, "RatifyByUTC", ""]] & /@ open, # =!= "" &]}, If[d === {}, Null, First[Sort[d]]]];
+  If[overdue =!= {},
+    iSVIFinding["Instructions", "ProvisionalApprovalOverdue", "Medium", "Degraded",
+      "Targets" -> ("ticket:" <> StringTake[ToString[Lookup[#, "Nonce", ""]], UpTo[8]] & /@ overdue),
+      "Detail" -> <|"Overdue" -> Length[overdue], "Open" -> Length[open], "Actions" -> Tally[ToString[Lookup[#, "Action", "?"]] & /@ overdue],
+        "OldestRatifyByUTC" -> oldest|>]];
+  <|"Health" -> If[overdue =!= {}, "Degraded", "OK"],
+    "ReasonCode" -> Which[overdue =!= {}, "ProvisionalApprovalOverdue", open =!= {}, "ProvisionalApprovalsOpen", True, "ProvisionalApprovalsNone"],
+    "Counts" -> <|"Open" -> Length[open], "Overdue" -> Length[overdue], "OldestRatifyByUTC" -> oldest|>|>];
+
 (* ---- Policy 部品 (7.1 節 SecurityProfile): 設定の項目ごとの digest を、所有者が受け入れた基準と比べる ---- *)
 (* 2026-11-11: 役割は「service の目印」で決める。以前は $Notebooks だけで FE / Service を分けていたため、FE のカーネルも起動直後の
    初期化中 ($Notebooks がまだ偽) や並列の子カーネル・台本のカーネルが Service と判定され、FE の設定を service の要約として書き出したり
@@ -1997,6 +2027,54 @@ iSVIPolicyAccessibleDirs[v_List] := Module[{keys = iSVIPolicyDirKey /@ v, work =
   Sort[Replace[iSVIPolicyDirForm[First[#]], _Missing -> First[#]] & /@ DeleteDuplicatesBy[keep, If[StringQ[#[[2]]], #[[2]], {#[[1]]}] &]]];
 iSVIPolicyAccessibleDirs[{}] := {};
 iSVIPolicyAccessibleDirs[v_] := v;
+(* 2026-12-23: 使うときに読み込むパッケージ (SharePoint・ResoLoop・LeanAssist・SlideWorkflow) は、読み込まれたときに自分の関数を NBAccess の信頼の一覧と
+   承認の一覧に登録する。値をそのまま要約に入れていたため、どれかを読み込むだけで TrustedPackageHeads (SharePoint・ResoLoop では ApprovalHeads も) が
+   PolicyChanged (Failing) になり、受け入れても次に再起動すると基準のほうが合わなくなっていた。比べる前に、下の表のパッケージの .wl が自分の一覧に
+   書いている名前だけを外す。
+     - 信頼: 外すのは、表の文脈の、ソースの一覧にある名前だけ。ワイルドカード・ソースに無い名前・ほかの文脈は今までどおり比べる
+     - 承認: 増える向きは守りが固くなるだけなので外す。登録の済んだ (信頼の一覧に文脈がある) パッケージの関数が承認の一覧から消えたときは
+       "missing:" を付けて残し、PolicyChanged にする
+   根拠はディスクのソースで、カーネルの中の変数 (提案コードが書き換えられる) は使わない。置き場は、このファイルを読み込んだときのフォルダ。
+   起動時に必ず読み込まれるもの (GitHubREST・ResoniteRealtime・SourceVault の各モジュール) は表に入れない (基準に入っている)。
+   使うときに読み込む新しいパッケージが登録をするなら、ここに足す (test codes/SourceVault_integrity_policy_ondemand_heads_test.wls が確かめる) *)
+$iSVIPolicyOnDemandPackages = <|
+  "SharePoint`" -> <|"File" -> "SharePoint.wl", "Trusted" -> "$iSPReadHeads", "Approval" -> "$iSPApprovalHeads"|>,
+  "ResoLoop`" -> <|"File" -> "ResoLoop.wl", "Trusted" -> "$iAgentHeads", "Approval" -> "$iApprovalHeads"|>,
+  "LeanAssist`" -> <|"File" -> "LeanAssist.wl", "Trusted" -> "$laAgentHeads"|>,
+  "SlideWorkflow`" -> <|"File" -> "SlideWorkflow.wl", "Trusted" -> "$iSWAgentHeads"|>|>;
+(* ソースの「変数 = {"名前", …}」を文字として読む (評価しない)。代入が 1 か所でない・名前の文字列だけの一覧でないときは Missing *)
+iSVISourceNameList[text_String, sym_String] := Module[{pos, body},
+  pos = StringPosition[text, RegularExpression["(?<![A-Za-z0-9$])" <> StringReplace[sym, "$" -> "\\$"] <> "\\s*=\\s*\\{"]];
+  If[Length[pos] =!= 1, Return[Missing["NotFound"]]];
+  body = StringReplace[StringTake[text, {pos[[1, 2]] + 1, Min[pos[[1, 2]] + 40000, StringLength[text]]}], RegularExpression["(?s)\\(\\*.*?\\*\\)"] -> ""];
+  body = StringCases[body, RegularExpression["(?s)\\A([^{}]*)\\}"] -> "$1", 1];
+  If[body === {} || StringTrim[StringReplace[First[body], {RegularExpression["\"[^\"]*\""] -> "", "," -> ""}]] =!= "", Return[Missing["NotANameList"]]];
+  Select[StringCases[First[body], RegularExpression["\"([^\"]*)\""] -> "$1"], StringMatchQ[#, RegularExpression["[A-Za-z][A-Za-z0-9]*"]] &]];
+(* ファイルの日時と大きさが同じ間は読み直さない (検査は毎分走る)。書きかけなどで読めないときは、前に読めた一覧を使う *)
+$iSVIOnDemandCache = <||>;
+iSVIOnDemandNames[ctx_String, kind_String] := Module[{spec = Lookup[$iSVIPolicyOnDemandPackages, ctx, <||>], f, stamp, old, text, new},
+  If[! KeyExistsQ[spec, kind], Return[{}]];
+  f = FileNameJoin[{$iSVIPackageDir, spec["File"]}];
+  old = Lookup[$iSVIOnDemandCache, Key[{ctx, kind}], <|"Stamp" -> None, "Names" -> {}|>];
+  stamp = Quiet @ Check[{f, AbsoluteTime[FileDate[f, "Modification"]], FileByteCount[f]}, $Failed];
+  If[stamp === $Failed || stamp === old["Stamp"], Return[old["Names"]]];
+  text = Quiet @ Check[ByteArrayToString[ReadByteArray[f], "ISO8859-1"], $Failed];
+  new = If[StringQ[text], iSVISourceNameList[text, spec[kind]], Missing["Unreadable"]];
+  If[! ListQ[new], Return[old["Names"]]];
+  $iSVIOnDemandCache[{ctx, kind}] = <|"Stamp" -> stamp, "Names" -> new|>;
+  new];
+iSVIPolicyTrustedHeads[t_Association] := Association @ KeyValueMap[Function[{ctx, pats},
+  If[! KeyExistsQ[$iSVIPolicyOnDemandPackages, ctx] || ! ListQ[pats], ctx -> pats,
+    With[{rest = Select[pats, ! MemberQ[iSVIOnDemandNames[ctx, "Trusted"], #] &]}, If[rest === {}, Nothing, ctx -> rest]]]], t];
+iSVIPolicyTrustedHeads[x_] := x;
+iSVIPolicyApprovalHeads[v_List, trusted_] := Module[{decl, gone},
+  decl = AssociationMap[iSVIOnDemandNames[#, "Approval"] &, Keys[$iSVIPolicyOnDemandPackages]];
+  (* 読み込んだ後にソースだけが新しくなったとき、まだ無い関数を「消えた」と数えないよう、定義のあるものだけを見る *)
+  gone = Flatten @ KeyValueMap[Function[{ctx, names}, If[AssociationQ[trusted] && KeyExistsQ[trusted, ctx],
+    Select[names, ! MemberQ[v, #] && iSVIDefinedQ[ctx <> #] &], {}]], decl];
+  Sort @ Join[Select[v, ! MemberQ[Flatten[Values[decl]], #] &], ("missing:" <> #) & /@ gone]];
+iSVIPolicyApprovalHeads[x_, _] := x;
+iSVIDefinedQ[full_String] := Names[full] =!= {} && ToExpression[full, InputForm, Function[s, Length[DownValues[s]] > 0, HoldAll]];
 iSVIPolicyItems[] := Module[{ex},
   ex = If[Length[DownValues[SourceVault`ProvenancePrivate`iProvUsabilityExtrasCached]] > 0, Quiet @ Check[SourceVault`ProvenancePrivate`iProvUsabilityExtrasCached[], $Failed], $Failed];
   <|"SecurityProfile" -> iSVIValueByName["$SourceVaultSecurityProfile"],
@@ -2004,8 +2082,8 @@ iSVIPolicyItems[] := Module[{ex},
     "WebGuardPolicy" -> iSVIValueByName["$SourceVaultWebGuardPolicy"], "WebGuardPrompter" -> iSVIValueByName["$SourceVaultWebGuardPrompter"],
     "ConservativePrivacyDefault" -> iSVIValueByName["$ConservativePrivacyDefault"], "ToolGate" -> iSVIValueByName["$ClaudeRuntimeToolGate"],
     "PermissionMode" -> iSVIValueByName["$ClaudePermissionMode"],
-    "TrustedPackageHeads" -> iSVIValueByName["$NBTrustedPackageHeads"], "DenyHeads" -> iSVIValueByName["$NBDenyHeads"],
-    "ApprovalHeads" -> With[{v = iSVIValueByName["$NBApprovalHeads"]}, If[ListQ[v], Sort[v], v]],
+    "TrustedPackageHeads" -> iSVIPolicyTrustedHeads[iSVIValueByName["$NBTrustedPackageHeads"]], "DenyHeads" -> iSVIValueByName["$NBDenyHeads"],
+    "ApprovalHeads" -> iSVIPolicyApprovalHeads[iSVIValueByName["$NBApprovalHeads"], iSVIValueByName["$NBTrustedPackageHeads"]],
     "ApprovalSetSymbols" -> With[{v = iSVIValueByName["$NBApprovalSetSymbols"]}, If[ListQ[v], Sort[v], v]],
     "SourceVaultApprovalHeads" -> Sort[$SourceVaultApprovalHeads], "SourceVaultApprovalSetSymbols" -> Sort[$SourceVaultApprovalSetSymbols],
     "ToolLoopAllowlist" -> iSVIValueByName["$ClaudeLocalToolLoopTools"], "MCPDisabledTools" -> iSVIValueByName["$iSVMCPDisabledTools"],
@@ -2041,7 +2119,10 @@ $iSVIPolicyRuntimeStateSymbols = {
   (* SourceVault_webguard.wl: 評判リスト (読み込んだ集合と確認の時刻)・会話の記録・来歴・公開の語の集まり・今のセッション・回答の文脈 (Block) *)
   "$iWGRep", "$iWGConversations", "$iWGProvenance", "$iWGPublicCorpus", "$SourceVaultWebGuardSession", "$iWGDecisionContext",
   (* claudecode.wl (2026-12-18): 使うたびに作業フォルダなどが書き足される。中身は AccessibleDirs の項目 (iSVIPolicyAccessibleDirs) が見る *)
-  "$ClaudeAccessibleDirs"};
+  "$ClaudeAccessibleDirs",
+  (* NBAccess.wl (2026-12-23): 承認の関所の一覧。中身は専用の項目 (ApprovalHeads・DenyHeads・ApprovalSetSymbols・TrustedPackageHeads・PermissionMode) が
+     見る。ここにも値を入れると、使うときに読み込むパッケージの登録 (iSVIPolicyTrustedHeads の注) で ApprovalGatedSettings が動く *)
+  "$NBApprovalHeads", "$NBDenyHeads", "$NBApprovalSetSymbols", "$NBTrustedPackageHeads", "$ClaudePermissionMode"};
 (* 値の要約: literal: の鍵とバイト列は値を残さない。関数・記号はモジュールの局所名の番号 (x$123) を落として、カーネルごとに変わらない形にする *)
 iSVIPolicyStable[a_Association] := iSVIPolicyStable /@ a;
 iSVIPolicyStable[l_List] := iSVIPolicyStable /@ l;

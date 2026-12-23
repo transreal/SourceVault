@@ -155,10 +155,27 @@ iSVOKReadJSON[p_] := Module[{b = iSVOKReadFile[p], a},
   If[! ByteArrayQ[b], Return[$Failed]];
   a = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed];
   If[AssociationQ[a], a, $Failed]];
+(* 2026-12-23: JSON text whose form is not known in advance.  ImportString[s, "RawJSON"] reads the characters of s as bytes, so it
+   returns $Failed for a decoded string (a character above 255, or a lone Latin-1 character); Developer`ReadRawJSONString is the
+   reverse and turns a byte string into mojibake without a message.  Decide by the character codes: a string whose characters are
+   the bytes of valid UTF-8 is parsed as those bytes, any other string is encoded first.  For a string that ImportString could
+   read, the result is the same. *)
+iSVOKJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVOKJSONText[_] := $Failed;
+
 iSVOKReadLines[p_] := Module[{b = iSVOKReadFile[p], s},
   If[! ByteArrayQ[b], Return[{}]];
   s = Quiet @ Check[ByteArrayToString[b, "UTF-8"], ""];
-  Select[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] & /@ Select[StringSplit[s, "\n"], StringTrim[#] =!= "" &], AssociationQ]];
+  Select[iSVOKJSONText /@ Select[StringSplit[s, "\n"], StringTrim[#] =!= "" &], AssociationQ]];
 
 iSVOKRoot[key_String] := With[{v = Quiet @ Check[SourceVault`SourceVaultRoot[key], $Failed]}, If[StringQ[v] && v =!= "", v, Missing["NotResolved"]]];
 iSVOKLocalDir[] := With[{ls = iSVOKRoot["LocalState"]}, If[StringQ[ls], FileNameJoin[{ls, "owner-keys"}], Missing["NotResolved"]]];

@@ -6,10 +6,11 @@
 - Scanned-answer ingest / header verification / roster matching (owner visually verifies, or `SourceVaultExamProposeMatches` proposes from ID-crop recognition) / answer recognition / scoring / item analysis / re-weighting.
 - Per-lecture enrollment registry and gradebook (履修者 / 成績簿) — separate from the exercise store, keyed by lecture code; supports importing `SourceVaultExamScore` results, Cerezo quiz totals, and Web summary-assignment totals as weighted grading items, each with a per-submission base score, a raw-to-100 conversion curve, and a per-Kind cap/weight.
 - Groups (クラス分け, e.g. A/B) and teams (班, e.g. B4) per lecture: each grading item has a Scope ("Individual" | "Team"); a team item holds one score per team, expanded to all team members when the gradebook is computed. Submission status per student/team can be read from Cerezo collections (weak coupling).
+- Course info (科目情報: 科目名・英語名・年度・区分) record per lecture (no student data, not encrypted). `SourceVaultCourseCerezoIngest` ingests a Cerezo (manaba) collection as a course report using this info; category "Thesis" (卒論関連) reports are stored unencrypted and PowerPoint is also converted to PDF. `SourceVaultCourseSlideGrade` grades ingested presentation slides (anonymized) on 2 items.
 - Web レポート取込: collected report folders (manifest + PDFs) are joined with the enrollment roster into a Cerezo-schema-compatible snapshot; submitted-summary PDFs can then be vision-graded against an owner-authored policy plus a handout excerpt (`SourceVaultCourseSummaryGrade`), with late-submission scoring handled separately.
 - Privacy: exercise records carry no personal info → default PrivacyLevel 0.3 (cloud-eligible). Scans, matching, grading results, enrollment, groups/teams, and gradebook data are PL 1.0 (local only). Only answer-cell crops (and, if explicitly allowed, student-ID crops) go to cloud LLM; ID/name recognition and matching defaults to owner visual check unless a recognizer is explicitly enabled. Summary-grading vision calls go through Cerezo's anonymization seam (declared-region redaction + pseudonymization) before reaching the LLM.
 - Held-expression idiom: notebook cells are parsed via `ToExpression[..., Hold]` without evaluating, then decomposed with `Hold[{a,b,...}] -> {Hold[a], Hold[b], ...}` so images/graphics/math never get rasterized or evaluated during ingest.
-- Public-package defaults are environment-agnostic: `$SourceVaultExamInstructor` defaults to `""`, header/ID-crop rectangles use generic form coordinates, `SourceVaultCourseWebReportIngest`'s `"IgnoreIDs"` excludes nothing by default, and `$SourceVaultCourseSummaryLateFactor` defaults to 1.0 (no late penalty). A private extension, loaded automatically alongside this package if present, can supply real-world values for these.
+- Public-package defaults are environment-agnostic: `$SourceVaultExamInstructor` defaults to `""`, header/ID-crop rectangles use generic form coordinates, `SourceVaultCourseWebReportIngest`'s `"IgnoreIDs"` excludes nothing by default, and `$SourceVaultCourseSummaryLateFactor` defaults to 1.0 (no late penalty). A private extension ([SourceVault_course_private](https://github.com/transreal/SourceVault_course_private)), loaded automatically alongside this package if present, can supply real-world values for these.
 - Persistence: student/grade WXF files are encrypted at rest when SourceVault_atrest is available and the class requires it. A record that could not be read (key unavailable / corrupt) is remembered per kernel and refused for overwrite, so a headless kernel cannot clobber it with a rebuilt-from-empty record.
 
 ## Config Variables
@@ -460,11 +461,11 @@ Dataset view per enrolled student of group / team / representative (students in 
 Group/team of a student. PL 1.0.
 
 ### SourceVaultCourseSetTeamScores[lecture, itemId, scores, opts] → report
-Enters per-team raw scores into a "Scope"->"Team" item. `scores`: `<|team -> score|>` or `{{team, score}...}`. At gradebook time every team member gets the same score. PL 1.0.
+Enters per-team raw scores into a "Scope"->"Team" item. `scores`: `<|team -> score|>` or `{{team, score}...}` (team names like "B4"/"b-4" are matched normalized). At gradebook time every team member gets the same score. PL 1.0.
 Options: "Mode" -> "Merge" | "Replace", "Counts" -> Automatic (teams with a score count as 1 submission) | `<|team -> count|>`
 
 ### SourceVaultCourseAssignmentStatus[lecture, opts] → <|"Rows","Items"|>
-Per-student submission status from the latest ingested run of the Cerezo reports registered under an item's "Collections" (`<|group -> collectiontop URL|>`). Individual items: 提出 / 提出(遅) / 未提出 / 未配当 (not yet assigned to that student's group). Team items: 班提出 / 班提出(代表) / 班未提出 / 班なし, and "重複" if 2+ members in a team submitted. "Items" holds per-item aggregates (incl. lists of team non-submissions and duplicates). Cerezo required (weak coupling). Runs are encrypted at stage 1, so evaluating in the FE prompts for the key before reading. PL 1.0.
+Per-student submission status from the latest ingested run of the Cerezo reports registered under an item's "Collections" (`<|group -> collectiontop URL|>`; for lectures without groups use key "*" = everyone; a collection for the student's own group takes precedence). Individual items: 提出 / 提出(遅) / 未提出 / 未配当 (not yet assigned to that student's group). Team items: 班提出 / 班提出(代表) / 班未提出 / 班なし, and "重複" if 2+ members in a team submitted. "Items" holds per-item aggregates (incl. lists of team non-submissions and duplicates). Cerezo required (weak coupling). Runs are encrypted at stage 1, so evaluating in the FE prompts for the key before reading. PL 1.0.
 Options: "Items" -> All | {itemId...}
 
 ### SourceVaultCourseAssignmentStatusView[lecture, opts]
@@ -474,6 +475,38 @@ Options: same as `SourceVaultCourseAssignmentStatus`.
 ### SourceVaultCourseTeamSubmissions[lecture, itemId] → Association
 Groups a team item's submissions by team: `<|team -> <|"Section","Members" (count),"Submitters" -> {<|"StudentID","SubmissionKey","SubmittedAt","DetailRef"|>...},"Status" -> "Submitted"|"Missing"|"Multiple"|>|>`. Use to make one grading target per team. PL 1.0.
 
+## Course Info / Cerezo Ingest (科目情報)
+
+Per-lecture course info record `<store>/courses/<lecture>.wxf` (科目名・英語名・年度・区分・提出先 URL のみ; 受講者情報なし → 暗号化対象外)。区分 "Thesis" (卒論関連) のレポートは所有者の決定で保存時に暗号化しない (Cerezo 側の "Category")。
+
+### SourceVaultCourseInfoRegister[lecture, spec] → Association
+Registers course info (an existing record is updated only for the given keys).
+Spec keys: "Title" (日本語科目名), "TitleEn" (英語科目名), "AcademicYear" (Integer), "Category" (None = 授業のレポート (既定) | "Thesis" = 卒論関連; Thesis reports are stored unencrypted and PowerPoint is also converted to PDF), "CerezoCourseURL", "Note".
+例: SourceVaultCourseInfoRegister["gr-2026", <|"Title" -> "卒業研究 2026", "TitleEn" -> "Graduation Research 2026", "AcademicYear" -> 2026, "Category" -> "Thesis"|>]
+
+### SourceVaultCourseInfo[lecture] → Association | Missing["NotRegistered", lecture]
+Course info `<|Lecture, Title, TitleEn, AcademicYear, Category, CerezoCourseURL, Note, Reports -> <|itemId -> <|Title, Kind, Collections, LastRunURI, LastIngestedAt|>|>, ..|>`. No student data.
+
+### SourceVaultCourseInfo[] → {Association...}
+List of registered courses (lecture id, title, year, category, number of reports).
+
+### SourceVaultCourseCerezoIngest[lecture, itemId, url, opts] → <|Status, Lecture, ItemId, Title, Category, RunURI, Total, Submitted, CreatedVersions, UpdatedVersions, Unchanged, Failed, PdfConversion, Assessment, Enrollment|>
+Ingests a Cerezo (manaba) collection (collectiontop `url`) as report `itemId` of `lecture`. Title/year/category are taken from `SourceVaultCourseInfo[lecture]` and passed to `Cerezo`CerezoCollectionIngest` (Category "Thesis" → stored unencrypted, PowerPoint → PDF). The collection is registered into the grading item's "Collections" (so `SourceVaultCourseAssignmentStatus[View]` shows submission status). Omitting `url` re-ingests the previous collection. Returns counts only (no per-student rows). Cerezo required (weak coupling).
+Options: "Title" -> Automatic (item title = Cerezo assignment name; give on first run), "Group" -> "*" (group the collection serves; "*" = no grouping/everyone), "Kind" -> "Report", "MaxScore" -> Automatic, "Weight" -> Automatic, "Category" -> Automatic (course category), "AcademicYear" -> Automatic, "RegisterAssessment" -> True, "RegisterEnrollment" -> Automatic (when no enrollment registered, register students listed in the collection; True = always add; False = never), "ConvertPresentations" -> Automatic, "MaxStudents" -> All, "DownloadFiles" -> True
+
+### SourceVaultCourseSlideGrade[lecture, itemId, opts] → <|Status, Lecture, ItemId, SlideGradeAnnotationRef, ItemCount, ParsedCount, UnparsedCount, Skipped -> {<|Reason, Exts|>...}|>
+Grades ingested presentation slides of report `itemId` on the two slide-only items of the final-presentation rubric: (2) 発表内容の分量 and (3) 発表資料, 0–4 points each (subtotal 8). Submissions are anonymized first: cover page (first page) and pages carrying the student's name/ID/advisor lines are blacked out, names pseudonymized (`Cerezo`$CerezoSlidePolicyId`). The anonymization grant is issued only when the owner evaluates it in an FE cell (FE evaluation = approval; headless/agent runs stop). Scores and reasons are PL 1.0, encrypted at rest. Returns counts only; view with `SourceVaultCourseSlideGradeView`. Cerezo required (weak coupling).
+Options: "TalkMinutes" -> Automatic (talk length; default 5 min), "Instructions" -> Automatic (`Cerezo`$CerezoSlideGradeInstructions`), "MaxStudents" -> All (grade only first n as a trial), "MissingPages" -> "Skip" (skip submissions without PDF; "Fail" = stop if any missing), "IncludeBody" -> False, "LLMFn" -> Automatic (claudecode router), "Group" -> "*", "GrantRef" -> Automatic, "Force" -> False
+
+### SourceVaultCourseSlideGradeData[lecture, itemId, opts] → {Association...}
+Core: slide grading results as plain rows `<|StudentID, StudentName, 分量, 資料, 小計, 推定時間, 枚数, 総文字数, 平均文字数, 最多文字数, 画像数, 黒塗り, 分量の理由, 資料の理由, 改善点|>`. PL 1.0.
+Options: "Group" -> "*"
+
+### SourceVaultCourseSlideGradeView[lecture, itemId, opts]
+Dataset report of slide grading, sorted by student ID (columns: status, 分量, 資料, 小計, estimated time, slide count, character counts, image count, redaction, each reason, improvement points). Non-submitters and ungradable students also appear as rows. PL 1.0.
+Options: "AllStudents" -> True, "Export" -> None (path.xlsx to write a file), "Group" -> "*"
+例: SourceVaultCourseSlideGradeView["gr-2026", "thesis-presentation"]
+
 ### SourceVaultCourseImportCerezoGrades[lecture, itemId, grades, opts] → report
 Enters grading results into an item. `grades`: `CerezoGradeSubmissions` result | GradeAnnotationRef (read via `Cerezo`CerezoGradeData`) | `{<|"StudentID","Score"|>...}` | `<|studentId -> score|>`. Individual items: per student; team items: to the submitter's team (all members get the same score). If one team has 2+ different scores: "TeamConflict"->"Fail" skips that team and reports. PL 1.0.
 Options: "Mode" -> "Merge" (default; groups A and B can be graded and entered separately) | "Replace", "TeamConflict" -> "Fail" | "Max" | "Mean"
@@ -482,7 +515,7 @@ Options: "Mode" -> "Merge" (default; groups A and B can be graded and entered se
 
 ### SourceVaultCourseAssessmentRegister[lecture, itemId, spec] → Association
 Registers a grading item (final exam, report, quiz, etc.). Re-registering an existing itemId updates its spec while keeping any scores already entered (changing "Scope" after scores exist is refused).
-Spec keys: "Title", "Kind" -> "Exam" | "Report" | "Quiz" | "Other", "MaxScore", "Weight", "Source", "Note", "Scope" -> "Individual" (default) | "Team" (team score applied to all members), "Collections" -> `<|group -> Cerezo collectiontop URL|>` (same assignment collected per group at different destinations; merged into the existing association; value `None` removes that group)
+Spec keys: "Title", "Kind" -> "Exam" | "Report" | "Quiz" | "Other", "MaxScore", "Weight", "Source", "Note", "Scope" -> "Individual" (default) | "Team" (team score applied to all members), "Collections" -> `<|group -> Cerezo collectiontop URL|>` (same assignment collected per group at different destinations; key "*" for lectures without groups; merged into the existing association; value `None` removes that group)
 
 ### SourceVaultCourseAssessments[lecture] → {Association...}
 Registered grading items (max score, weight, number of scores entered).

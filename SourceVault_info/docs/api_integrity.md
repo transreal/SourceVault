@@ -220,8 +220,9 @@ Options:
 Policy 部品 (§7.1 SecurityProfile) が見る設定の項目ごとの digest `<|"Role"->"FE"|"Service","Items"-><|name->digest|>,"Digest"|>`。値そのものは返さない。
 項目:
 - SecurityProfile・WebGuard の有効・ConservativePrivacyDefault
-- 承認 head と方針変数・信頼 head
+- 承認 head と方針変数・信頼 head。使うときに読み込む SharePoint・ResoLoop・LeanAssist・SlideWorkflow の登録は、その `.wl` の一覧に名前が書いてあるものだけ、比べる前に外す (読み込むだけでは PolicyChanged にならない)。ワイルドカード・ソースに無い名前・ほかの文脈への信頼と、読み込んだパッケージの関数が承認 head から消えたことは PolicyChanged になる
 - tool loop の許可一覧・MCP の無効ツール
+- ApprovalGatedSettings (提案コードからの代入に承認が要る変数の値)。動いている間に変わる状態と、専用の項目がある変数 ($NBApprovalHeads など) は値を入れない。$NBEffectClassOverrides・$NBTrustedHeadIterationLimit・$ClaudeAllowHardDenyOverride・$NBCommitterAutoApprovableHeads の変更もここに出る
 - AccessibleDirs ($ClaudeAccessibleDirs)。一覧にある別のフォルダの中のフォルダ (例: パッケージの `_info/references`) と、既定の作業フォルダ (`$HomeDirectory/Claude Working`) は読める範囲を広げないので、比べる前に外す。それ以外の追加は PolicyChanged になる
 - integrity / provenance の設定・来歴の鍵の KeyId・検証器の登録表
 

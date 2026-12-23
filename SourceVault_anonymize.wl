@@ -1646,6 +1646,22 @@ iSVAPubHeadDir[] := Which[
     If[StringQ[r], FileNameJoin[{r, "config", "anonymize-publication-heads"}], $Failed]],
   True, $Failed];
 
+(* 2026-12-23: a JSONL line read back as text.  Lines written before this date hold the UTF-8 bytes encoded a second
+   time (StringToByteArray[ExportString[.., "RawJSON"], "UTF-8"]); after decoding the file as UTF-8 such a line is a byte
+   string, a line written since is real text.  ImportString[.., "RawJSON"] only read the first form.  This reader takes
+   both, decided by the character codes (same body as SourceVault`Private`iJSONFromText). *)
+iSVAJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVAJSONText[_] := $Failed;
+
 iSVAPubEventPath[] := Which[
   StringQ[$iSVAPubEventPathOverride], $iSVAPubEventPathOverride,
   Names["SourceVault`SourceVaultRoot"] =!= {},
@@ -1659,12 +1675,17 @@ iSVAPubEventPath[] := Which[
 iSVAPubEventAppend[ev_Association] := Module[{path = iSVAPubEventPath[], strm, ok = False},
   If[path === $Failed, Return[False]];
   Quiet @ Check[
-    (If[!DirectoryQ[DirectoryName[path]], CreateDirectory[DirectoryName[path]]];
-     strm = OpenAppend[path, BinaryFormat -> True];
-     If[Head[strm] === OutputStream,
-       BinaryWrite[strm, StringToByteArray[
-         ExportString[ev, "RawJSON", "Compact" -> True] <> "\n", "UTF-8"]];
-       Close[strm]; ok = True]), Null];
+    (* ExportString[.., "RawJSON"] is already the UTF-8 bytes, one character each: "ISO8859-1" writes them as they are.
+       The line is made first (2026-12-23): when JSON cannot hold a value nothing is written and ok stays False; before,
+       ok became True with no line in the file. *)
+    With[{line = Quiet @ Check[StringToByteArray[
+         ExportString[ev, "RawJSON", "Compact" -> True] <> "\n", "ISO8859-1"], $Failed]},
+     If[ByteArrayQ[line],
+       If[!DirectoryQ[DirectoryName[path]], CreateDirectory[DirectoryName[path]]];
+       strm = OpenAppend[path, BinaryFormat -> True];
+       If[Head[strm] === OutputStream,
+         BinaryWrite[strm, line];
+         Close[strm]; ok = True]]], Null];
   If[ok && Names["SourceVault`SourceVaultAppendEvent"] =!= {},
     Quiet @ Check[SourceVault`SourceVaultAppendEvent[ev], Null]];
   ok];
@@ -1680,7 +1701,7 @@ iSVAAuditEmit[eventClass_String, fields_Association] :=
 iSVAPubEventsRead[] := Module[{path = iSVAPubEventPath[], lines},
   If[path === $Failed || !FileExistsQ[path], Return[{}]];
   lines = Quiet @ Check[Import[path, {"Text", "Lines"}], {}];
-  Select[Map[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] &, lines],
+  Select[Map[iSVAJSONText, lines],
     AssociationQ]];
 
 iSVAPubHeadFile[artifactRef_String] := With[{dir = iSVAPubHeadDir[]},
@@ -2417,7 +2438,9 @@ SourceVaultAnonymizeComposedPrivacy[spec_Association] := Module[
 iSVAExposureScopeHash[s_String] := Module[{mac},
   mac = Quiet @ Check[NBAccess`NBMacWithKeyRef[$iSVAExposureScopeKeyRef,
     StringToByteArray[s, "UTF-8"], "exposure-scope"], $Failed];
-  If[StringQ[mac], StringTake[ToLowerCase[mac], 32], iSVASHA256Hex[s][[;; 32]]]];
+  (* 2026-12-23: StringTake.  The fallback was Part of a string ([[;; 32]]), which fails: without the MAC key the scope id
+     was not a string, no ledger line could be written and the guard returned no decision. *)
+  If[StringQ[mac], StringTake[ToLowerCase[mac], 32], StringTake[iSVASHA256Hex[s], 32]]];
 
 $iSVACoverageEventClasses = {"ContentReleased", "CloudEgressed", "ReleaseIndeterminate"};
 
@@ -2432,12 +2455,17 @@ SourceVaultAnonymizeRecordExposure[event_Association] := Module[
       "AtUTC" -> DateString[Now, "ISODateTime", TimeZone -> 0] <> "Z"|>,
     KeyDrop[event, {"ScopeID"}]];
   Quiet @ Check[
-    (If[!DirectoryQ[DirectoryName[path]], CreateDirectory[DirectoryName[path]]];
-     strm = OpenAppend[path, BinaryFormat -> True];
-     If[Head[strm] === OutputStream,
-       BinaryWrite[strm, StringToByteArray[
-         ExportString[ev, "RawJSON", "Compact" -> True] <> "\n", "UTF-8"]];
-       Close[strm]; ok = True]), Null];
+    (* ExportString[.., "RawJSON"] is already the UTF-8 bytes, one character each: "ISO8859-1" writes them as they are.
+       The line is made first (2026-12-23): when JSON cannot hold a value nothing is written and ok stays False; before,
+       ok became True with no line in the file. *)
+    With[{line = Quiet @ Check[StringToByteArray[
+         ExportString[ev, "RawJSON", "Compact" -> True] <> "\n", "ISO8859-1"], $Failed]},
+     If[ByteArrayQ[line],
+       If[!DirectoryQ[DirectoryName[path]], CreateDirectory[DirectoryName[path]]];
+       strm = OpenAppend[path, BinaryFormat -> True];
+       If[Head[strm] === OutputStream,
+         BinaryWrite[strm, line];
+         Close[strm]; ok = True]]], Null];
   If[!ok, Return[<|"Status" -> "Failed", "Reason" -> "LedgerWriteFailed"|>]];
   <|"Status" -> "OK", "EventClass" -> ec,
     "CoverageCounted" -> MemberQ[$iSVACoverageEventClasses, ec]|>];
@@ -2448,7 +2476,7 @@ iSVAExposureRollup[scopeHash_String, windowSec_ : 86400] := Module[
   If[path === $Failed || !FileExistsQ[path],
     Return[<|"DistinctSubjects" -> 0, "Variants" -> 0, "Releases" -> 0|>]];
   lines = Quiet @ Check[Import[path, {"Text", "Lines"}], {}];
-  evs = Select[Map[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] &, lines],
+  evs = Select[Map[iSVAJSONText, lines],
     AssociationQ[#] && Lookup[#, "ScopeID"] === scopeHash &&
       TrueQ[Lookup[#, "CoverageCounted"]] &];
   <|"DistinctSubjects" -> Total[Lookup[#, "DistinctSubjects", 0] & /@ evs],
@@ -2520,7 +2548,7 @@ iSVAReadExposureEvents[] := Module[{path = iSVAExposureLedgerPath[], lines},
   If[path === $Failed || !FileExistsQ[path], Return[{}]];
   lines = Quiet @ Check[Import[path, {"Text", "Lines"}], $Failed];
   If[!ListQ[lines], Return[$Failed]];
-  Select[Map[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] &, lines],
+  Select[Map[iSVAJSONText, lines],
     AssociationQ[#] && TrueQ[Lookup[#, "CoverageCounted"]] &]];
 
 SourceVaultAnonymizeExposureProbe[] := Module[{evs, byScope, maxRel, health, reason},
@@ -2882,12 +2910,17 @@ iSVAIdentityEventAppend[ev_Association] := Module[
     {path = iSVAIdentityEventPath[], strm, ok = False},
   If[path === $Failed, Return[False]];
   Quiet @ Check[
-    (If[!DirectoryQ[DirectoryName[path]], CreateDirectory[DirectoryName[path]]];
-     strm = OpenAppend[path, BinaryFormat -> True];
-     If[Head[strm] === OutputStream,
-       BinaryWrite[strm, StringToByteArray[
-         ExportString[ev, "RawJSON", "Compact" -> True] <> "\n", "UTF-8"]];
-       Close[strm]; ok = True]), Null];
+    (* ExportString[.., "RawJSON"] is already the UTF-8 bytes, one character each: "ISO8859-1" writes them as they are.
+       The line is made first (2026-12-23): when JSON cannot hold a value nothing is written and ok stays False; before,
+       ok became True with no line in the file. *)
+    With[{line = Quiet @ Check[StringToByteArray[
+         ExportString[ev, "RawJSON", "Compact" -> True] <> "\n", "ISO8859-1"], $Failed]},
+     If[ByteArrayQ[line],
+       If[!DirectoryQ[DirectoryName[path]], CreateDirectory[DirectoryName[path]]];
+       strm = OpenAppend[path, BinaryFormat -> True];
+       If[Head[strm] === OutputStream,
+         BinaryWrite[strm, line];
+         Close[strm]; ok = True]]], Null];
   (* 監査系へは弱結合 emit (実体は入れず ref/SubjectKey のみ) *)
   If[ok, iSVAPubEventAppend[ev]];
   ok];
@@ -2896,7 +2929,7 @@ iSVAIdentityEventsFor[evidenceRef_String, evidenceDigest_String] := Module[
     {path = iSVAIdentityEventPath[], lines},
   If[path === $Failed || !FileExistsQ[path], Return[{}]];
   lines = Quiet @ Check[Import[path, {"Text", "Lines"}], {}];
-  Select[Map[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] &, lines],
+  Select[Map[iSVAJSONText, lines],
     AssociationQ[#] &&
       Lookup[#, "EventClass"] === "AnonymizeIdentityAdjudicated" &&
       Lookup[#, "EvidenceRef"] === evidenceRef &&

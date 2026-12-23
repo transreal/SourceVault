@@ -12,7 +12,7 @@ core 関数 (SourceVault_integrity.wl / SourceVault_provenance.wl) が返す Ass
 所有者操作は `SourceVaultIntegrityOwnerAction[...]` で包む。評価すると確認 → ticket のダイアログ → 実行になる。
 Dataset のボタンは 1 列目のタグ + ItemDisplayFunction (maildb の正準の規約)。
 セル操作は NBAccess の API のみ使用 (NBInsertInputTemplate, NBParentNotebookOfCurrentCell, NBCurrentCellIndex, NBMoveAfterCell)。セル番号が取れないときは入力ノートの選択位置に書く。
-依存: SourceVault_integrity (SourceVaultKnowledgeHealth, SourceVaultIntegrityState, SourceVaultInstructionFiles, SourceVaultModelManifest, SourceVaultModelManifestDiff, SourceVaultIntegrity* の所有者操作), SourceVault_provenance (SourceVaultProvResolve, ProvenancePrivate の索引), NBAccess (https://github.com/transreal/NBAccess)。
+依存: SourceVault_integrity (SourceVaultKnowledgeHealth, SourceVaultIntegrityState, SourceVaultInstructionFiles, SourceVaultModelManifest, SourceVaultModelManifestDiff, SourceVaultIntegrity* の所有者操作), SourceVault_provenance (SourceVaultProvResolve, ProvenancePrivate の索引), SourceVault_autotrigger (任意: SourceVaultOwnerTicketProvisional, SourceVaultOwnerTicketRatify。無いカーネルでは仮承認の行を出さない), NBAccess (https://github.com/transreal/NBAccess)。
 core が使えない場合は Panel に日本語のメッセージを返す (state.json 無し・索引が読めない・版が見つからない等)。
 
 ## 公開関数
@@ -26,6 +26,7 @@ core が使えない場合は Panel に日本語のメッセージを返す (sta
 - 隔離中の版の数とレビュー債務
 - KHI (参考値、判定に使わない)
 - 部品別の状態 (Health・ReasonCode)。各行の「Finding」ボタンは `SourceVaultIntegrityFindingsView["Component" -> name]` のテンプレートを置く
+- 仮の承認の行 (部品表の下): キー無しで仮に承認し、セキュリティキーでまだ追認していない判断の件数 (`SourceVaultOwnerTicketProvisional[]` の Association のみ数える)。追認期限 (7 日) を過ぎた件数 (Overdue) は橙で併記し、無ければ「どれも期限内」。「追認する」ボタンは `SourceVaultOwnerTicketRatify[]` のテンプレートを置く。未追認が 0 件、または autotrigger が無いカーネルでは行ごと出さない
 - Kind × 出自の区分 (OwnerOnly / ModelOverOwner / ExternalDerived / Unknown) の活性な版の数と隔離中の数
 state.json が無いときは「service の検証器がまだ動いていません」の Panel を返す。
 
@@ -74,7 +75,11 @@ manifest が取れない (LM Studio の機ではない) ときはその旨の Pa
 state.json が無いときは Panel のメッセージ。活動が無いときは「(活動がありません)」。
 
 ## 内部規約 (Private、参考)
-- `iSVIVButton[label, expr]`: 式 expr を評価せずテンプレートとして下のセルに挿入するボタン (Method -> "Queued", Frameless)。NBAccess が無い/セル不明なら $Failed。
+- `iSVIVButton[label, expr]`: 式 expr を評価せずテンプレートとして下のセルに挿入するボタン (HoldRest, Method -> "Queued", Frameless)。NBAccess が無い/セル不明なら $Failed。
+- `iSVIVInsert[HoldComplete[expr]]`: 保持した式を MakeBoxes して NBAccess の API でセルに挿入する。Association[...] は評価して <|...|> 表示にする。
 - `iSVIVProv[name, args]`: `SourceVault`ProvenancePrivate`name` を呼ぶ。未定義・失敗は $Failed。
-- 色: 部品 Health は OK 緑 / Degraded 橙 / Failing 赤。利用可否色は `$iSVIVUsabilityColor`。
-- Dataset のボタンは `iSVIVFindingAct[fid, target]` / `iSVIVInstrAct[path, purpose]` のタグを ItemDisplayFunction で Row[ボタン] に置換する。
+- `iSVIVProvisional[]`: `SourceVaultOwnerTicketProvisional[]` の結果から Association のみ選ぶ。未定義・失敗は {}。`iSVIVProvisionalLine[]`: 仮の承認の行 (0 件なら Nothing)。
+- 色: 部品 Health は OK 緑 / Degraded 橙 / Failing 赤 (`$iSVIVColor`)。利用可否色は `$iSVIVUsabilityColor`。
+- `$iSVIVSevOrder` (重大度の順序)、`$iSVIVComponentOf` (Kind → 部品、既定は "KnowledgeHealth")。
+- Dataset のボタンは `iSVIVFindingAct[fid, target]` / `iSVIVInstrAct[path, purpose]` のタグを ItemDisplayFunction (`iSVIVActDisplay` / `iSVIVInstrDisplay`) で Row[ボタン] に置換する。
+- `iSVIHealthFallback[h]`: ProvenanceCoverageView の Health 表示 (= `iSVIVHealth`)。

@@ -966,6 +966,23 @@ iSVPRAppendRunJSONL[record_Association] :=
     <|"Status" -> "OK", "Path" -> path|>
   ];
 
+(* 2026-12-23: JSON text whose form is not known in advance.  ImportString[s, "RawJSON"] reads the characters of s as bytes, so it
+   returns $Failed for a decoded string (a character above 255, or a lone Latin-1 character); Developer`ReadRawJSONString is the
+   reverse and turns a byte string into mojibake without a message.  Decide by the character codes: a string whose characters are
+   the bytes of valid UTF-8 is parsed as those bytes, any other string is encoded first.  For a string that ImportString could
+   read, the result is the same. *)
+iSVPRJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVPRJSONText[_] := $Failed;
+
 (* Load all PromptRun records, following SourceVault's
    iClaimsLoadJSONL pattern. Returns oldest-first. *)
 iSVPRLoadRunsJSONL[] :=
@@ -980,7 +997,8 @@ iSVPRLoadRunsJSONL[] :=
     lines = Select[lines, StringTrim[#] =!= "" &];
     parsed = Map[
       Function[ln,
-        Module[{r = Quiet[ImportString[ln, "RawJSON"]]},
+        (* 2026-12-23: the line is decoded text; ImportString dropped every record that had a non-ASCII character. *)
+        Module[{r = iSVPRJSONText[ln]},
           If[ListQ[r] && !AssociationQ[r], r = Association[r]];
           If[AssociationQ[r], r, Missing["ParseFailed"]]]],
       lines];

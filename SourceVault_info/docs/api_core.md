@@ -25,7 +25,7 @@ core storage root の絶対パスを返す (ディレクトリが無ければ作
 root key (`"PrivateVault"` / `"Tmp"` / `"LocalState"` 等) のパスを返す。未解決なら `Missing["NotResolved", key]`。
 
 ### SourceVaultSetRoot[key, path] → String
-root 設定を変更し (`SourceVault`$SourceVaultRoots` を更新) `path` を返す。設定変更のみで既存データの移動は行わない。service kernel では restart まで反映されない。
+root 設定を変更し (`SourceVault`$SourceVaultRoots` を更新) `path` を返す。設定変更のみで既存データの移動は行わない (移行は別 migration command を使う)。service kernel では restart まで反映されない。
 
 ### SourceVaultRootConfigHash[] → String
 現在の root 構成の SHA256 hex を返す。main kernel と service kernel の root 一致検証に使う。root が空なら `""`。
@@ -208,15 +208,16 @@ Options: `"Limit" -> 100` (取得上限; `All` で全件), `"EventClass" -> All`
 
 ### SourceVaultCommitBlob[data, opts]
 `ByteArray` または `String` (UTF-8) を content-addressed blob として create-only で保存する。同一内容の再保存は idempotent。hash 不一致の既存 blob は `Failure["BlobCorruption", ...]` で fail-closed。それ以外の型は `Failure["UnsupportedBlobData", ...]`。"Blob" の鍵の組が強制されていれば本体と `.meta.json` を暗号化して書く (平文は書かない)。
-→ `<|"Status" -> "OK", "Hash" -> hex, "BlobRef" -> "blob:sha256:hex", "Path" -> path, "Existed" -> True|False|>` | Failure
-Options: `"Meta" -> <||>` (meta.json に保存するメタデータ Association。既存の meta.json は上書きしない)
+暗号化しない分類 (`SourceVaultAtRestExemptClassQ[cls]` が True。今は卒論関連の `"ThesisBlob"`) を `"AtRestClass"` に渡すと、暗号化する `blobs/` とは別の置き場 `openblobs/` に平文で書く (`.meta.json` に `"AtRestClass"` を記録)。それ以外の名前や atrest 未ロードの場合は `"Blob"` と同じ扱い (暗号化の強制に従い `blobs/` に書く)。
+→ `<|"Status" -> "OK", "Hash" -> hex, "BlobRef" -> "blob:sha256:hex", "Path" -> path, "Existed" -> True|False, "Open" -> True|False|>` | Failure
+Options: `"Meta" -> <||>` (meta.json に保存するメタデータ Association。既存の meta.json は上書きしない), `"AtRestClass" -> "Blob"` (保存時の暗号化の分類。`"Open" -> True` は openblobs/ に書いたことを示す)
 
 ### SourceVaultReadBlob[hashOrRef] → Association
-`SourceVaultCommitBlob` の読み出し対。content-addressed blob を読み、読み出し時に hash を再計算して検証した bytes を返す。不一致は `"BlobCorruption"` で fail-closed。暗号化 blob (`.sve`) は atrest で検証・復号する。main kernel 用 storage primitive であり MCP / 低trust へは公開しない。
+`SourceVaultCommitBlob` の読み出し対。content-addressed blob を読み、読み出し時に hash を再計算して検証した bytes を返す。不一致は `"BlobCorruption"` で fail-closed。暗号化 blob (`.sve`) は atrest で検証・復号する。暗号化しない分類の置き場 `openblobs/` に同じ hash があればそちらを優先して読む (解錠が不要。`"Open" -> True`)。main kernel 用 storage primitive であり MCP / 低trust へは公開しない。
 `hashOrRef` 形式: `"blob:sha256:<hex>"` / `"sha256:<hex>"` / `<hex64>` / `"sv://hash/sha256/<hex>"`。
-→ `<|"Status" -> "OK", "Hash" -> hex, "Bytes" -> ByteArray, "Path" -> path, "Encrypted" -> True|False, "Meta" -> assoc|>` | `<|"Status" -> "Error", "Reason" -> "BadHash"|"BlobNotFound"|"BlobReadFailed"|"BlobCorruption"|(atrest の tag), ...|>`
+→ `<|"Status" -> "OK", "Hash" -> hex, "Bytes" -> ByteArray, "Path" -> path, "Encrypted" -> True|False, "Open" -> True|False, "Meta" -> assoc|>` | `<|"Status" -> "Error", "Reason" -> "BadHash"|"BlobNotFound"|"BlobReadFailed"|"BlobCorruption"|(atrest の tag), ...|>`
 
-### SourceVaultBlobRefs[hash] → Association
+### SourceVaultBlobRefs[hash, opts] → Association
 blob hash を参照する snapshot / event を走査して参照元を返す。暗号化 snapshot (`.json.sve`) も復号して見る。読めなかったファイルは `Unreadable` に数え、`Complete -> False` になる。全 snapshot / event を読むので重い。
 `hash` 形式: hex / `"sha256:hex"` / `"blob:sha256:hex"`。
 → `<|"Hash" -> hex, "RefCount" -> n, "Refs" -> {path, ...}, "Unreadable" -> n, "Complete" -> True|False|>`
@@ -267,7 +268,7 @@ in-flight blob 保護の既定 grace period (秒) を返す。既定値 86400 (2
 削除せずに GC 候補 blob を報告する。`SourceVaultRunGC["ConfirmDelete" -> False, opts]` と同じ。
 
 ### SourceVaultRunGC[opts]
-未参照かつ retention 期限切れの blob を回収する (既定は dry-run)。grace period 内の blob / in-flight write / replay 失敗 vault は削除しない (fail-closed)。実行前に `SourceVaultCheckVaultConsistency["Quick" -> True]` を実行し、不健全な vault では GC しない。暗号化した snapshot / blob (`.sve`) が 1 つでもある間は GC を止める (参照走査が暗号文を取りこぼして、暗号化 snapshot からしか参照されない blob を消すのを防ぐため)。
+未参照かつ retention 期限切れの blob を回収する (既定は dry-run)。対象は `blobs/` 配下のみ (`openblobs/` は走査しない)。grace period 内の blob / in-flight write / replay 失敗 vault は削除しない (fail-closed)。実行前に `SourceVaultCheckVaultConsistency["Quick" -> True]` を実行し、不健全な vault では GC しない。暗号化した snapshot / blob (`.sve`) が 1 つでもある間は GC を止める (参照走査が暗号文を取りこぼして、暗号化 snapshot からしか参照されない blob を消すのを防ぐため)。
 → `<|"Status" -> "DryRun"|"Deleted", "Candidates" -> {<|"Hash", "Path", "AgeSeconds"|>, ...}, "Deleted" -> {hex, ...}, "ProtectedByInFlightWrite" -> {...}, "GraceSeconds" -> n, "Confirmed" -> True|False|>`
 → Skipped: `<|"Status" -> "Skipped", "Reason" -> "VaultNotHealthy"|"AtRestGCPaused", ...|>` (VaultNotHealthy では `"Consistency"` を含む)
 Options: `"ConfirmDelete" -> False` (True にしないと実削除しない), `"GraceSeconds" -> Automatic` (Automatic は `SourceVaultGCGracePeriod[]` の値)
@@ -310,5 +311,6 @@ Options: `"Processes" -> 2` (仮想プロセス数), `"PerProcessEvents" -> 100`
 - 開いたままの write stream は Dropbox 同期を止め conflicted copy を生む。top-level / tick 境界で `SourceVaultReleaseFileStreams[]` を呼べる状態を保つこと (書込み操作の途中では呼ばない)。ScheduledTask / polling tick から呼ぶ場合は `"MinAgeSeconds"` を指定し、使用中の stream を閉じてカーネルを落とさないこと。
 - 主体 (`$SourceVaultPrincipal`) は未束縛なら最も制限的な Model 扱い (fail-closed)。自己申告ではなくこの変数から権限を導く。
 - 暗号化 (`.sve`) 済みの snapshot / blob がある間は `SourceVaultRunGC` が停止する (`AtRestGCPaused`)。
+- 暗号化しない分類 (`"AtRestClass"` が exempt) の blob は `openblobs/` に平文で置かれ、`SourceVaultRunGC` の走査対象外。どの分類を暗号化しないかは atrest の表 (`$SourceVaultAtRestExemptClasses`) だけが決め、呼び出し側の指定だけでは外れない。
 - 暗号化ファイル (`.sve`) の読み出しには SourceVault_atrest.wl が必要で、平文へ黙って戻らない。書き込みは強制対象の分類だけを暗号化する (atrest 未ロードなら平文)。
 - event の読み出しは `SourceVaultTransactionLog` を `"EventClass"` か `"Since"` で絞って呼ぶ。

@@ -42,7 +42,7 @@
 
 ## 状態と準備
 ### SourceVaultOwnerKeyStatus[] → Association
-所有者のセキュリティキーの状態を返す。秘密は含まず、キーに触れない。
+所有者のセキュリティキーの状態を返す。秘密は含まず、キーに触れない。引数を渡すと `Failure["OwnerKeyBadArguments", ...]`。
 戻り値のキー:
 - `"Machine"`
 - `"Helper"`: `<|"Status", "HelperVersion", "ApiVersion", "BuiltAtUTC"|>` (状態により一部のキーは無い)
@@ -77,7 +77,7 @@ Failure タグ: `NoFrontEnd`, `OwnerKeyBadArguments`, `OwnerKeyRegistryUntrusted
 別の機で作った登録簿 (Dropbox で届いた `ownerkeys.json`) をこの機で使えるようにする。キーで PIN つき署名を 1 回行い、登録簿の使用中の鍵と合えば pin を作る。pin が壊れたときの作り直しにも使う。
 成功: `<|"Status" -> "Trusted", "Seq", "ProvedBy" -> 鍵の名前, "Keys" -> {表示行...}|>`
 既に Trusted: `<|"Status" -> "AlreadyTrusted", "Seq", "Keys", "SharedCopy"|>`。共有の写しが `"Missing"`/`"Behind"` なら書き直し、`"Repaired"`/`"RepairFailed"` を返す (署名なし)。`"Diverged"` などは直さずそのまま返す。
-Failure タグ: `NoFrontEnd`, `OwnerKeyNoRegistry`, `OwnerKeyRegistryInvalid`, `OwnerKeyNoKeys`, `OwnerCancelled`, `OwnerKeyWriteFailed`, `OwnerKeyPinFailed`, 署名の Failure
+Failure タグ: `NoFrontEnd`, `OwnerKeyNoRegistry`, `OwnerKeyRegistryInvalid`, `OwnerKeyNoKeys`, `OwnerCancelled`, `OwnerKeyWriteFailed`, `OwnerKeyPinFailed`, `OwnerKeyBadArguments` (引数を渡したとき), 署名の Failure
 
 ### SourceVaultOwnerKeySelfTest[opts]
 挿してあるキーで試しの署名を 1 回行い、検証結果を返す。登録簿は書き換えない (署名の記録と回数は残る)。Trusted が必要。

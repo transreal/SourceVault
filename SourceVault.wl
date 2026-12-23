@@ -5726,6 +5726,23 @@ iClaimsAppendJSONL[path_String, claim_Association] :=
     <|"Status" -> "OK", "Path" -> path|>
   ];
 
+(* 2026-12-23: JSON text whose form is not known in advance.  ImportString[s, "RawJSON"] reads the characters of s as bytes, so it
+   returns $Failed for a decoded string (a character above 255, or a lone Latin-1 character); Developer`ReadRawJSONString is the
+   reverse and turns a byte string into mojibake without a message.  Decide by the character codes: a string whose characters are
+   the bytes of valid UTF-8 is parsed as those bytes, any other string is encoded first.  For a string that ImportString could
+   read, the result is the same. *)
+iJSONFromText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iJSONFromText[_] := $Failed;
+
 (* JSONL \:8aad\:307f\:8fbc\:307f: \:5404\:884c\:3092 Association \:306b\:30d1\:30fc\:30b9\:3057\:3001\:30ea\:30b9\:30c8\:3067\:8fd4\:3059 *)
 iClaimsLoadJSONL[path_String] :=
   Module[{rawBytes, content, lines, parsed},
@@ -5739,7 +5756,9 @@ iClaimsLoadJSONL[path_String] :=
     lines = StringSplit[content, RegularExpression["\\r?\\n"]];
     lines = Select[lines, StringTrim[#] =!= "" &];
     parsed = Map[Function[ln,
-      Module[{r = Quiet[ImportString[ln, "RawJSON"]]},
+      (* 2026-12-22: ImportString on the decoded line fails when it has a character above 255, and such a line was dropped from
+         the list without a word.  2026-12-23: iJSONFromText also reads a line of an older, twice-encoded file correctly. *)
+      Module[{r = iJSONFromText[ln]},
         If[ListQ[r] && !AssociationQ[r], r = Association[r]];
         If[AssociationQ[r], r, Missing["ParseFailed"]]]],
       lines];
@@ -6190,7 +6209,7 @@ iRecoverPartialJSONArray[text_String] :=
       {i, startIdx, n}
     ];
     
-    parsed = Map[Function[s, Quiet[ImportString[s, "RawJSON"]]], objStrings];
+    parsed = Map[Function[s, iJSONFromText[s]], objStrings];
     parsed = Select[parsed,
       AssociationQ[#] || (ListQ[#] && AllTrue[#, RuleQ]) &];
     parsed = Map[If[AssociationQ[#], #, Association[#]] &, parsed];
@@ -6212,13 +6231,14 @@ iParseExtractionJSON[respText_String, outputShape_String] :=
       Return[<|"Status" -> "OK", "Items" -> {}|>]];
     
     (* 3. \:307e\:305a\:3001\:3068\:308a\:3042\:3048\:305a\:5168\:4f53\:3092\:30d1\:30fc\:30b9\:3057\:3066\:307f\:308b *)
-    parsed = Quiet[ImportString[cleaned, "RawJSON"]];
+    (* 2026-12-23: the answer of the LLM is decoded text; ImportString returned $Failed whenever it had a non-ASCII character. *)
+    parsed = iJSONFromText[cleaned];
     
     (* 4. \:5931\:6557\:3057\:305f\:3089 bracket extraction \:3092\:8a66\:3059 *)
     If[parsed === $Failed,
       jsonBlock = iExtractFirstJSONBlock[cleaned];
       If[StringQ[jsonBlock],
-        parsed = Quiet[ImportString[jsonBlock, "RawJSON"]]
+        parsed = iJSONFromText[jsonBlock]
       ];
     ];
     
@@ -6776,7 +6796,11 @@ iBundleLoad[bundleId_String] :=
     If[!ByteArrayQ[rawBytes], Return[Missing["ReadFailed"]]];
     content = Quiet[ByteArrayToString[rawBytes, "UTF-8"]];
     If[!StringQ[content], Return[Missing["DecodeFailed"]]];
-    parsed = Quiet[ImportString[content, "RawJSON"]];
+    (* 2026-12-22: parse the bytes, not the decoded string.  ImportString[<decoded>, "RawJSON"] returns $Failed as soon as the
+       text has a character above 255 (Japanese text), so such a file read back as Missing["ParseFailed"]. *)
+    (* 2026-12-23: go through the decoded text, so that an older, twice-encoded file does not come back as mojibake. *)
+    parsed = iJSONFromText[content];
+    If[!AssociationQ[parsed] && !ListQ[parsed], parsed = Quiet[ImportByteArray[rawBytes, "RawJSON"]]];
     If[ListQ[parsed] && !AssociationQ[parsed], parsed = Association[parsed]];
     If[AssociationQ[parsed], parsed, Missing["ParseFailed"]]
   ];
@@ -7010,7 +7034,9 @@ iLoadSourceEvents[] :=
     lines = StringSplit[content, RegularExpression["\\r?\\n"]];
     lines = Select[lines, StringTrim[#] =!= "" &];
     parsed = Map[Function[ln,
-      Module[{r = Quiet[ImportString[ln, "RawJSON"]]},
+      (* 2026-12-22: ImportString on the decoded line fails when it has a character above 255, and such a line was dropped from
+         the list without a word.  2026-12-23: iJSONFromText also reads a line of an older, twice-encoded file correctly. *)
+      Module[{r = iJSONFromText[ln]},
         If[ListQ[r] && !AssociationQ[r], r = Association[r]];
         If[AssociationQ[r], r, Missing["ParseFailed"]]]],
       lines];
@@ -13376,8 +13402,10 @@ iSVFetchCodexModelIds[exe_String] :=
     out = Lookup[run, "StandardOutput", ""];
     If[!StringQ[out] || out === "",
       Return[<|"Status" -> "Failed", "Reason" -> "EmptyOutput"|>]];
-    data = Quiet @ Check[
-      Developer`ReadRawJSONString[out], $Failed];
+    (* stdout of the CLI is a byte string (one character per UTF-8 byte):
+       Developer`ReadRawJSONString would garble every non-ASCII value
+       without a message (2026-12-23) *)
+    data = iJSONFromText[out];
     If[!AssociationQ[data],
       Return[<|"Status" -> "Failed",
         "Reason" -> "JSONParseFailed"|>]];
@@ -15932,7 +15960,11 @@ iDirRepoReadJSON[path_String] :=
     If[!ByteArrayQ[rawBytes], Return[Missing["ReadFailed"]]];
     content = Quiet[ByteArrayToString[rawBytes, "UTF-8"]];
     If[!StringQ[content], Return[Missing["DecodeFailed"]]];
-    parsed = Quiet[ImportString[content, "RawJSON"]];
+    (* 2026-12-22: parse the bytes, not the decoded string.  ImportString[<decoded>, "RawJSON"] returns $Failed as soon as the
+       text has a character above 255 (Japanese text), so such a file read back as Missing["ParseFailed"]. *)
+    (* 2026-12-23: go through the decoded text, so that an older, twice-encoded file does not come back as mojibake. *)
+    parsed = iJSONFromText[content];
+    If[!AssociationQ[parsed] && !ListQ[parsed], parsed = Quiet[ImportByteArray[rawBytes, "RawJSON"]]];
     If[ListQ[parsed] && !AssociationQ[parsed],
       parsed = Association[parsed]];
     If[AssociationQ[parsed], parsed, Missing["ParseFailed"]]];

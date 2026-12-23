@@ -1082,6 +1082,23 @@ iSVOTAppendJSONLine[file_String, a_Association] := Module[{st},
   If[Head[st] =!= OutputStream, Return[$Failed]];
   BinaryWrite[st, Join[ExportByteArray[a, "RawJSON", "Compact" -> True], StringToByteArray["\n", "UTF-8"]]];
   Close[st]; file];
+(* 2026-12-23: JSON text whose form is not known in advance.  ImportString[s, "RawJSON"] reads the characters of s as bytes, so it
+   returns $Failed for a decoded string (a character above 255, or a lone Latin-1 character); Developer`ReadRawJSONString is the
+   reverse and turns a byte string into mojibake without a message.  Decide by the character codes: a string whose characters are
+   the bytes of valid UTF-8 is parsed as those bytes, any other string is encoded first.  For a string that ImportString could
+   read, the result is the same. *)
+iSVOTJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVOTJSONText[_] := $Failed;
+
 iSVOTReadJSONLines[file_String] := Module[{b, lines, st},
   If[! FileExistsQ[file], Return[{}]];
   (* a fresh stream each time: ReadByteArray[path] reuses a stream that is still open on the same file *)
@@ -1090,7 +1107,7 @@ iSVOTReadJSONLines[file_String] := Module[{b, lines, st},
   b = Quiet @ Check[ReadByteArray[st], $Failed]; Close[st];
   If[! ByteArrayQ[b], Return[{}]];
   lines = Select[StringSplit[ByteArrayToString[b, "UTF-8"], "\n"], StringTrim[#] =!= "" &];
-  Select[Quiet @ Check[ImportString[#, "RawJSON"], $Failed] & /@ lines, AssociationQ]];
+  Select[iSVOTJSONText /@ lines, AssociationQ]];
 iSVOTAfterConsume[ticket_Association, assurance_, store_String] := (
   If[iSVOTHardwareQ[ticket] && IntegerQ[Lookup[ticket, "Counter", None]] && StringQ[Lookup[ticket, "SignerFingerprint", None]] &&
       Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKNoteCounter]] > 0,

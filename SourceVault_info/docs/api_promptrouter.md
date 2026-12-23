@@ -50,7 +50,7 @@ Options: "Caller" -> "ClaudeEval"
 予定の依頼かどうかの判定 (2026-12-02): 予定系の語 (予定/スケジュール/アジェンダ/ノートブック/schedule など) を含むだけではルーティングしない。SourceVaultSchedulePromptQ が True のプロンプトだけがアジェンダ・ノートブック一覧に進み、それ以外は NotDispatched になって通常の LLM 経路へ流れる。SourceVaultResolvePromptRoute でも、組み込みの予定・アジェンダ・新規ノートブックのルート (RouteId で判別) は、SourceVaultPromptRequestQ が True のときだけ候補になる。所有者が独自の語で登録したルートは対象外。
 
 ### SourceVaultPromptRequestQ[prompt_String, intent_String]
-プロンプトが、その定型の依頼そのものなら True、依頼の語を含むだけの別の用件なら False。intent は "Schedule" (予定・ノートブック一覧) | "NewNotebook" (新規ノートブック) | "NewMail" (新着メールの取得・一覧) | "RefreshSummary" (全ノートブックの概要の作り直し)。知らない intent は Missing["UnknownIntent"]。80 文字を超えるものは False。決定論で、データは読まない。claudecode の自然言語ディスパッチも弱い呼び出しで使う。
+プロンプトが、その定型の依頼そのものなら True、依頼の語を含むだけの別の用件なら False。intent は "Schedule" (予定・ノートブック一覧) | "NewNotebook" (新規ノートブック) | "NewMail" (新着メールの取得・一覧) | "RefreshSummary" (全ノートブックの概要の作り直し)。知らない intent は Missing["UnknownIntent"]。80 文字を超えるものは False。決定論で、データは読まない。claudecode の自然言語ディスパッチも弱い呼び出しで使う。SourceVaultProposePromptRoute / SourceVaultResolvePromptRoute からも使われる。
 → True | False | Missing["UnknownIntent"]
 "NewNotebook": "新規ノートブックを作って"・"教務委員会用の新規ノートブックを作って" → True / "新規ノートブックの作り方を説明して"・"フォルダの新しいノートブックを開いて" → False
 "NewMail": "univの新着メールを30件表示して" → True / "新着メールに返信して"・"新着メールの通知を止める方法を教えて" → False

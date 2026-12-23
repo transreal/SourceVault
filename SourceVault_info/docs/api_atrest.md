@@ -65,6 +65,9 @@ PRF で守る版 (SVEF v2、Scheme "svef2")
 - 有効な強制の組 = `$SourceVaultAtRestEnforce` (このカーネル) ∪ 台帳の EnforcedGroups (全機・service)。
 - 台帳が巻き戻された・消えたときは全部の組を強制とみなす。台帳の MAC 鍵が無い機は、台帳の写しに書かれた強制の組を使う。台帳の読み直しは 10 秒に 1 回まで。
 
+暗号化の対象外の分類 (2026-12-23)
+- 所有者が「保存時に暗号化しない」と決めた分類は `$SourceVaultAtRestExemptClasses` に置く (卒論関連)。分類表に載っている分類は、ここに書いても暗号化から外れない。判定は `SourceVaultAtRestExemptClassQ`。
+
 Failure の主な tag
 - 台帳: KeyringMissing, KeyringInvalid, KeyringRollback, KeyringUnverified, KeyringMacFailed, KeyringNoLocation, KeyringWriteFailed, KeyringVerifyFailed
 - 鍵: KeyMissing, KeyUnavailable, KeyFingerprintMismatch, KeyCreateFailed, KeyGroupMissing, UnknownKeyGroup, UsePRFRotation
@@ -92,6 +95,10 @@ privacy の扱い: 戻り値に私的なデータが載る SourceVaultAtRestRead
 - submissions (PL 0.98): CerezoCollectionRun, CerezoCollectionSubmissionVersion, CerezoCollectionCatalog, CerezoGradingProjection, Blob
 - roster (PL 0.98): CourseEnrollment, CourseRoster, WebReport
 - derived (PL 0.9): AnnotationContent, AnonymizationPlan, CloudTransportResult, DerivedArtifact, DeclassificationPublication
+
+### $SourceVaultAtRestExemptClasses
+型: Association, 初期値: 卒論関連の 3 分類
+所有者が「保存時に暗号化しない」と決めた分類の表。分類 → `<|Category, Provenance, DecidedAt, DecidedBy|>`。2026-12-23: 卒論関連 (卒論発表会の提出物の run・版・ファイル = ThesisCollectionRun, ThesisCollectionSubmissionVersion, ThesisBlob)。`$SourceVaultClassPrivacyRegistry` に載っている分類は、ここに書いても暗号化から外れない。
 
 ### $SourceVaultKeyGroups
 型: Association, 初期値: 下記の 5 組 (nbcell・nbindex を加える定義が読み込まれていればそれも含む)
@@ -127,6 +134,9 @@ privacy の扱い: 戻り値に私的なデータが載る SourceVaultAtRestRead
 分類の PL・出どころ・鍵の組・段を返す。
 登録済みは表の項目に `"ClassId"`, `"Registered" -> True`, `"Tier"` を足したもの。
 表に無い分類は `<|"ClassId", "Registered" -> False, "PL" -> 1.0, "Provenance" -> "Unknown", "KeyGroup" -> Missing["Unclassified"], "Tier" -> 1|>`。
+
+### SourceVaultAtRestExemptClassQ[classId] → True | False
+classId が `$SourceVaultAtRestExemptClasses` にあり、分類表 (`$SourceVaultClassPrivacyRegistry`) には無いとき True。True の分類の blob は SourceVaultCommitBlob が暗号化しない置き場 (openblobs/) に書く。
 
 ### SourceVaultAtRestTier[pl, accessLevel] → 1 | 2 | 3
 pl >= 0.95 なら 1、pl <= accessLevel なら 3、他は 2。

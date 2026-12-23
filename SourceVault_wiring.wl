@@ -473,9 +473,10 @@ SourceVault`SourceVaultBindingFromFile[pathIn_String, OptionsPattern[]] :=
       "ReferenceOnly",
         base,   (* path identity のみ。本文は読まない (§4.5 表) *)
       "HashOnly",
-        hash = Quiet @ Check[
-          StringPadLeft[IntegerString[Hash[File[path], "SHA256"], 16], 64, "0"],
-          Missing["HashFailed"]];
+        (* 中身の SHA-256 (CopyToArtifact の ContentHash と同じ値)。2026-12-20 までは Hash[File[path], "SHA256"] で、
+           これは File["..."] という式 (= パスの文字列) のハッシュだった *)
+        hash = Quiet @ Check[FileHash[path, "SHA256", All, "HexString"], $Failed];
+        If[!StringQ[hash], hash = Missing["HashFailed"]];
         Join[base, <|"Identity" -> Join[base["Identity"],
           <|"ContentHash" -> hash|>]|>],
       "CopyToArtifact",
@@ -1039,6 +1040,23 @@ iSVWCandLine[i_Integer, rec_Association] :=
     If[StringQ[pv] && !TrueQ[red], ", preview: \"" <> pv <> "\"", ""]] <>
   ")";
 
+(* 2026-12-23: JSON text whose form is not known in advance.  ImportString[s, "RawJSON"] reads the characters of s as bytes, so it
+   returns $Failed for a decoded string (a character above 255, or a lone Latin-1 character); Developer`ReadRawJSONString is the
+   reverse and turns a byte string into mojibake without a message.  Decide by the character codes: a string whose characters are
+   the bytes of valid UTF-8 is parsed as those bytes, any other string is encoded first.  For a string that ImportString could
+   read, the result is the same. *)
+iSVWJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVWJSONText[_] := $Failed;
+
 iSVWStripJSONFences[s_String] :=
   StringTrim @ StringReplace[s,
     {StartOfString ~~ "```" ~~ Shortest[___] ~~ "\n" -> "",
@@ -1086,8 +1104,8 @@ SourceVault`SourceVaultFillUnresolvedWithLLM[
     If[!StringQ[resp],
       Return[Append[plan, "Warnings" -> Append[
         Lookup[plan, "Warnings", {}], "LLMCallFailed"]]]];
-    json = Quiet @ Check[
-      ImportString[iSVWStripJSONFences[resp], "RawJSON"], $Failed];
+    (* 2026-12-23: resp is decoded text; ImportString returned $Failed whenever the answer had a non-ASCII character. *)
+    json = iSVWJSONText[iSVWStripJSONFences[resp]];
     choices = If[AssociationQ[json], Lookup[json, "bindings", {}], $Failed];
     If[!ListQ[choices],
       Return[Append[plan, "Warnings" -> Append[

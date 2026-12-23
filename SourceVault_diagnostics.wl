@@ -545,6 +545,53 @@ iSVDiagToJSON[assoc_] :=
       ExportString[iSVDiagJSONSafe[assoc], "RawJSON", "Compact" -> True], $Failed]];
     If[StringQ[s], s, "{}"]];
 
+(* JSON text -> expression, decided by the form of the string (2026-12-23).
+   Developer`ReadRawJSONString reads the characters as text, so a byte string
+   (what ReadString and RunProcess return: one character per UTF-8 byte) came
+   back with every non-ASCII value garbled, and without a message.  This
+   reader looks at the character codes: all <= 255 and valid UTF-8 as bytes
+   -> parse those bytes; otherwise the string is text.  Same body as
+   SourceVault`Private`iJSONFromText (SourceVault.wl). *)
+iSVDiagJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVDiagJSONText[_] := $Failed;
+
+(* a JSON file of this module (iSVDiagAtomicWrite: UTF-8).  The file is read
+   as bytes and decoded once; a file from the ExportString fallback of
+   iSVDiagToJSON (encoded twice) reads back right as well. *)
+iSVDiagReadJSONPath[path_String] :=
+  Module[{b, s, r = $Failed},
+    If[! FileExistsQ[path], Return[$Failed]];
+    b = Quiet @ Check[ReadByteArray[path], $Failed];
+    If[! ByteArrayQ[b] || Length[b] === 0, Return[$Failed]];
+    s = Quiet @ Check[ByteArrayToString[b, "UTF-8"], $Failed];
+    If[StringQ[s],
+      If[StringLength[s] > 0 && First[ToCharacterCode[StringTake[s, 1]]] === 65279,
+        s = StringDrop[s, 1]];
+      r = iSVDiagJSONText[s]];
+    If[! AssociationQ[r] && ! ListQ[r],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]];
+    r];
+iSVDiagReadJSONPath[_] := $Failed;
+
+(* appended to a PowerShell "... | ConvertTo-Json -Compress" pipeline: every
+   non-ASCII character becomes a JSON u-escape (4 hex digits), so the JSON on
+   stdout is ASCII and reads the same under any console code page.  Under CP932 the
+   second byte of U+30BD / U+8868 / U+4E88 ... is a backslash, which breaks
+   the JSON of a command line that holds such a folder name. *)
+$iSVDiagPSJSONAscii =
+  " | ForEach-Object { [regex]::Replace($_, '[^\\x00-\\x7F]', " <>
+  "[System.Text.RegularExpressions.MatchEvaluator]{ param($m) " <>
+  "'\\u{0:x4}' -f [int][char]$m.Value }) }";
+
 (* weak existence check for a producer symbol: trap #18 safe (do not
    use ValueQ on a function symbol). *)
 iSVDiagSymbolExistsQ[name_String] :=
@@ -1436,21 +1483,24 @@ iSVDiagClassifyKernel[name_String, cmd_String] :=
 $iSVDiagSeatClasses = {"Service", "MCPServer", "FEKernel", "Other"};
 
 iSVDiagWindowsTopology[] :=
-  Module[{flt, cmd, out, data},
+  Module[{flt, cmd, run, data},
     flt = StringRiffle[
       ("Name='" <> # <> "'") & /@ $iSVDiagKernelNames, " OR "];
     cmd = "Get-CimInstance Win32_Process -Filter \"" <> flt <>
       "\" | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress";
-    out = Quiet @ Check[
-      TimeConstrained[
-        RunProcess[{"powershell", "-NoProfile", "-NonInteractive", "-Command", cmd},
-          "StandardOutput"], 20, $Failed],
-      $Failed];
-    If[!StringQ[out] || StringTrim[out] === "", Return[$Failed]];
-    data = Quiet @ Check[Developer`ReadRawJSONString[out], $Failed];
-    If[data === $Failed,
-      data = Quiet @ Check[ImportString[out, "RawJSON"], $Failed]];
-    If[data === $Failed, Return[$Failed]];
+    run = Function[c,
+      Module[{o = Quiet @ Check[
+          TimeConstrained[
+            RunProcess[{"powershell", "-NoProfile", "-NonInteractive", "-Command", c},
+              "StandardOutput"], 20, $Failed],
+          $Failed]},
+        If[StringQ[o] && StringTrim[o] =!= "", iSVDiagJSONText[o], $Failed]]];
+    (* 2026-12-23: ASCII JSON first ($iSVDiagPSJSONAscii).  The escape stage
+       calls a .NET method; where PowerShell does not allow that the plain
+       pipeline is tried, read by the form of the string. *)
+    data = run[cmd <> $iSVDiagPSJSONAscii];
+    If[! AssociationQ[data] && ! ListQ[data], data = run[cmd]];
+    If[! AssociationQ[data] && ! ListQ[data], Return[$Failed]];
     If[AssociationQ[data], data = {data}];
     If[!ListQ[data], Return[$Failed]];
     Map[
@@ -1807,7 +1857,7 @@ iSVDiagHeartbeatPath[] :=
 iSVDiagPriorSequence[path_String] :=
   Module[{prior},
     If[!FileExistsQ[path], Return[0]];
-    prior = Quiet @ Check[Developer`ReadRawJSONString[ReadString[path]], $Failed];
+    prior = iSVDiagReadJSONPath[path];
     If[AssociationQ[prior] && IntegerQ[Lookup[prior, "Sequence", 0]],
       Lookup[prior, "Sequence", 0], 0]];
 
@@ -1857,8 +1907,7 @@ iSVDiagMachineSubdir[tag_String] :=
     If[r === $Failed, $Failed, FileNameJoin[{r, tag}]]];
 
 iSVDiagReadJSONFile[path_] :=
-  If[StringQ[path] && FileExistsQ[path],
-    Quiet @ Check[Developer`ReadRawJSONString[ReadString[path]], $Failed], $Failed];
+  If[StringQ[path] && FileExistsQ[path], iSVDiagReadJSONPath[path], $Failed];
 
 iSVDiagListMachineTags[] :=
   Module[{r = iSVDiagMachinesRoot[]},
@@ -2501,7 +2550,7 @@ iSVDiagLoadMailConfig[] :=
   Module[{path = iSVDiagMailConfigPath[], cfg},
     $iSVDiagMailConfigLoaded = True;
     If[path === $Failed || !FileExistsQ[path], Return[Null]];
-    cfg = Quiet @ Check[Developer`ReadRawJSONString[ReadString[path]], $Failed];
+    cfg = iSVDiagReadJSONPath[path];
     If[AssociationQ[cfg],
       If[StringQ[Lookup[cfg, "Recipient", Null]],
         $iSVDiagMailRecipient = cfg["Recipient"]];
@@ -2772,10 +2821,17 @@ If[! ValueQ[$SourceVaultDiagIngestIntervalSeconds],
 If[! ValueQ[SourceVault`$SourceVaultDiagSpoolRoot],
   SourceVault`$SourceVaultDiagSpoolRoot = Automatic];
 
-iSVDiagSpoolDir[] := If[StringQ[SourceVault`$SourceVaultDiagSpoolRoot],
-  SourceVault`$SourceVaultDiagSpoolRoot,
-  FileNameJoin[{$UserBaseDirectory, "ApplicationData",
-    "ClaudeRuntime", "diag-spool"}]];
+(* 2026-12-22: claudecode の書き手 (iClaudeDiagSpoolDir) と同じ規則にした。来歴 spool だけを退避した試験が、
+   所有者の本物の diag-spool に書いたり、そこから取り込んだりしないように: 診断の seam が無く来歴の seam があれば
+   <来歴 spool>/diag-spool。どちらも無い所有者のカーネルと service は以前のまま。 *)
+iSVDiagSpoolDir[] := Which[
+  StringQ[SourceVault`$SourceVaultDiagSpoolRoot] && SourceVault`$SourceVaultDiagSpoolRoot =!= "",
+    SourceVault`$SourceVaultDiagSpoolRoot,
+  StringQ[SourceVault`$SourceVaultProvSpoolRoot] && SourceVault`$SourceVaultProvSpoolRoot =!= "",
+    FileNameJoin[{SourceVault`$SourceVaultProvSpoolRoot, "diag-spool"}],
+  True,
+    FileNameJoin[{$UserBaseDirectory, "ApplicationData",
+      "ClaudeRuntime", "diag-spool"}]];
 
 iSVDiagAtomicWriteJSON[path_String, assoc_Association] :=
   Module[{ba, tmp, strm},

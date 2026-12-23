@@ -45,6 +45,10 @@ $SourceVaultStoreAccessLevels::usage =
   "$SourceVaultStoreAccessLevels は保管先の AccessLevel の上書き。Automatic (既定) なら PrivateVault・webreports = 0.5、LocalState = 0.94 を根から求める。上書きするときは {<|\"Store\", \"Root\", \"AccessLevel\"|>..}。";
 $SourceVaultAtRestEnforce::usage =
   "$SourceVaultAtRestEnforce は暗号化を強制する鍵の組の一覧 (既定 {})。移行のときに分類の組ごとに足す。入っている組の分類は、書き手が平文を書かずに SVEF で書く。";
+$SourceVaultAtRestExemptClasses::usage =
+  "$SourceVaultAtRestExemptClasses は、所有者が「保存時に暗号化しない」と決めた分類の表 (分類 → <|Category, Provenance, DecidedAt, DecidedBy|>)。2026-12-23: 卒論関連 (卒論発表会の提出物の run・版・ファイル = ThesisCollectionRun・ThesisCollectionSubmissionVersion・ThesisBlob)。分類表 ($SourceVaultClassPrivacyRegistry) に載っている分類は、ここに書いても暗号化から外れない。";
+SourceVaultAtRestExemptClassQ::usage =
+  "SourceVaultAtRestExemptClassQ[classId] は、その分類が $SourceVaultAtRestExemptClasses にあり、分類表 ($SourceVaultClassPrivacyRegistry) には無いとき True。True の分類の blob は SourceVaultCommitBlob が暗号化しない置き場 (openblobs/) に書く。";
 $SourceVaultAtRestRecoveryCodeSink::usage =
   "$SourceVaultAtRestRecoveryCodeSink は試験専用。Memory の鍵ストアのときだけ、紙の回復キーを FE の窓の代わりにこの関数へ渡す。本番では使わない。";
 
@@ -204,12 +208,38 @@ iATInlineGroupQ[g_] := TrueQ[Lookup[Lookup[$SourceVaultKeyGroups, g, <||>], "Inl
 If[! MatchQ[$SourceVaultStoreAccessLevels, _List], $SourceVaultStoreAccessLevels = Automatic];
 If[! ListQ[$SourceVaultAtRestEnforce], $SourceVaultAtRestEnforce = {}];
 
+(* 2026-12-23 追加 (所有者の決定: 「レポートだが、卒論関連ファイルは暗号化不要」): 保存時に暗号化しない分類。
+   卒論発表会の提出物は、授業のレポートと同じ形 (run・版・ファイル) で取り込むが、分類を分けて平文で置く。
+   分類表 ($SourceVaultClassPrivacyRegistry) には足さない: 分類表は「暗号化する分類」の表で、移行 (SourceVaultMigrateToEncrypted) と
+   書き手はそこに載った分類だけを暗号化する。ここは「調べ忘れ」ではなく「決めて外した」ことを残すための表で、集計
+   (SourceVaultAtRestInventory) が "Exempt" -> True と段 3 で示す。
+   決めたのは保存時の暗号化だけ。レコードの PrivacyLevel (どの LLM に見せてよいか) は取り込みの側が別に持つ。
+   既に表を持つカーネルで読み直しても足りるよう、無い分類だけを足す *)
+If[! AssociationQ[$SourceVaultAtRestExemptClasses], $SourceVaultAtRestExemptClasses = <||>];
+Scan[Function[c, If[! KeyExistsQ[$SourceVaultAtRestExemptClasses, c],
+    $SourceVaultAtRestExemptClasses = Append[$SourceVaultAtRestExemptClasses,
+      c -> <|"Category" -> "卒論関連 (暗号化しない)", "Provenance" -> "Declared",
+        "DecidedAt" -> "2026-12-23", "DecidedBy" -> "Owner"|>]]],
+  {"ThesisCollectionRun", "ThesisCollectionSubmissionVersion", "ThesisBlob"}];
+
+(* 分類表に載っている分類は、ここに書いても外れない (分類表が先) *)
+SourceVaultAtRestExemptClassQ[classId_String] := AssociationQ[$SourceVaultAtRestExemptClasses] &&
+  KeyExistsQ[$SourceVaultAtRestExemptClasses, classId] && ! KeyExistsQ[$SourceVaultClassPrivacyRegistry, classId];
+SourceVaultAtRestExemptClassQ[_] := False;
+
 SourceVaultAtRestClassInfo[classId_String] := Module[{e = Lookup[$SourceVaultClassPrivacyRegistry, classId, Missing[]]},
-  If[AssociationQ[e],
-    Join[e, <|"ClassId" -> classId, "Registered" -> True,
-      "Tier" -> Lookup[Lookup[$SourceVaultKeyGroups, e["KeyGroup"], <||>], "Tier", Missing[]]|>],
-    <|"ClassId" -> classId, "Registered" -> False, "PL" -> 1.0, "Provenance" -> "Unknown",
-      "KeyGroup" -> Missing["Unclassified"], "Tier" -> 1|>]];
+  Which[
+    AssociationQ[e],
+      Join[e, <|"ClassId" -> classId, "Registered" -> True,
+        "Tier" -> Lookup[Lookup[$SourceVaultKeyGroups, e["KeyGroup"], <||>], "Tier", Missing[]]|>],
+    (* 2026-12-23: 所有者が暗号化しないと決めた分類。分類表には無い ("Registered" -> False) ので書き手は暗号化しない *)
+    SourceVaultAtRestExemptClassQ[classId],
+      Join[Replace[$SourceVaultAtRestExemptClasses[classId], Except[_Association] -> <||>],
+        <|"ClassId" -> classId, "Registered" -> False, "Exempt" -> True, "PL" -> Missing["NotDeclared"],
+          "KeyGroup" -> Missing["Exempt"], "Tier" -> 3|>],
+    True,
+      <|"ClassId" -> classId, "Registered" -> False, "PL" -> 1.0, "Provenance" -> "Unknown",
+        "KeyGroup" -> Missing["Unclassified"], "Tier" -> 1|>]];
 
 SourceVaultAtRestTier[pl_?NumericQ, al_?NumericQ] := Which[pl >= 0.95, 1, pl <= al, 3, True, 2];
 
@@ -2136,6 +2166,8 @@ iATClassOfFile[store_String, logical_String] := Module[{parts = StringSplit[logi
     store === "WebReports", "WebReport",
     Length[parts] >= 2 && parts[[1]] === "snapshots", parts[[2]],
     Length[parts] >= 1 && parts[[1]] === "blobs", "Blob",
+    (* 2026-12-23: 暗号化しない分類の blob の置き場 (SourceVaultCommitBlob の "AtRestClass")。今は卒論関連だけ *)
+    Length[parts] >= 1 && parts[[1]] === "openblobs", "ThesisBlob",
     Length[parts] >= 2 && parts[[1 ;; 2]] === {"exercises", "exams"},
       If[StringContainsQ[logical, "-grading.wxf"] || StringContainsQ[logical, "-scans/"], "ExamGrading", "ExerciseOther"],
     Length[parts] >= 2 && parts[[1]] === "coursereports",
@@ -2151,7 +2183,7 @@ iATItems[] := Module[{stores, files, tmp, rest, groups},
   files = DeleteDuplicates @ Flatten @ Map[Function[s,
       Map[Function[d, If[DirectoryQ[d], Select[FileNames["*", d, Infinity], ! DirectoryQ[#] &], {}]],
         If[s["Store"] === "WebReports", {s["Root"]},
-          FileNameJoin[{s["Root"], #}] & /@ {"snapshots", "blobs", FileNameJoin[{"exercises", "exams"}], "coursereports"}]]],
+          FileNameJoin[{s["Root"], #}] & /@ {"snapshots", "blobs", "openblobs", FileNameJoin[{"exercises", "exams"}], "coursereports"}]]],
     stores];
   tmp = Select[files, StringContainsQ[FileNameTake[#], ".tmp."] &];
   rest = Complement[files, tmp];
@@ -2172,7 +2204,9 @@ SourceVaultAtRestInventory[] := Module[{items, tmpClasses, enforced = iATEnforce
         "Both" -> Count[its, _?(#Plain && #Encrypted &)], "Tmp" -> Count[tmpClasses, cls],
         "PlainBytes" -> Total[its[[All, "PlainBytes"]]], "EncryptedBytes" -> Total[its[[All, "EncryptedBytes"]]],
         "Registered" -> ci["Registered"], "KeyGroup" -> ci["KeyGroup"], "PL" -> ci["PL"],
-        "Tier" -> SourceVaultAtRestTier[ci["PL"], 0.5],
+        (* 2026-12-23: 所有者が暗号化しないと決めた分類 (卒論関連) は段 3 と "Exempt" -> True で示す (平文が「残り」ではない) *)
+        "Tier" -> If[TrueQ[Lookup[ci, "Exempt", False]], 3, SourceVaultAtRestTier[ci["PL"], 0.5]],
+        "Exempt" -> TrueQ[Lookup[ci, "Exempt", False]],
         "Enforced" -> (StringQ[ci["KeyGroup"]] && MemberQ[enforced, ci["KeyGroup"]])|>]],
     GroupBy[items, #Class &]]]];
 
@@ -2256,8 +2290,10 @@ SourceVaultAtRestSetEnforced[groups_List, OptionsPattern[]] := Module[{rd, ring,
 
 iATJournal[path_String, rec_Association] := Quiet @ Check[
   Module[{s}, iATEnsureDir[DirectoryName[path]];
-    s = OpenAppend[path, CharacterEncoding -> "UTF-8"];
-    WithCleanup[WriteString[s, ExportString[rec, "RawJSON", "Compact" -> True] <> "\n"], Close[s]]], Null];
+    (* 2026-12-23: bytes written as they are.  The text stream encoded the UTF-8 bytes of ExportString a second time, so a
+       Japanese reason or path was unreadable in the log.  "\r\n" keeps the line ends the text stream wrote. *)
+    s = OpenAppend[path, BinaryFormat -> True];
+    WithCleanup[BinaryWrite[s, StringToByteArray[ExportString[rec, "RawJSON", "Compact" -> True] <> "\r\n", "ISO8859-1"]], Close[s]]], Null];
 
 iATQuarantine[sve_String, runId_String] := Module[{d = FileNameJoin[{iATLocalStateDir[], "atrest", "quarantine", runId}], dst},
   iATEnsureDir[d];
@@ -2717,6 +2753,9 @@ iATRegisterPrivacyContracts[] := Quiet @ Check[
        {"$SourceVaultAtRestEnforce", "設定値。暗号化を強制する鍵の組の名前の一覧。"},
        {"$SourceVaultAtRestRecoveryCodeSink", "試験専用の設定値。値は受け口の関数で、紙の回復キーではない。Memory の鍵ストアのときだけ呼ばれ、本番の鍵ストアでは使われない。"},
        {"$SourceVaultAtRestViewTTL", "設定値。表示用の平文のファイルを残す秒数。"},
+       (* 2026-12-23 *)
+       {"$SourceVaultAtRestExemptClasses", "設定値。暗号化しないと決めた分類の名前 → 区分・出どころ・決めた日・決めた人の表で、学生や成績のデータは入らない。"},
+       {"SourceVaultAtRestExemptClassQ", "分類の名前を 2 つの表で引いて、真偽だけを返す。保管先は読まない。"},
        (* 分類表・保管先・段 (ファイルを読まない) *)
        {"SourceVaultAtRestClassInfo", "分類表を引くだけ。分類の名前に対する PL・出どころ・鍵の組・段を返し、保管先は読まない。"},
        {"SourceVaultAtRestTier", "数値 2 つから段 (1 / 2 / 3) を求める計算だけ。"},

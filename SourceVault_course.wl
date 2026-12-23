@@ -300,7 +300,7 @@ SourceVaultCourseStudent::usage =
 
 (* ---- 成績簿 (assessment / gradebook) ---- *)
 SourceVaultCourseAssessmentRegister::usage =
-  "SourceVaultCourseAssessmentRegister[lecture, itemId, spec] は採点項目 (定期試験・レポート・小テスト等) を登録する。spec keys: \"Title\", \"Kind\" (\"Exam\"|\"Report\"|\"Quiz\"|\"Other\"), \"MaxScore\", \"Weight\", \"Source\", \"Note\", \"Scope\" (\"Individual\" (既定) | \"Team\" = 班の課題。班ごとの点を班の全員に付ける), \"Collections\" (<|グループ -> Cerezo の collectiontop URL|>。同じ課題をグループごとに別の提出先で集めるとき。既存の連想に足される。値 None でそのグループを外す)。既存項目はスコアを保ったまま更新される (点が入った後の Scope の変更は断る)。";
+  "SourceVaultCourseAssessmentRegister[lecture, itemId, spec] は採点項目 (定期試験・レポート・小テスト等) を登録する。spec keys: \"Title\", \"Kind\" (\"Exam\"|\"Report\"|\"Quiz\"|\"Other\"), \"MaxScore\", \"Weight\", \"Source\", \"Note\", \"Scope\" (\"Individual\" (既定) | \"Team\" = 班の課題。班ごとの点を班の全員に付ける), \"Collections\" (<|グループ -> Cerezo の collectiontop URL|>。同じ課題をグループごとに別の提出先で集めるとき。グループ分けの無い科目はキー \"*\" (全員)。既存の連想に足される。値 None でそのグループを外す)。既存項目はスコアを保ったまま更新される (点が入った後の Scope の変更は断る)。";
 SourceVaultCourseAssessments::usage =
   "SourceVaultCourseAssessments[lecture] は登録済み採点項目 (配点・重み・入力済み件数) を返す。";
 SourceVaultCourseAssessmentsView::usage =
@@ -353,11 +353,32 @@ SourceVaultCourseTeamOf::usage =
 SourceVaultCourseSetTeamScores::usage =
   "SourceVaultCourseSetTeamScores[lecture, itemId, scores, opts] は班の課題 (\"Scope\" -> \"Team\" の採点項目) に班ごとの素点を入れる。scores: <|班 -> 点|> または {{班, 点}..} (班の名前は \"B4\"・\"b-4\" 等を揃えて照合)。成績簿の計算時に班の全員が同じ点になる。opts: \"Mode\"->\"Merge\"|\"Replace\", \"Counts\"->Automatic (点の入った班は提出 1 件) | <|班 -> 件数|>。PL 1.0。";
 SourceVaultCourseAssignmentStatus::usage =
-  "SourceVaultCourseAssignmentStatus[lecture, opts] は採点項目に登録した Cerezo のレポート (\"Collections\" -> <|グループ -> collectiontop URL|>) の最新の取込 run から、履修者ごとの提出状況を返す。個人の課題: 提出 / 提出(遅) / 未提出 / 未配当 (その学生のグループにはまだ配当していない)。班の課題: 班提出 / 班提出(代表) / 班未提出 / 班なし、同じ班で 2 人以上が提出していれば「重複」。戻り値 <|Rows, Items -> 項目ごとの集計 (班の未提出・重複の一覧を含む)|>。opts: \"Items\"->All|{itemId..}。Cerezo.wl 必須 (弱結合)。run は段 1 で暗号化されているので、FE で評価すると読む前にキーの確認が出る。PL 1.0。";
+  "SourceVaultCourseAssignmentStatus[lecture, opts] は採点項目に登録した Cerezo のレポート (\"Collections\" -> <|グループ -> collectiontop URL|>) の最新の取込 run から、履修者ごとの提出状況を返す。個人の課題: 提出 / 提出(遅) / 未提出 / 未配当 (その学生のグループにはまだ配当していない)。班の課題: 班提出 / 班提出(代表) / 班未提出 / 班なし、同じ班で 2 人以上が提出していれば「重複」。戻り値 <|Rows, Items -> 項目ごとの集計 (班の未提出・重複の一覧を含む)|>。opts: \"Items\"->All|{itemId..}。Cerezo.wl 必須 (弱結合)。run は段 1 で暗号化されているので、FE で評価すると読む前にキーの確認が出る。グループ分けの無い科目は \"Collections\" のキーを \"*\" にする (全員がその提出先。学生のグループに提出先があればそちらが先)。PL 1.0。";
 SourceVaultCourseAssignmentStatusView::usage =
   "SourceVaultCourseAssignmentStatusView[lecture, opts] は SourceVaultCourseAssignmentStatus の Dataset 表示 (学籍番号・氏名・グループ・班・項目ごとの提出状況)。PL 1.0。";
 SourceVaultCourseTeamSubmissions::usage =
   "SourceVaultCourseTeamSubmissions[lecture, itemId] は班の課題の提出を班ごとにまとめる: <|班 -> <|Section, Members (人数), Submitters -> {<|StudentID, SubmissionKey, SubmittedAt, DetailRef|>..}, Status -> \"Submitted\"|\"Missing\"|\"Multiple\"|>|>。採点の対象を班ごとに 1 件にするときに使う。PL 1.0。";
+(* ---- 科目の情報と、Cerezo のレポートの取り込み (2026-12-23) ----
+   科目 ID (lecture) に、科目名 (日本語・英語)・年度・区分を結び付ける記録 <store>/courses/<科目>.wxf。
+   受講者の情報は持たない (科目名・年度・区分・提出先の URL だけ) ので、暗号化の対象ではない。
+   区分 "Thesis" (卒論関連) の科目のレポートは、所有者の決定で保存時に暗号化しない (Cerezo.wl の "Category")。 *)
+SourceVaultCourseInfoRegister::usage =
+  "SourceVaultCourseInfoRegister[lecture, spec] は科目の情報を登録する (既にあれば、与えたキーだけ更新)。spec keys: \"Title\" (日本語の科目名)、\"TitleEn\" (英語の科目名)、\"AcademicYear\" (年度、整数)、\"Category\" (None = 授業のレポート (既定) | \"Thesis\" = 卒論関連。卒論関連のレポートは保存時に暗号化せず、PowerPoint は PDF にも変換する)、\"CerezoCourseURL\"、\"Note\"。受講者の情報は持たない (暗号化しない)。例: SourceVaultCourseInfoRegister[\"gr-2026\", <|\"Title\" -> \"卒業研究 2026\", \"TitleEn\" -> \"Graduation Research 2026\", \"AcademicYear\" -> 2026, \"Category\" -> \"Thesis\"|>]。";
+SourceVaultCourseInfo::usage =
+  "SourceVaultCourseInfo[lecture] は科目の情報 <|Lecture, Title, TitleEn, AcademicYear, Category, CerezoCourseURL, Note, Reports -> <|itemId -> <|Title, Kind, Collections, LastRunURI, LastIngestedAt|>|>, ..|> を返す。未登録なら Missing[\"NotRegistered\", lecture]。SourceVaultCourseInfo[] は登録済みの科目の一覧 (科目 ID・科目名・年度・区分・レポートの数)。受講者の情報は含まない。";
+SourceVaultCourseCerezoIngest::usage =
+  "SourceVaultCourseCerezoIngest[lecture, itemId, url, opts] は、科目 lecture のレポート itemId として Cerezo (manaba) の提出先 url (collectiontop) を取り込む。科目名・年度・区分は SourceVaultCourseInfo[lecture] から取り、Cerezo`CerezoCollectionIngest に渡す (区分 \"Thesis\" なら暗号化せずに保存し、PowerPoint を PDF に変換する)。取り込んだ提出先は、採点項目 itemId の \"Collections\" に登録する (SourceVaultCourseAssignmentStatus[View] で提出状況が出る)。url を省くと、前回と同じ提出先を取り込み直す。\n" <>
+  "opts: \"Title\"->Automatic (項目の表題 = Cerezo の課題名として保存。初回は与える), \"Group\"->\"*\" (提出先を使うグループ。\"*\" = グループ分けなし (全員)), \"Kind\"->\"Report\", \"MaxScore\"/\"Weight\"->Automatic, \"Category\"->Automatic (科目の区分), \"AcademicYear\"->Automatic, \"RegisterAssessment\"->True, \"RegisterEnrollment\"->Automatic (履修者が未登録の科目なら、提出先の一覧の学生を履修者として登録する。True = 常に追加、False = しない), \"ConvertPresentations\"->Automatic, \"MaxStudents\"->All, \"DownloadFiles\"->True。\n" <>
+  "戻り値は件数だけ (学生ごとの行は返さない): <|Status, Lecture, ItemId, Title, Category, RunURI, Total, Submitted, CreatedVersions, UpdatedVersions, Unchanged, Failed, PdfConversion, Assessment, Enrollment|>。Cerezo.wl 必須 (弱結合)。";
+SourceVaultCourseSlideGrade::usage =
+  "SourceVaultCourseSlideGrade[lecture, itemId, opts] は、科目 lecture のレポート itemId として取り込んだ発表スライドを、最終発表会の評価基準のうちスライドだけから採点できる 2 項目「(2) 発表内容の分量」「(3) 発表資料」について各 0〜4 点で採点する (小計 8 点)。提出物を匿名化してから採点する: 表紙 (最初のページ) と、本人の氏名・学籍番号・指導教員の行のあるページは黒塗りにし、氏名は仮名にする (Cerezo`$CerezoSlidePolicyId)。匿名化の承認 (grant) は所有者が FE のセルで評価したときだけ出る (この関数を FE で評価することが承認の意思になる。headless・エージェントの実行では止まる)。点と理由は PL 1.0 で保存時に暗号化される。\n" <>
+  "opts: \"TalkMinutes\"->Automatic (発表時間。既定 5 分), \"Instructions\"->Automatic (Cerezo`$CerezoSlideGradeInstructions), \"MaxStudents\"->All (試しに先頭 n 人だけ採点), \"MissingPages\"->\"Skip\" (PDF の無い提出は除いて進める。\"Fail\" = 1 人でも欠けたら止める), \"IncludeBody\"->False, \"LLMFn\"->Automatic (claudecode のルータ), \"Group\"->\"*\", \"GrantRef\"->Automatic, \"Force\"->False。\n" <>
+  "戻り値は件数だけ: <|Status, Lecture, ItemId, SlideGradeAnnotationRef, ItemCount, ParsedCount, UnparsedCount, Skipped -> {<|Reason, Exts|>..}|>。結果は SourceVaultCourseSlideGradeView で見る。Cerezo.wl 必須 (弱結合)。";
+SourceVaultCourseSlideGradeData::usage =
+  "SourceVaultCourseSlideGradeData[lecture, itemId] は発表スライドの採点結果をプレーンな連想リスト ({<|StudentID, StudentName, 分量, 資料, 小計, 推定時間, 枚数, 総文字数, 平均文字数, 最多文字数, 画像数, 黒塗り, 分量の理由, 資料の理由, 改善点|>..}) で返す (core 側)。opts: \"Group\"->\"*\"。PL 1.0。";
+SourceVaultCourseSlideGradeView::usage =
+  "SourceVaultCourseSlideGradeView[lecture, itemId, opts] は発表スライドの採点のレポートを、学籍番号順の Dataset として PL 1.0 の View で返す (列: 状態・分量・資料・小計・推定時間・枚数・文字数・画像数・黒塗り・それぞれの理由・改善点)。未提出の学生と、採点できなかった学生も行に出す。opts: \"AllStudents\"->True, \"Export\"->None (path.xlsx でファイルに出す), \"Group\"->\"*\"。例: SourceVaultCourseSlideGradeView[\"gr-2026\", \"thesis-presentation\"]。";
+
 SourceVaultCourseImportCerezoGrades::usage =
   "SourceVaultCourseImportCerezoGrades[lecture, itemId, grades, opts] は採点結果を成績簿の項目へ入れる。grades: CerezoGradeSubmissions の結果 / GradeAnnotationRef (Cerezo`CerezoGradeData で読む) / {<|StudentID, Score|>..} / <|学籍番号 -> 点|>。個人の課題は学生ごと、班の課題は提出者の班へ (班の全員が同じ点)。同じ班に違う点が 2 つ以上あれば \"TeamConflict\"->\"Fail\" (既定: その班は入れずに報告) | \"Max\" | \"Mean\"。opts: \"Mode\"->\"Merge\" (グループ A・B を別々に採点して順に入れられる) | \"Replace\"。PL 1.0。";
 
@@ -7392,9 +7413,18 @@ iCWRCerezoRunIndex[sel_String] := Module[{run, rows},
         "SubmissionKey" -> Lookup[r, "SubmissionKey", ""],
         "DetailRef" -> Lookup[r, "DetailRef", Missing[]]|>]], rows]|>];
 
+(* 2026-12-23: 提出先の引き当て。その学生 (班) のグループの提出先、無ければ全員共通の提出先 ("*")。
+   グループ分けの無い科目 (卒業研究など) は "*" だけを持つ *)
+iCWRRunForSection[runs_Association, sec_] := Which[
+  StringQ[sec] && KeyExistsQ[runs, sec], runs[sec],
+  KeyExistsQ[runs, "*"], runs["*"],
+  StringQ[sec], Missing["NoCollection"],
+  True, Missing["NoSection"]];
+iCWRRunForSection[_, _] := Missing["NoCollection"];
+
 iCWRTeamSubmissionsFor[item_Association, rec_Association, runs_Association] := Module[{si = iCWRSectionIndex[rec]},
   Map[Function[e, Module[{sec = Lookup[e, "Section", Missing[]], run, subs},
-      run = If[StringQ[sec], Lookup[runs, sec, Missing["NoCollection"]], Missing["NoSection"]];
+      run = iCWRRunForSection[runs, sec];
       subs = If[AssociationQ[run],
         Select[Map[Lookup[run["Index"], iCWRJoinKey[#], Missing[]] &, e["Members"]],
           AssociationQ[#] && #Status === "Submitted" &], {}];
@@ -7439,7 +7469,7 @@ SourceVaultCourseAssignmentStatus[lecture_String, OptionsPattern[]] := Module[
                 True, "班提出" <>
                   If[MemberQ[iCWRJoinKey /@ Lookup[ts["Submitters"], "StudentID", {}], jk], "(代表)", ""] <>
                   If[ts["Status"] === "Multiple", "・重複" <> ToString[Length[ts["Submitters"]]], ""]],
-              run = If[StringQ[sec], Lookup[runs[it["ItemId"]], sec, Missing["NoCollection"]], Missing["NoSection"]];
+              run = iCWRRunForSection[runs[it["ItemId"]], sec];
               Which[
                 !AssociationQ[run], Which[
                   MatchQ[run, Missing["NotImported", ___]], "未取込",
@@ -7479,6 +7509,288 @@ SourceVaultCourseTeamSubmissions[lecture_String, itemId_String] := Module[
   rec = iCWRGroupsRecord[lecture];
   If[!AssociationQ[rec], Return[iEXFail["GroupsUnreadable", "Lecture" -> lecture, "Detail" -> rec]]];
   iCWRTeamSubmissionsFor[item, rec, iCWRItemRuns[item]]];
+
+(* ============================================================
+   科目の情報と、Cerezo のレポートの取り込み (2026-12-23)
+   ・科目 ID (lecture) は今まで文字列だけで、科目名の記録が無かった。科目名 (日本語・英語)・年度・区分を
+     <store>/courses/<科目>.wxf に持つ。受講者の情報は入れない (科目名・年度・区分・提出先の URL だけ) ので、
+     名簿や成績簿と違って暗号化の対象にしない。鍵を開けられない評価 (裏のカーネル・ClaudeEval) でも読める。
+   ・区分 "Thesis" (卒論関連): 所有者の決定 (2026-12-23「レポートだが、卒論関連ファイルは暗号化不要」) で、
+     その科目のレポートは保存時に暗号化しない。実際の保存先の切り替えは Cerezo`CerezoCollectionIngest の
+     "Category" が行う (ここは科目の区分を渡すだけ)。
+   ・取り込んだ提出先は、今までの枠組みどおり採点項目の "Collections" に登録する (提出状況・採点結果の取り込みは
+     授業のレポートと同じ関数で扱える)。科目の情報の "Reports" にも同じ提出先を控える: 成績簿は暗号化されていて、
+     取り込み直すたびに鍵を尋ねることになるので、提出先の URL は鍵の要らない側からも引けるようにする。
+   ============================================================ *)
+iCWRCourseInfoDir[] := With[{r = iCWRStoreRoot[]}, If[StringQ[r], FileNameJoin[{r, "courses"}], $Failed]];
+iCWRCourseInfoPath[lecture_String] := With[{d = iCWRCourseInfoDir[]},
+  If[StringQ[d], FileNameJoin[{d, lecture <> ".wxf"}], $Failed]];
+
+(* 科目 ID はファイル名になる *)
+iCWRLectureIdOKQ[lecture_String] := lecture =!= "" && lecture === StringTrim[lecture] &&
+  StringFreeQ[lecture, {"\\", "/", ":", "*", "?", "\"", "<", ">", "|"}] && !StringStartsQ[lecture, "."];
+iCWRLectureIdOKQ[_] := False;
+
+iCWRCourseInfoRecord[lecture_String] := Module[{p = iCWRCourseInfoPath[lecture], rec},
+  If[!StringQ[p], Return[Missing["RootUnresolved"]]];
+  rec = iEXReadWXF[p];
+  Which[
+    AssociationQ[rec], rec,
+    MatchQ[rec, Missing["NotFound", ___]], Missing["NotRegistered", lecture],
+    True, Missing["Unreadable", lecture]]];
+
+(* 区分の名前。Cerezo.wl があればその一覧で確かめる (無ければ、取り込みのときに Cerezo が確かめる) *)
+iCWRKnownCategoryQ[c_String] := If[Length[DownValues[Cerezo`CerezoCollectionCategories]] > 0,
+  With[{k = Quiet @ Cerezo`CerezoCollectionCategories[]}, !AssociationQ[k] || KeyExistsQ[k, c]], True];
+iCWRKnownCategoryQ[_] := False;
+
+$iCWRCourseInfoSpecKeys = {"Title", "TitleEn", "AcademicYear", "Category", "CerezoCourseURL", "Note"};
+
+SourceVaultCourseInfoRegister[lecture_String, spec_Association : <||>] := Module[
+  {old, rec, p, bad, cat, year, strKeys = {"Title", "TitleEn", "CerezoCourseURL", "Note"}, now = iEXNowIso[]},
+  If[!iCWRLectureIdOKQ[lecture], Return[iEXFail["BadLectureId", "Lecture" -> lecture,
+    "Hint" -> "科目 ID はファイル名に使える文字で与えてください (例 \"gr-2026\")。"]]];
+  bad = Complement[Keys[spec], $iCWRCourseInfoSpecKeys];
+  If[bad =!= {}, Return[iEXFail["UnknownKeys", "Keys" -> bad, "Allowed" -> $iCWRCourseInfoSpecKeys]]];
+  bad = Select[strKeys, KeyExistsQ[spec, #] && !StringQ[spec[#]] &];
+  If[bad =!= {}, Return[iEXFail["BadValue", "Keys" -> bad, "Hint" -> "文字列で与えてください。"]]];
+  If[KeyExistsQ[spec, "AcademicYear"],
+    year = spec["AcademicYear"];
+    If[!(IntegerQ[year] && 2000 <= year <= 2200),
+      Return[iEXFail["BadAcademicYear", "AcademicYear" -> year, "Hint" -> "年度を整数で与えてください (例 2026)。"]]]];
+  If[KeyExistsQ[spec, "Category"],
+    cat = spec["Category"];
+    If[!(cat === None || iCWRKnownCategoryQ[cat]),
+      Return[iEXFail["UnknownCategory", "Category" -> cat,
+        "Hint" -> "None (授業のレポート) か \"Thesis\" (卒論関連) を与えてください。"]]]];
+  old = iCWRCourseInfoRecord[lecture];
+  If[MatchQ[old, Missing["Unreadable" | "RootUnresolved", ___]],
+    Return[iEXFail["CourseInfoUnreadable", "Lecture" -> lecture]]];
+  If[!AssociationQ[old], old = <||>];
+  rec = Join[
+    <|"Kind" -> "CourseInfo", "SchemaVersion" -> 1, "Lecture" -> lecture,
+      "Title" -> lecture, "TitleEn" -> "", "AcademicYear" -> Missing["NotSet"], "Category" -> None,
+      "CerezoCourseURL" -> "", "Note" -> "", "Reports" -> <||>, "Created" -> now|>,
+    old, Map[If[StringQ[#], StringTrim[#], #] &, spec], <|"Lecture" -> lecture, "Updated" -> now|>];
+  p = iCWRCourseInfoPath[lecture];
+  If[!StringQ[p] || iEXWriteWXF[p, rec] === $Failed,
+    Return[iEXFail["CourseInfoWriteFailed", "Lecture" -> lecture]]];
+  Join[<|"Status" -> "OK", "Existed" -> (old =!= <||>)|>,
+    KeyTake[rec, {"Lecture", "Title", "TitleEn", "AcademicYear", "Category"}],
+    <|"Reports" -> Length[Lookup[rec, "Reports", <||>]]|>]];
+
+SourceVaultCourseInfo[lecture_String] := iCWRCourseInfoRecord[lecture];
+SourceVaultCourseInfo[] := Module[{d = iCWRCourseInfoDir[], files},
+  If[!StringQ[d] || !DirectoryQ[d], Return[{}]];
+  files = iEXARFileNames["*.wxf", d];
+  SortBy[DeleteCases[Map[Function[f, Module[{rec = iEXReadWXF[f]},
+      If[!AssociationQ[rec], Nothing,
+        <|"Lecture" -> Lookup[rec, "Lecture", FileBaseName[f]], "Title" -> Lookup[rec, "Title", ""],
+          "TitleEn" -> Lookup[rec, "TitleEn", ""], "AcademicYear" -> Lookup[rec, "AcademicYear", Missing["NotSet"]],
+          "Category" -> Lookup[rec, "Category", None], "Reports" -> Length[Lookup[rec, "Reports", <||>]],
+          "Updated" -> Lookup[rec, "Updated", ""]|>]]], files], Nothing],
+    {-Replace[Lookup[#, "AcademicYear", 0], Except[_Integer] -> 0] &, Lookup[#, "Lecture", ""] &}]];
+
+iCWRFailTag[f_] := If[MatchQ[f, Failure[_, _Association]],
+  ToString @ Lookup[f[[2]], "MessageTemplate", f[[1]]], "Failed"];
+
+Options[SourceVaultCourseCerezoIngest] = {"Title" -> Automatic, "Group" -> "*", "Kind" -> "Report",
+  "MaxScore" -> Automatic, "Weight" -> Automatic, "Category" -> Automatic, "AcademicYear" -> Automatic,
+  "RegisterAssessment" -> True, "RegisterEnrollment" -> Automatic, "ConvertPresentations" -> Automatic,
+  "MaxStudents" -> All, "DownloadFiles" -> True};
+SourceVaultCourseCerezoIngest[lecture_String, itemId_String, url0 : (_String | Automatic) : Automatic,
+    OptionsPattern[]] := Module[
+  {info, reports, old, group, url, title, cat, year, kind, res, uri, now = iEXNowIso[], oldColls, entry,
+   asm = Missing["NotRequested"], enr = Missing["NotRequested"], spec, a, pairs, erec, doEnr,
+   partial, registered, p, saved},
+  If[Length[DownValues[Cerezo`CerezoCollectionIngest]] === 0,
+    Return[iEXFail["CerezoNotLoaded", "Hint" -> "Cerezo.wl を読み込んでください。"]]];
+  If[StringTrim[itemId] === "", Return[iEXFail["BadItemId"]]];
+  info = iCWRCourseInfoRecord[lecture];
+  If[!AssociationQ[info],
+    Return[iEXFail[If[MatchQ[info, Missing["NotRegistered", ___]], "CourseNotRegistered", "CourseInfoUnreadable"],
+      "Lecture" -> lecture,
+      "Hint" -> "先に SourceVaultCourseInfoRegister[lecture, <|\"Title\" -> 科目名, \"AcademicYear\" -> 年度, ..|>] で科目を登録してください。"]]];
+  reports = Replace[Lookup[info, "Reports", <||>], Except[_Association] -> <||>];
+  old = Replace[Lookup[reports, itemId, <||>], Except[_Association] -> <||>];
+  oldColls = Replace[Lookup[old, "Collections", <||>], Except[_Association] -> <||>];
+  group = iCWRSectionName[ToString[OptionValue["Group"]]];
+  If[group === "", group = "*"];
+  url = If[StringQ[url0], StringTrim[url0], Lookup[oldColls, group, Missing["NoCollectionURL"]]];
+  If[!StringQ[url] || url === "",
+    Return[iEXFail["NoCollectionURL", "Lecture" -> lecture, "ItemId" -> itemId, "Group" -> group,
+      "Hint" -> "初回は提出先 (collectiontop) の URL を与えてください。"]]];
+  title = OptionValue["Title"];
+  title = If[StringQ[title] && StringTrim[title] =!= "", StringTrim[title], Lookup[old, "Title", itemId]];
+  kind = ToString[OptionValue["Kind"]];
+  cat = Replace[OptionValue["Category"], Automatic :> Lookup[info, "Category", None]];
+  year = Replace[OptionValue["AcademicYear"], Automatic :> Lookup[info, "AcademicYear", Automatic]];
+  (* 区分を決めていない科目は Cerezo の既定 (Automatic = 同じ提出先の前回の区分) に任せる *)
+  res = Cerezo`CerezoCollectionIngest[url,
+    "CourseName" -> Lookup[info, "Title", lecture],
+    "AcademicYear" -> If[IntegerQ[year], year, Automatic],
+    "AssignmentName" -> title,
+    "Category" -> If[StringQ[cat], cat, Automatic],
+    "ConvertPresentations" -> OptionValue["ConvertPresentations"],
+    "MaxStudents" -> OptionValue["MaxStudents"], "DownloadFiles" -> OptionValue["DownloadFiles"]];
+  If[!AssociationQ[res] || Lookup[res, "Status", ""] =!= "Ok",
+    Return[iEXFail["CerezoIngestFailed", "Lecture" -> lecture, "ItemId" -> itemId,
+      "Detail" -> If[AssociationQ[res], KeyTake[res, {"Status", "Reason", "URL", "Category", "Hint"}], "Failed"]]]];
+  uri = Lookup[res, "URI", Missing[]];
+  (* 採点項目の "Collections" に登録する。同じ提出先を登録済みなら成績簿に触らない (成績簿は暗号化されていて、読むには鍵が要る) *)
+  registered = Replace[Lookup[old, "AssessmentRegistered", <||>], Except[_Association] -> <||>];
+  If[TrueQ[OptionValue["RegisterAssessment"]],
+    If[Lookup[registered, group, ""] === url && Lookup[old, "Title", ""] === title,
+      asm = <|"Status" -> "AlreadyRegistered"|>,
+      spec = Join[<|"Title" -> title, "Kind" -> kind, "Source" -> "Cerezo", "Collections" -> <|group -> url|>|>,
+        If[NumericQ[OptionValue["MaxScore"]], <|"MaxScore" -> OptionValue["MaxScore"]|>, <||>],
+        If[NumericQ[OptionValue["Weight"]], <|"Weight" -> OptionValue["Weight"]|>, <||>]];
+      a = SourceVaultCourseAssessmentRegister[lecture, itemId, spec];
+      If[AssociationQ[a] && Lookup[a, "Status", ""] === "OK",
+        registered[group] = url;
+        asm = <|"Status" -> "OK", "Existed" -> Lookup[a, "Existed", False], "Collections" -> Lookup[a, "Collections", 0]|>,
+        asm = <|"Status" -> "Failed", "Reason" -> iCWRFailTag[a],
+          "Hint" -> "取り込みは終わっています。成績簿 (暗号化) を読めなかったので、採点項目への登録だけ残っています。FE のセルで同じ式をもう一度評価すると、鍵を確かめてから登録します。"|>]]];
+  (* 履修者: 未登録の科目なら、提出先の一覧の学生を登録する (一部だけの試しの取り込みでは登録しない) *)
+  partial = IntegerQ[OptionValue["MaxStudents"]];
+  (* 登録済みかはファイルの有無で見る。記録は暗号化されているので、中を読むと取り込み直すたびに鍵を尋ねることになる *)
+  erec = With[{ep = iCWREnrollmentPath[lecture]}, StringQ[ep] && iEXARExistsQ[ep]];
+  doEnr = Switch[OptionValue["RegisterEnrollment"],
+    True, True, False, False,
+    _, !erec && !partial];
+  Which[
+    doEnr,
+      pairs = DeleteDuplicatesBy[
+        Select[Map[Function[r, With[{top = Lookup[r, "Top", <||>]},
+            {iEXRosterId[Lookup[top, "StudentID", ""]], ToString[Lookup[top, "StudentName", ""]]}]],
+          Select[Lookup[res, "Rows", {}], AssociationQ]], iCWRIdLikeQ[First[#]] &],
+        iCWRJoinKey[First[#]] &];
+      enr = If[pairs === {}, <|"Status" -> "NoStudents"|>,
+        With[{e = SourceVaultCourseEnrollmentRegister[lecture, pairs, "Mode" -> "Add"]},
+          If[AssociationQ[e],
+            <|"Status" -> Lookup[e, "Status", ""], "Version" -> Lookup[e, "Version", Missing[]],
+              "Added" -> Length[Lookup[e, "Added", {}]], "Enrolled" -> Lookup[e, "Enrolled", Missing[]]|>,
+            <|"Status" -> "Failed", "Reason" -> iCWRFailTag[e]|>]]],
+    OptionValue["RegisterEnrollment"] === False, enr = Missing["NotRequested"],
+    erec, enr = <|"Status" -> "AlreadyRegistered"|>,
+    True, enr = <|"Status" -> "SkippedPartialRun"|>];
+  (* 科目の情報に、この項目の提出先と直近の取り込みを控える (受講者の情報は入れない) *)
+  entry = Join[old, <|"ItemId" -> itemId, "Title" -> title, "Kind" -> kind,
+    "Collections" -> Join[oldColls, <|group -> url|>],
+    "LastRunURI" -> Join[Replace[Lookup[old, "LastRunURI", <||>], Except[_Association] -> <||>], <|group -> uri|>],
+    "AssessmentRegistered" -> registered, "LastIngestedAt" -> now|>];
+  info = iCWRCourseInfoRecord[lecture];
+  If[AssociationQ[info],
+    reports = Replace[Lookup[info, "Reports", <||>], Except[_Association] -> <||>];
+    reports[itemId] = entry;
+    p = iCWRCourseInfoPath[lecture];
+    saved = StringQ[p] && iEXWriteWXF[p, Join[info, <|"Reports" -> reports, "Updated" -> now|>]] =!= $Failed,
+    saved = False];
+  Join[<|"Status" -> "OK", "Lecture" -> lecture, "ItemId" -> itemId, "Title" -> title,
+      "Course" -> Lookup[info, "Title", lecture], "Category" -> Lookup[res, "Category", None],
+      "Group" -> group, "CollectionURL" -> url, "RunURI" -> uri|>,
+    KeyTake[res, {"RunSequence", "Total", "Submitted", "CreatedVersions", "UpdatedVersions", "Unchanged",
+      "Failed", "PdfConversion"}],
+    <|"Assessment" -> asm, "Enrollment" -> enr, "CourseInfoSaved" -> saved|>]];
+
+(* ---- 発表スライドの採点 (2026-12-23) ----
+   最終発表会の評価基準のうち、スライドだけから採点できる 2 項目 (分量・資料) を、
+   匿名化 (表紙の黒塗り・仮名) -> 採点 -> PL 1.0 の annotation (保存時に暗号化) の順で行う。
+   匿名化と採点の本体は Cerezo.wl 側 (弱結合)。ここは科目 ID と項目 ID から提出先を決めて呼ぶだけ。 *)
+
+(* 科目の情報 (平文・受講者の情報なし) から、項目の提出先の URL を引く。成績簿 (暗号化) は読まない *)
+iCWRReportCollectionURL[lecture_String, itemId_String, group0_] := Module[
+  {info, rep, colls, group, url},
+  info = iCWRCourseInfoRecord[lecture];
+  If[!AssociationQ[info],
+    Return[iEXFail[If[MatchQ[info, Missing["NotRegistered", ___]], "CourseNotRegistered", "CourseInfoUnreadable"],
+      "Lecture" -> lecture]]];
+  rep = Replace[Lookup[Replace[Lookup[info, "Reports", <||>], Except[_Association] -> <||>], itemId, <||>],
+    Except[_Association] -> <||>];
+  colls = Replace[Lookup[rep, "Collections", <||>], Except[_Association] -> <||>];
+  group = iCWRSectionName[ToString[group0]];
+  If[group === "", group = "*"];
+  url = Lookup[colls, group, If[Length[colls] === 1, First[Values[colls]], Missing["NoCollectionURL"]]];
+  If[StringQ[url] && StringTrim[url] =!= "", url,
+    iEXFail["NoCollectionURL", "Lecture" -> lecture, "ItemId" -> itemId, "Group" -> group,
+      "Hint" -> "先に SourceVaultCourseCerezoIngest[lecture, itemId, url] で提出物を取り込んでください。"]]];
+
+Options[SourceVaultCourseSlideGrade] = {"Group" -> "*", "GrantRef" -> Automatic,
+  "MissingPages" -> "Skip", "LLMFn" -> Automatic, "Instructions" -> Automatic,
+  "TalkMinutes" -> Automatic, "IncludeBody" -> False, "MaxStudents" -> All,
+  "Force" -> False, "MaxExecuteUses" -> 10};
+SourceVaultCourseSlideGrade[lecture_String, itemId_String, OptionsPattern[]] := Module[
+  {url, pid, base, grant, plan, req, anon, graded},
+  If[!iCWRCerezoReady["CerezoSlideGradeSubmissions"] ||
+     !iCWRCerezoReady["CerezoAnonymizedSubmissions"] ||
+     !iCWRCerezoReady["CerezoAnonymizationPlan"],
+    Return[iEXFail["CerezoUnavailable",
+      "Hint" -> "Cerezo.wl を読み込んでから実行してください (スライドの匿名化と採点は Cerezo.wl 側)。"]]];
+  url = iCWRReportCollectionURL[lecture, itemId, OptionValue["Group"]];
+  If[!StringQ[url], Return[url]];
+  pid = Cerezo`$CerezoSlidePolicyId;
+  If[!StringQ[pid], Return[iEXFail["CerezoTooOld",
+    "Hint" -> "Cerezo.wl が旧版です (スライド用のテンプレートがない)。最新の Cerezo.wl を読み込み直してください。"]]];
+  base = <|"Lecture" -> lecture, "ItemId" -> itemId|>;
+  (* 所有者の承認 (grant): 未指定なら plan -> 承認の要求 -> ApproveDeclassification。
+     Approve は FE の対話評価に限られる (エージェントは自分で承認できない) ので、
+     「所有者が FE でこの関数を評価した」ことが承認の意思になる。headless では Approve が断って止まる。 *)
+  grant = OptionValue["GrantRef"];
+  If[grant === Automatic || grant === None,
+    If[!iCWSSVReady["SourceVaultRequestDeclassification"] ||
+       !iCWSSVReady["SourceVaultApproveDeclassification"],
+      Return[iEXFail["DeclassificationUnavailable",
+        "Hint" -> "SourceVault_anonymize が未ロード"]]];
+    plan = Cerezo`CerezoAnonymizationPlan[url];
+    If[!AssociationQ[plan] || Lookup[plan, "Status", ""] =!= "OK",
+      Return[Join[base, Replace[plan, Except[_Association] ->
+        <|"Status" -> "Failed", "Reason" -> "PlanFailed"|>]]]];
+    req = Quiet @ Check[SourceVault`SourceVaultRequestDeclassification[plan,
+      "TargetLevel" -> "0.45", "Purpose" -> "grading",
+      "IntendedSink" -> <|"Class" -> "CloudLLM"|>,
+      "PolicyRef" -> pid,
+      "PublishMode" -> "PublishIfVerified",
+      "MaxExecuteUses" -> OptionValue["MaxExecuteUses"]], $Failed];
+    If[req === $Failed || FailureQ[req],
+      Return[iEXFail["DeclassificationRequestFailed", "Lecture" -> lecture, "ItemId" -> itemId]]];
+    grant = Quiet @ Check[SourceVault`SourceVaultApproveDeclassification[req], $Failed];
+    If[grant === $Failed || FailureQ[grant] || grant === Null ||
+       (AssociationQ[grant] && Lookup[grant, "Status", "OK"] =!= "OK"),
+      Return[iEXFail["GrantApprovalFailed", "Lecture" -> lecture, "ItemId" -> itemId,
+        "Hint" -> "承認は所有者の FrontEnd の対話評価でだけ出せます (headless・エージェントの実行では断られます)。"]]]];
+  anon = Cerezo`CerezoAnonymizedSubmissions[url,
+    "Policy" -> pid, "GrantRef" -> grant,
+    "MissingPages" -> OptionValue["MissingPages"],
+    "Force" -> OptionValue["Force"]];
+  If[!AssociationQ[anon] || Lookup[anon, "Status", ""] =!= "OK",
+    Return[Join[base, If[AssociationQ[anon], KeyDrop[anon, {"Payload"}],
+      <|"Status" -> "Failed", "Reason" -> "AnonymizeFailed"|>]]]];
+  graded = Cerezo`CerezoSlideGradeSubmissions[anon,
+    "LLMFn" -> OptionValue["LLMFn"], "Instructions" -> OptionValue["Instructions"],
+    "TalkMinutes" -> OptionValue["TalkMinutes"], "IncludeBody" -> OptionValue["IncludeBody"],
+    "MaxStudents" -> OptionValue["MaxStudents"]];
+  (* 戻り値は件数と ref だけ (学生ごとの行は返さない)。除いた提出は理由と拡張子だけ *)
+  Join[base,
+    <|"Skipped" -> Map[KeyTake[#, {"Reason", "Exts"}] &,
+      Select[Lookup[anon, "SkippedRows", {}], AssociationQ]]|>,
+    If[AssociationQ[graded], graded, <|"Status" -> "Failed", "Reason" -> "GradeFailed"|>]]];
+
+Options[SourceVaultCourseSlideGradeData] = {"Group" -> "*"};
+SourceVaultCourseSlideGradeData[lecture_String, itemId_String, OptionsPattern[]] := Module[{url},
+  If[!iCWRCerezoReady["CerezoSlideGradeData"],
+    Return[iEXFail["CerezoUnavailable", "Hint" -> "Cerezo.wl を読み込んでから実行してください。"]]];
+  url = iCWRReportCollectionURL[lecture, itemId, OptionValue["Group"]];
+  If[!StringQ[url], Return[url]];
+  Cerezo`CerezoSlideGradeData[url]];
+
+Options[SourceVaultCourseSlideGradeView] = {"Group" -> "*", "Export" -> None, "AllStudents" -> True};
+SourceVaultCourseSlideGradeView[lecture_String, itemId_String, OptionsPattern[]] := Module[{url},
+  If[!iCWRCerezoReady["CerezoSlideGradeReport"],
+    Return[iEXFail["CerezoUnavailable", "Hint" -> "Cerezo.wl を読み込んでから実行してください。"]]];
+  url = iCWRReportCollectionURL[lecture, itemId, OptionValue["Group"]];
+  If[!StringQ[url], Return[url]];
+  Cerezo`CerezoSlideGradeReport[url,
+    "Export" -> OptionValue["Export"], "AllStudents" -> OptionValue["AllStudents"]]];
 
 (* ---- 採点結果の取り込み ---- *)
 iCWRGradeRows[src_] := Which[
@@ -8711,11 +9023,26 @@ $iEXPrivacyPrivate = {
   {"SourceVaultCourseAssignmentStatus", "Result"},
   {"SourceVaultCourseAssignmentStatusView", "View"},
   {"SourceVaultCourseTeamSubmissions", "Result"},
-  {"SourceVaultCourseImportCerezoGrades", "Result"}};
+  {"SourceVaultCourseImportCerezoGrades", "Result"},
+  (* 科目からの Cerezo の取り込み (2026-12-23)。戻り値は件数だけだが、途中で提出物・履修者・成績簿に触れる *)
+  {"SourceVaultCourseCerezoIngest", "Result"},
+  (* 発表スライドの匿名化採点 (2026-12-23)。実名を戻した後の表示は PL 1.0 *)
+  {"SourceVaultCourseSlideGrade", "Result"},
+  {"SourceVaultCourseSlideGradeData", "Result"},
+  {"SourceVaultCourseSlideGradeView", "View"}};
+
+(* 科目の情報 (2026-12-23): 科目 ID・科目名・年度・区分・提出先の URL だけ。受講者の情報は持たない *)
+$iEXPrivacyCourseInfo = {"SourceVaultCourseInfoRegister", "SourceVaultCourseInfo"};
 
 iEXRegisterPrivacyContracts[] :=
   Quiet@Check[
     If[Length[DownValues[SourceVault`SourceVaultRegisterPrivacyContract]] > 0,
+     Scan[SourceVault`SourceVaultRegisterPrivacyContract[#,
+        <|"Class" -> "Public", "Module" -> "SourceVault_course.wl",
+          "NoDataFlow" ->
+           "科目の情報は科目 ID・科目名 (日本語・英語)・年度・区分・提出先の URL と取り込みの日時だけを持つ。\
+受講者の氏名・学籍番号・提出物・成績は読まず、戻り値にも載らない。"|>] &,
+      $iEXPrivacyCourseInfo];
      Scan[SourceVault`SourceVaultRegisterPrivacyContract[#,
         <|"Class" -> "Public", "Module" -> "SourceVault_course.wl",
           "NoDataFlow" ->

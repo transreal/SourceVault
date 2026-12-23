@@ -62,6 +62,18 @@ iSVIVProv[name_String, args___] := With[{f = Symbol["SourceVault`ProvenancePriva
   If[Length[DownValues[f]] > 0, Quiet @ Check[f[args], $Failed], $Failed]];
 
 (* ---- 10.1 KnowledgeHealthView ---- *)
+(* 2026-12-22 (文書 13 の 6.1 節の決定 3): キー無しで仮に承認し、まだキーで追認していない判断の数。この機の一覧を読むだけ (小さな 1 ファイル)。
+   autotrigger が無いカーネルでは {} *)
+iSVIVProvisional[] := With[{l = If[Length[DownValues[SourceVault`SourceVaultOwnerTicketProvisional]] > 0,
+      Quiet @ Check[SourceVault`SourceVaultOwnerTicketProvisional[], {}], {}]},
+  If[ListQ[l], Select[l, AssociationQ], {}]];
+iSVIVProvisionalLine[] := Module[{open = iSVIVProvisional[], over},
+  If[open === {}, Return[Nothing]];
+  over = Count[open, _?(TrueQ[Lookup[#, "Overdue", False]] &)];
+  Row[{iSVIVText["仮の承認 (セキュリティキーでの追認待ち)"], "  ", Style[ToString[Length[open]] <> " 件", Bold, 12], "  ",
+    If[over > 0, Style["うち追認の期限 (7 日) を過ぎたもの " <> ToString[over] <> " 件", Bold, 11, $iSVIVColor["Degraded"]], iSVIVSmall["どれも期限内"]], "   ",
+    iSVIVButton["追認する", SourceVault`SourceVaultOwnerTicketRatify[]]}]];
+
 SourceVaultKnowledgeHealthView[] := Module[{kh = Quiet @ Check[SourceVault`SourceVaultKnowledgeHealth[], $Failed], comps, ind, at, age, ck, tot, comp, instr, q, unres, khi, dist, ocs},
   If[! AssociationQ[kh],
     Return[Panel[Column[{Style["Knowledge Network Health", Bold, 14], iSVIVText["state.json がありません (service の検証器がまだ動いていません)。"]}]]]];
@@ -91,6 +103,7 @@ SourceVaultKnowledgeHealthView[] := Module[{kh = Quiet @ Check[SourceVault`Sourc
         With[{n = name}, iSVIVButton["Finding", SourceVaultIntegrityFindingsView["Component" -> n]]]}], comps],
       {iSVIVSmall["部品"], iSVIVSmall["状態"], iSVIVSmall["理由"], ""}], Alignment -> Left, Spacings -> {1.5, 0.4},
       Dividers -> {False, {False, True}}],
+    iSVIVProvisionalLine[],
     Style["Kind \[Times] 出自の区分 (活性な版の数)", Bold, 12],
     If[dist === <||>, iSVIVSmall["(活性な版がありません)"],
       Grid[Prepend[KeyValueMap[Function[{k, row}, Join[{iSVIVText[k]}, (ToString @ Lookup[row, #, 0] &) /@ ocs,

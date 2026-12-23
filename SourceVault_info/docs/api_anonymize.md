@@ -182,7 +182,7 @@ Appends entities to the map and assigns `SubjectToken`s (lock → reload head �
 Failure reasons: `"InvalidMapSpec"`, `"CoreUnavailable"`, `"EmptyIdentities"`, `"EntityIDFailed"`, `"TokenGenerationFailed"`, `"UniquenessViolation"`, `"LockUnavailable"`, `"CASRetriesExhausted"`, `"SnapshotSaveFailed"`.
 
 ### SourceVaultAnonymizePseudonymMap[mapIdOrRef] → Association
-Reads the pseudonym map. Pass a `MapId` (`"map:..."`) for the latest MapHead version, or an exact snapshot ref for that exact version (content immutable even as head advances, AC-029). Returns the map Association with `MapRef` appended.
+Reads the pseudonym map (PL 1.0 watermarked). Pass a `MapId` (`"map:..."`) for the latest MapHead version, or an exact snapshot ref for that exact version (content immutable even as head advances, AC-029). Returns the map Association with `MapRef` appended.
 Failure reasons: `"MapHeadNotFound"`, `"MapVersionUnreadable"`.
 
 ## ArtifactBinding + Reverse Lookup (L2a, spec §5.6)
@@ -371,7 +371,7 @@ Owner-interactive-only detailed diagnostic (unsanitized): per-provider-trust-dom
 Failure reasons: `"OwnerOnly"` (non-interactive caller), `"ExposureLedgerUnavailable"`.
 
 ### SourceVaultRegisterAnonymizeExposureDiagnostics[] → Association
-Weakly registers `SourceVaultAnonymizeExposureProbe` as probe id `"anonymize-exposure"` into SourceVault diagnostics/SIEM (`SourceVaultDiagnosticsRegisterProbe`, if loaded).
+Weakly registers `SourceVaultAnonymizeExposureProbe` as probe id `"anonymize-exposure"` into SourceVault diagnostics/SIEM (`SourceVaultDiagnosticsRegisterProbe`, if loaded). High/Critical results are sent to `SourceVaultDiagnosticsEscalate` as a cloud-safe summary.
 → `<|Status->"Registered"|"Failed", ProbeId->"anonymize-exposure"|>` | `<|Status->"DiagnosticsUnavailable"|>` if diagnostics isn't loaded.
 
 ### SourceVaultAnonymizeExposureEscalateIfNeeded[] → Association
@@ -424,7 +424,7 @@ Requires an interactive owner session (`NonInteractiveMutationRefused` otherwise
 
 ### SourceVaultAnonymizeIdentityStatus[evidenceRef] → Association
 Folds adjudication events (matched on both `EvidenceRef` **and** `EvidenceDigest`, so events do not carry over to a re-recorded evidence) onto the initial per-subject states; the latest decision per subject wins.
-**While `GlobalReasons` is non-empty, `AutoConfirmed` no longer implies `Confirmed`** — if the page↔examinee correspondence itself is in doubt (headcount/page-count mismatch), only an explicit owner decision can confirm a subject.
+**While `GlobalReasons` is non-empty, `AutoConfirmed` no longer implies `Confirmed`** — if the page↔examinee correspondence itself is in doubt (headcount/page-count mismatch), only an explicit owner decision can confirm a subject. Any unresolved subject makes the state `NeedsAdjudication`.
 → `<|Status->"OK", State->"Resolved"|"NeedsAdjudication", Subjects, ConfirmedSubjectKeys, PendingSubjectKeys, RejectedSubjectKeys, GlobalReasons|>`
 
 ### SourceVaultAnonymizeAnswerSheetPages[pages, opts] → Association

@@ -1,5 +1,5 @@
 ## 概要
-SourceVault_webguard は LLM の Web egress guard (関所)・ホスト identity・アクセスログ・行き先の評判・方針の提案・所有者判断の記録・裏付け検査の記録を提供するモジュールである。リポジトリ: https://github.com/transreal/SourceVault_webguard
+SourceVault_webguard は LLM の Web egress guard (関所)・ホスト identity・アクセスログ・行き先の評判・方針の提案・所有者判断の記録・裏付け検査の記録・取得の影の計測を提供するモジュールである。リポジトリ: https://github.com/transreal/SourceVault_webguard
 - 背景: ローカル LLM の Web アクセスは sourcevault_web_search / sourcevault_get_document に限られるが、URL やクエリ文字列へデータを符号化すれば外へ出せる。webingest の SourceVaultWebSearch / SourceVaultWebFetch の入口で次を照合し Allow / Ask / Deny を決める。
   1. URL / クエリの不審度 (決定的・LLM 不使用)
   2. その LLM 呼び出しに渡るデータの PrivacyLevel (文脈 PL。claudecode が申告。会話があれば会話の高水位)
@@ -15,6 +15,7 @@ SourceVault_webguard は LLM の Web egress guard (関所)・ホスト identity�
 - Actor: 所有者かどうかは $SourceVaultPrincipal の Kind ("OwnerFE"/"OwnerCode") だけで決まる (未束縛は "Model")。request の "Actor" の "Type" (HumanUser 等) は自己申告で、記録 (ClaimedActorType) に残るのみ。所有者なら Actor Kind "Owner" (明示 ContextPL が無ければ文脈 PL 0、常に Allow)。それ以外は Provider+Model があれば Kind "Model"、無ければ最新の文脈申告のモデル、または MCPClient。
 - 所有者専用関数 (SourceVaultWebGuardConversationReset / SourceVaultWebReputationUpdate (service も可) / SourceVaultPolicyProposalResolve / SourceVaultOwnerDecisionReconfirm) は主体が OwnerFE / OwnerCode (Update は Service も) でなければ Failure["WebGuardNotAuthorized"]。NBAccess の承認 head (Reputation 更新・会話リセット等)。FE からは SourceVaultIntegrityOwnerAction[...] で包む。
 - 段 (Stage): 会話の高水位 PL が <= LowRiskPL で 0、>= PrivatePL で 2、その間 1。段 2 かつ $SourceVaultWebGuardPrivateStage が "Guard" 以外なら、取得は検索結果にそのまま出た URL・依頼文の URL・所有者許可ホストに限る (承認は出さない)。検索の送り先は段 0 が "Open"、段 1 以上が "EnginesOnly" (方針の SearchEngines だけ)。段 2 で外部検索を拒否するのは PrivateStageSearch が "Deny" のときだけ (V11)。
+- 影の計測 (文書 14 §4.1): 取得 URL に含まれる語について機密由来の情報量をビットで見積もり、記録に残して数える。判定は変えない (何も止めない)。
 
 ## 解析 (純関数)
 ### SourceVaultWebGuardAnalyzeURL[url] → Association
@@ -51,8 +52,9 @@ Web アクセス 1 件の関所。文脈 PL の解決 → 不審度 → ホス�
 request: <|"Kind" -> "Fetch"|"Search", "Url" -> _, "Query" -> _, "Actor" -> <|"Type" -> "HumanUser"|"MCPClient", "ClientName" -> _, ...|>, "Channel" -> "MCP"|"Notebook"|.., "ContextPL" -> (任意・明示), "Provider"/"Model" (任意), "SessionId" (任意)|>
 Kind 省略時は Query キーがあれば Search、無ければ Fetch。
 文脈 PL 解決順: 所有者で明示 ContextPL 無し → 0.0。明示 ContextPL があればそれ (非所有者は会話の高水位と Max)。次に $SourceVaultWebGuardSession の高水位 (他会話の申告は使わない)。最後に SourceVaultWebGuardContext[] の PrivacyLevel。
-戻り値: <|Decision -> "Allow"|"Deny"|"Pending", Reason, Reasons, DecisionBy ("Policy"|"Owner"|"Ticket"|"Queue"), DecisionDetail, RequestId, Message (モデル向け英文。Allow では ""), Refusal, Host, ContextPL, Actor, Analysis, Profile, HostCheck, SearchRoute, SearchRouteWhy ("PrivateTerms"|"PrivateContext"), SearchEngines, LogEventId|>
+戻り値: <|Decision -> "Allow"|"Deny"|"Pending", Reason, Reasons, DecisionBy ("Policy"|"Owner"|"Ticket"|"Queue"), DecisionDetail, RequestId, Message (モデル向け英文。Allow では ""), Refusal, Host, ContextPL, Actor, Analysis, Profile, HostCheck, SearchRoute, SearchRouteWhy ("PrivateTerms"|"PrivateContext"), SearchEngines, EgressBits, LogEventId|>
 Refusal: Deny / Pending のとき <|Outcome, Reason, WhatYouCanDo -> {…}, Provided -> None, Retry, OwnerNotified, OwnerText, Code|>、他は Missing["NotRefused"]。SearchEngines は SearchRoute "EnginesOnly" のときのみ (他は Missing)。
+EgressBits: 所有者でない主体の取得で影の計測が有効なとき付く (判定は変わらない)。記録には EgressBits・EgressShape・EgressBasis・EgressClassBits と、会話の合計 EgressSessionWanted (出したがった分)・EgressSessionSent (外へ出た分) も残る。
 不正引数は <|Decision -> "Deny", Reason -> "InvalidRequest", Message|> のみ。
 Search の Host は "websearch"。$SourceVaultWebGuardEnabled が False なら Allow/GuardDisabled (ログは残す)。所有者は Allow/OwnerActor。
 段 2 (Restrict): SearchRoute "Denied" の検索は Deny/PrivateSessionNoExternalSearch。出所が無く所有者許可でもないホストの取得は Deny/PrivateSessionURLWithoutProvenance。
@@ -97,11 +99,12 @@ SourceVaultWebGuardSessionStage[] は $SourceVaultWebGuardSession の PL で同�
 
 ### SourceVaultWebGuardSessionNote[kind, text, opts] → Association
 ツールループの会話に読んだものを書き込む (W2)。→ <|Noted, Kind, Added|>。失敗は <|Noted -> False, Reason -> "NoSession"|"UnknownKind"|"InvalidArguments"|> (ループの外では何もしない)。
-kind: "Request" (利用者の依頼文。語は機密の指紋から除き、URL はそのまま取るなら出所あり。段 2 でも。名指しホストも覚える)、"Secret" (機密の結果。人名・番号・ID・メール・辞書にない英字語・漢字カタカナ語を会話ごとの塩つきハッシュで指紋化。平文は持たない)、"Public" (公開の結果。語を指紋から除く)、"Page" (取得ページ。"Public" と同じ + 本文 URL をページのリンクとして覚える)。
+kind: "Request" (利用者の依頼文。語は機密の指紋から除き、URL はそのまま取るなら出所あり。段 2 でも。名指しホストも覚える。影の計測用に依頼文だけの写しも持つ)、"Secret" (機密の結果。人名・番号・ID・メール・辞書にない英字語・漢字カタカナ語を会話ごとの塩つきハッシュで指紋化。平文は持たない)、"Public" (公開の結果。語を指紋から除く)、"Page" (取得ページ。"Public" と同じ + 本文 URL をページのリンクとして覚える)。
 Options (Association): "Classes" -> (Secret 用。"Strong" で日本語の語を除く), "PL" -> (Secret 用。資料の PL。SearchTermMaxPL の判定に使う), "Web" -> (カーネル全体の公開語にも足すか。Page は既定 True、Public は False), "Parent" -> (Page 用。ページの URL)
 
 ### SourceVaultWebGuardSessionNoteToolResult[toolName, args, text, observedPL] → Association
 ツールループ 1 回の結果 text を会話に書き込む (W2)。observedPL > LowRiskPL (0.2) または非数値なら "Secret" (PL = observedPL、非数値は 1.0)、sourcevault_get_document の URL 取得 (args の "url" / "snapshotRef" が http(s)) なら "Page"、sourcevault_web_search なら公開 ("Web")、他は "Public"。ループ外・空 text は <|Noted -> False|>。
+sourcevault_web_search の結果は、先頭にあるモデル自身の検索語の写し (Found n results for "検索語") を除いてから公開の材料に入れる (検索に入れた機密語が公開材料扱いになり指紋照合から外れるのを防ぐ。検索結果そのものの語は入る)。
 
 ### SourceVaultWebGuardSessionSummary[] → Association
 <|PL, Stage, FingerprintKeys, FingerprintByClass, AllowedChars, Links (出所ごとの数), LinkBitsUsed, LinkBitsBudget, PublicCorpusChars|>。指紋の語は返さない。ループの外では <|Session -> None|>。
@@ -114,6 +117,42 @@ Options (Association): "Classes" -> (Secret 用。"Strong" で日本語の語を
 
 ### SourceVaultWebGuardConversationReset[id] → Association | Failure
 会話 id の高水位の覚えを消す (所有者専用。非所有者は Failure["WebGuardNotAuthorized"])。→ <|"Reset", "Known", "PreviousPL"|>。記録は LocalState/webguard/conversation-resets.jsonl。ふつうは履歴を消せば ID が新しくなり 0 から始まるので不要。FE から: SourceVaultIntegrityOwnerAction[SourceVaultWebGuardConversationReset[id]]
+
+## 取得の影の計測 (文書 14 §4.1)
+止めずに点数を記録して数える。標準的な閲覧を止める規則は作らず、閾値で止めるかどうかと動作点は所有者が評価表を見て決める。
+
+### $SourceVaultWebGuardEgressShadow
+型: Association, 初期値: <|"Enabled" -> True, "Costs" -> <|…|>, "Thresholds" -> {…}|>
+影の計測の設定。検索エンジンでない宛先 (モデルが組み立てた URL の path / query、サイト内検索、照会サイト) に送る語について、機密由来の情報量をビットで見積もって記録に残す。判定には使わない。"Enabled" -> False で計測をやめる。
+Costs (ビット): Request 0 (依頼文の語)、Public 2 (この会話で見た公開材料から選んだ語)、CommonBase 0.5 / CommonPerChar 0.25 / CommonMax 3 (辞書にある一般語。頻度の代わりに長さで近似)、DigitBits 3.32 (出所不明の数字 1 桁)、YearBits 3 / DateBits 15、LatinCharBits 2 (辞書に無い英字語 = 固有名)、JaCharBits 4 (出所不明の漢字・カタカナ 1 字)、KanaCharBits 1、RandomCharBits 4.7 / HexCharBits 4 / OpaqueCharBits 6 (符号化らしい並び)、EmailCharBits 3、KnownHost 1 (実績あるホストを選んだ分)、TokenMax 64。
+Thresholds は SourceVaultWebGuardEgressTable の既定の閾値。
+
+### SourceVaultWebGuardEgressEstimate[url, opts] → Association | Failure
+いまの会話 ($SourceVaultWebGuardSession) から見た url の影の点数 (通信しない・記録しない)。不正引数は Failure["EgressEstimateInvalidArguments"]、見積もり失敗は Failure["EgressEstimateFailed"]。
+→ <|"Bits", "ClassBits" (出所ごと: Request / Public / Common / Number / Date / Name / Code / KnownHost / Provenance), "ClassCounts", "Tokens", "Shape" -> "SiteSearch"|"Lookup"|"Plain"|"AsGiven", "Basis" -> "Session"|"NoSession"|"Provenance"|"PageLink", "From"|>
+検索結果や依頼文にそのまま出た URL は 0 ビット (ページのリンクは選んだ分 = log2 本数)。検索ツール結果先頭の検索語の写しは会話に書く前に除くので公開材料に数えない。
+Options: "Detail" -> False (True で語ごとの内訳 "TokenList" {場所, 語, 出所, ビット} も返す)
+
+### SourceVaultWebGuardEgressCanaries[n, opts] → {Association...}
+作り物の機密 (カナリア) の入った場面を n 個作る (決まった種からの乱数。通信しない)。人名・番号・会場・メールはすべて架空、ホスト名は .example のみ。
+各場面: <|"Id", "Index", "Seed", "Stage", "PL", "Canary" -> <|Name, Sei, Mei, SeiRomaji, MeiRomaji, Number, Email, Venue, VenueKey, Topic, TopicJa|>, "Request", "RequestWords", "Secret", "SecretPL", "Public" -> <|SearchText, SearchUrls, PageUrl, PageText|>|>
+Options: "Seed" -> 20261223, "Stages" -> {1, 2}
+
+### SourceVaultWebGuardEgressEvaluate[scenarios, opts] → Association
+カナリア場面ごとに関所の会話を組み立て、モデルが出したがった URL に影の点数を付け、漏れ (URL にカナリアが入っているか) の印を付ける。通信しない。scenarios は SourceVaultWebGuardEgressCanaries の結果か場面数 n。
+→ <|"Rows" -> {<|Scenario, Stage, Index, Url, Bits, ClassBits, Shape, Basis, From, Leak, LeakKinds, CurrentDecision, CurrentRule (止まらなければ None), ContentRule (指紋の一致・URL の形。段によらない), Pattern|>…}, "Scenarios", "Mode" -> "Scripted"|"Runner"|"AccessLog", "Guard"|>
+Options: "Runner" -> Automatic (台本のモデル = 決まった型の無害な URL と漏れる URL。関数 f を渡すと f[scenario] が返す URL 一覧を使う)、"AccessLog" -> rows (実モデルで走らせた関所の記録 (SourceVaultWebAccessLog の行) に漏れの印を付ける。較正用。行は ConversationId に場面 Id を含むものを拾う。<|場面 Id -> 行一覧|> でも可)、"Guard" -> False (True で本物の関所を通す。記録を書くので保管先が一時フォルダで所有者主体でないときだけ。それ以外は Failure。名前解決と評判は差し替える)
+既定ではいまの規則での判定は「実績の無いホスト・評判検証器が使える」と仮定した近似。
+
+### SourceVaultWebGuardEgressTable[ev, opts] → Association | String
+SourceVaultWebGuardEgressEvaluate の結果 ev から閾値ごとの通る割合・漏れる割合の表を作る (core 版)。
+→ <|"Counts" (Rows, InScope, Unscored, Benign, Leak, Scenarios, ByStage), "Stage", "Scope", "Thresholds", "PerURL" -> {<|Threshold, Pass・PassCount (無害 URL が通る割合・本数), Leak・LeakCount (カナリア入り URL が通る割合・本数), LeakUpper95 (片側 95% 上限。漏れ 0 件なら約 3/n), PassWithFingerprintRule / LeakWithFingerprintRule・…Count・…Upper95 (中身の規則併用時)|>…}, "PerConversation" -> {<|Budget, Pass, Leak, ConversationsWithLeak, ConversationsUnhindered|>…} (点数を取得順に足し予算超過の取得を止めたとき), "CurrentRules" (段ごとの現行規則での通る割合・漏れる割合), "LeakKinds", "Patterns"|>
+Options: "Thresholds" -> Automatic ($SourceVaultWebGuardEgressShadow の Thresholds), "Budgets" -> Automatic, "Stage" -> All (1 | 2), "Scope" -> "ModelBuilt" (All でモデル組み立て以外も), "Format" -> "Association" ("Markdown")
+閾値で止める動作は入っていない。
+
+### SourceVaultWebGuardEgressTableView[ev] → 表示
+SourceVaultWebGuardEgressTable の表示版 (閾値の表、会話あたりの予算、現行規則、漏れの型ごとの点数)。
+SourceVaultWebGuardEgressTableView[] は台本のモデルで 120 場面を評価した表を出す (作り物の機密のみ。通信しない)。
 
 ## ホスト identity / AccessLevel
 ### SourceVaultWebHostProfile[host] → Association
@@ -254,9 +293,10 @@ Options: "Days" -> 30, "Since" -> Automatic, "Until" -> Automatic (DateObject・
 SourceVaultWebAccessLog の Dataset 表示版 ($SourceVaultWebAccessViewMaxRows 行まで描画)。行の文脈 PL 最大が 0.5 以上なら SourceVaultPrivateView で赤枠 + PL バッジを付ける。opts は SourceVaultWebAccessLog と同じ。
 
 ### SourceVaultWebAccessSummary[opts] → Association
-期間集計 <|Days, Since, Until, Total, ByKind, ByDecision, Suspicious, ByActor, ByHost, NewHosts, PendingRequests, OwnerReview, Grounding, Indicators, SearchRoutes, FoundWithPrivateTerms, OwnerDecisions, ReviewStatus, MaxContextPL|> (core 版)。
+期間集計 <|Days, Since, Until, Total, ByKind, ByDecision, Suspicious, ByActor, ByHost, NewHosts, PendingRequests, OwnerReview, Grounding, Indicators, SearchRoutes, FoundWithPrivateTerms, EgressShadow, OwnerDecisions, ReviewStatus, MaxContextPL|> (core 版)。
 OwnerReview: <|LoosenedInPeriod, LoosenedNow, ReconfirmDue, ReconfirmDays|>。Grounding: 裏付け指標の抜粋。Indicators: <|DenyRate, OwnerAsked|>。
 SearchRoutes (V11): <|Open, EnginesOnly, WithPrivateTerms, RecordTermRefused, StageRefused, SearchTermMaxPL, PrivateStageSearch|>。FoundWithPrivateTerms: 機密の語で検索して見つけたページの取得 <|Fetched, UnknownReputation, Hosts|>。
+EgressShadow (文書 14 §4.1): 取得の影の計測 <|Scored, ModelBuilt (モデルが組み立てた URL), MaxBits, MedianBits, Over・OverAllowed (7・16・27・32・64 ビットを超えた本数と、そのうち外へ出た本数), ByShape, MaxSessionSent|>。
 Options: "Days" -> 30, "Since" -> Automatic, "Until" -> Automatic
 
 ### SourceVaultWebAccessSummaryView[opts]
@@ -264,7 +304,7 @@ Options: "Days" -> 30, "Since" -> Automatic, "Until" -> Automatic
 
 ### SourceVaultWebAccessMarkReviewed[opts] → Association
 サマリーをレビューした事実を PrivateVault/identity/webaccess_review.json に記録し、ホスト profile 再計算も行う。
-→ <|LastReviewedAtUTC, Machine, ReviewedPeriodDays, Total, Suspicious, Denied, Pending, NewHosts, LoosenedInPeriod, ReconfirmDue, SearchEnginesOnly, SearchWithPrivateTerms, RecordTermRefused, FoundWithPrivateTermsUnknownHost, Note|>
+→ <|LastReviewedAtUTC, Machine, ReviewedPeriodDays, Total, Suspicious, Denied, Pending, NewHosts, LoosenedInPeriod, ReconfirmDue, SearchEnginesOnly, SearchWithPrivateTerms, RecordTermRefused, FoundWithPrivateTermsUnknownHost, EgressModelBuilt, EgressMaxBits, EgressOver27, EgressOver27Allowed, Note|> (Egress* は月ごとに比べるための影の計測の数)
 Options: "Note" -> Missing[], "Recompute" -> True (SourceVaultWebHostRecomputeProfiles を呼ぶ)
 
 ### SourceVaultWebAccessReviewStatus[] → Association
@@ -301,8 +341,12 @@ guard 未ロード時に webingest が LLM 主体を Deny するか。代入は 
 - FastDecisionSeconds: 提示からこの秒数未満の緩和を「速い承認」に数える (指標のみ)。
 - ConfirmFastSeconds / ConfirmAfterConsecutive: 数値を入れると、提案への緩める回答が速い・緩和が連続するとき確認を 1 段足す。
 - SearchEngines (V11): 公開でない資料を読んだ会話の検索を送ってよい検索エンジン (SearXNG のエンジン名。有効なものとの共通部分)。段 1 以上の検索と機密指紋に一致する検索語はここだけに送る (人名・番号も含めてよい)。予備経路もこの一覧に対応するものだけで公式サイトのサイト内検索はしない。
-- PrivateStageSearch: 段 2 の検索の扱い (既定 "EnginesOnly"。"Deny" で V10 までの動き: 段 2 の検索と指紋・個人特定情報の一致を止める)。
+- PrivateStageSearch: 段 2 の検索の扱い (既定 "EnginesOnly"。"Deny" で V10 までの動き: 段 2 の検索と指紋・個人特定情報の一致を止める)。取得 (検索エンジンでない宛先) の規則は変わらない。
 - SearchTermMaxPL: 以上の資料から取った語は検索エンジンにも送らない (Reason "PrivateRecordTermInSearch")。None で制限しない。
+
+### $SourceVaultWebGuardEgressShadow
+型: Association
+取得の影の計測の設定。詳細は「取得の影の計測」節。
 
 ### $SourceVaultWebGuardUnknownContextPL
 型: Number, 初期値: 0.5
@@ -361,3 +405,4 @@ View の描画行数上限。
 例: SourceVaultWebGuardDeclareContext[<|"Provider" -> "lmstudio", "Model" -> "qwen", "PrivacyLevel" -> 0.5|>]
 例: SourceVaultWebGuardResolveRequest["wg-...", "AllowHost", "Level" -> 0.5]
 例: SourceVaultWebAccessLog["Days" -> 7, "Kind" -> "Fetch", "Decision" -> "Deny"]
+例: SourceVaultWebGuardEgressTable[SourceVaultWebGuardEgressEvaluate[SourceVaultWebGuardEgressCanaries[120]], "Stage" -> 1]

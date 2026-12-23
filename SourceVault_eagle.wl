@@ -1651,12 +1651,28 @@ iSVEGIngestKeyOfRec[rec_Association] :=
   iSVEGNameKeyForNorm[ToString@Lookup[rec, "Library", ""]] <> "::" <>
   ToString@Lookup[rec, "EagleId", ""];
 
+(* 2026-12-23: a JSONL line read back as text.  Lines written before this date hold the UTF-8 bytes encoded a second
+   time (StringToByteArray[ExportString[.., "RawJSON"], "UTF-8"]); after decoding the file as UTF-8 such a line is a byte
+   string, a line written since is real text.  ImportString[.., "RawJSON"] only read the first form.  This reader takes
+   both, decided by the character codes (same body as SourceVault`Private`iJSONFromText). *)
+iSVEGJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Failed},
+  If[codes === {}, Return[$Failed]];
+  mx = Max[codes];
+  If[mx <= 255,
+    b = ByteArray[codes];
+    If[mx <= 127 || TrueQ[Quiet[StringToByteArray[ByteArrayToString[b, "UTF-8"], "UTF-8"] === b]],
+      r = Quiet @ Check[ImportByteArray[b, "RawJSON"], $Failed]]];
+  If[! AssociationQ[r] && ! ListQ[r],
+    r = Quiet @ Check[ImportByteArray[StringToByteArray[s, "UTF-8"], "RawJSON"], $Failed]];
+  r];
+iSVEGJSONText[_] := $Failed;
+
 iSVEGIngestMapLoad[] :=
   Module[{path = iSVEGIngestMapPath[], txt, recs},
     txt = If[FileExistsQ[path],
       Quiet@Check[Import[path, "Text", CharacterEncoding -> "UTF-8"], ""], ""];
     recs = If[! StringQ[txt] || StringTrim[txt] === "", {},
-      DeleteCases[(Quiet@Check[ImportString[#, "RawJSON"], $Failed] &) /@
+      DeleteCases[iSVEGJSONText /@
         Select[StringSplit[txt, "\n"], StringTrim[#] =!= "" &], $Failed]];
     $iSVEGIngestMap = Association[
       (iSVEGIngestKeyOfRec[#] -> #) & /@ Select[recs, AssociationQ]];
@@ -1666,15 +1682,20 @@ iSVEGIngestMapLoad[] :=
 iSVEGIngestMapEnsure[] := If[! TrueQ[$iSVEGIngestMapLoaded], iSVEGIngestMapLoad[]];
 
 iSVEGIngestMapAppend[rec_Association] :=
-  Module[{path = iSVEGIngestMapPath[], line},
+  Module[{path = iSVEGIngestMapPath[], line, written = False},
     iSVEGEnsureDir[DirectoryName[path]];
-    line = Quiet@Check[ExportString[rec, "RawJSON", "Compact" -> True], $Failed];
-    If[StringQ[line],
+    (* ExportString[.., "RawJSON"] is already the UTF-8 bytes, one character each: "ISO8859-1" writes them as they are
+       (2026-12-23).  The result is True only when the line is in the file: before, a record JSON cannot hold or a file
+       that cannot be opened (locked by the sync client) left the map in memory only, and nothing said so. *)
+    line = Quiet@Check[StringToByteArray[
+      ExportString[rec, "RawJSON", "Compact" -> True] <> "\n", "ISO8859-1"], $Failed];
+    If[ByteArrayQ[line],
       Module[{strm = Quiet@Check[OpenAppend[path, BinaryFormat -> True], $Failed]},
-        If[strm =!= $Failed,
-          BinaryWrite[strm, StringToByteArray[line <> "\n", "UTF-8"]];
+        If[Head[strm] === OutputStream,
+          written = TrueQ[Quiet@Check[BinaryWrite[strm, line]; True, False]];
           Close[strm]]]];
-    AssociateTo[$iSVEGIngestMap, iSVEGIngestKeyOfRec[rec] -> rec]];
+    AssociateTo[$iSVEGIngestMap, iSVEGIngestKeyOfRec[rec] -> rec];
+    written];
 
 (* RawJSON 化できない Missing 値を除いてから jsonl へ *)
 iSVEGDropMissing[a_Association] := Select[a, ! MissingQ[#] &];
@@ -1711,8 +1732,10 @@ SourceVaultEagleIngest[itemSpec_, OptionsPattern[]] :=
         "ContentHash" -> hash,
         "IngestStatus" -> "Referenced",
         "At" -> DateString[TimeZoneConvert[Now, 0], "ISODateTime"] <> "Z"|>;
-      iSVEGIngestMapAppend[rec];
-      Return[Join[rec, <|"Status" -> "OK"|>]]];
+      (* 2026-12-23: the item is ingested either way; when the map line could not be saved the result says so
+         (the map is then in memory only, and the item reads as not ingested after a restart) *)
+      Return[Join[rec, <|"Status" -> "OK"|>,
+        If[TrueQ[iSVEGIngestMapAppend[rec]], <||>, <|"Warning" -> "IngestMapNotSaved"|>]]]];
     (* vault 複製モード ("Copy"->True): SourceVaultIngest で content-addressed store へ *)
     If[Length[DownValues[SourceVault`SourceVaultIngest]] === 0,
       Return[<|"Status" -> "Error", "Reason" -> "SourceVaultNotLoaded",
@@ -1734,8 +1757,8 @@ SourceVaultEagleIngest[itemSpec_, OptionsPattern[]] :=
       "ContentHash" -> Lookup[res, "ContentHash", Missing[]],
       "IngestStatus" -> Lookup[res, "Status", Missing[]],
       "At" -> DateString[TimeZoneConvert[Now, 0], "ISODateTime"] <> "Z"|>;
-    iSVEGIngestMapAppend[rec];
-    Join[rec, <|"Status" -> "OK"|>]];
+    Join[rec, <|"Status" -> "OK"|>,
+      If[TrueQ[iSVEGIngestMapAppend[rec]], <||>, <|"Warning" -> "IngestMapNotSaved"|>]]];
 
 Options[SourceVaultEagleIngestInfo] = {"Library" -> Automatic};
 SourceVaultEagleIngestInfo[itemSpec_, OptionsPattern[]] :=

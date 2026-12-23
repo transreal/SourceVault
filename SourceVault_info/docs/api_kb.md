@@ -63,7 +63,7 @@ Options: "Title" -> Automatic (default: sourceId), "PrivacyLevel" -> 0.0, "Tags"
 
 ## Figure Captioning
 ### SourceVaultKBPendingFigures[kbId] → List of Association
-Figures without a generated caption yet. Fields: FigureId, Hash, SourceId, SlideIndex, SlideTitle, HasImage.
+Figures without a generated caption yet. Fields: FigureId, Hash, SourceId, SlideIndex, SlideTitle, HasImage. HasImage is also True when MediaFile is empty in the record but media/<Hash>.png exists (figures ingested without a front end are captioned once the PNG is placed).
 ### SourceVaultKBCaptionFigures[kbId, opts]
 Reads uncaptioned figures via vision, combining surrounding slide text/title as context, and writes captions + keywords to the hash-keyed cache (re-runnable, resumes where it left off).
 → Association (run summary)

@@ -247,7 +247,9 @@ SourceVaultTransactionLog::usage =
 SourceVaultCommitBlob::usage =
   "SourceVaultCommitBlob[data, opts] は ByteArray / String を content-addressed blob として create-only で保存する。\n" <>
   "戻り値 <|\"Status\", \"Hash\", \"BlobRef\", \"Path\", \"Existed\"|>。hash 不一致の既存 blob は Corruption で fail-closed。\n" <>
-  "オプション: \"Meta\" -> assoc (meta.json に保存)。";
+  "オプション: \"Meta\" -> assoc (meta.json に保存)、\"AtRestClass\" -> \"Blob\" (既定。保存時の暗号化の分類)。" <>
+  "所有者が「暗号化しない」と決めた分類 (SourceVaultAtRestExemptClassQ が True。今は卒論関連の \"ThesisBlob\") を渡すと、" <>
+  "暗号化する blobs/ とは別の置き場 openblobs/ に平文で書く。それ以外の名前は \"Blob\" と同じ扱い (暗号化の強制に従う)。";
 
 SourceVaultBlobRefs::usage =
   "SourceVaultBlobRefs[hash, opts] は blob hash を参照する snapshot / event を走査して参照元を返す。";
@@ -256,6 +258,7 @@ SourceVaultReadBlob::usage =
   "SourceVaultReadBlob[hashOrRef] は content-addressed blob を読み、hash 検証済み bytes を返す (SourceVaultCommitBlob の読み出し対)。\n" <>
   "hashOrRef: \"blob:sha256:<hex>\" | \"sha256:<hex>\" | <hex64> | \"sv://hash/sha256/<hex>\"。\n" <>
   "戻り値 <|\"Status\",\"Hash\",\"Bytes\"->ByteArray,\"Path\",\"Meta\"|>。読み出し時に hash を再計算し不一致は Corruption で fail-closed。\n" <>
+  "暗号化しない分類の置き場 (openblobs/) に同じ hash があればそちらを読む (解錠が要らない。\"Open\" -> True)。\n" <>
   "main kernel 用 storage primitive であり MCP / 低trust へは公開しない。";
 
 SourceVaultResolveArtifactContent::usage =
@@ -1264,22 +1267,35 @@ SourceVaultTransactionLog[OptionsPattern[]] := Module[{files, strs, evs, limit, 
 iBlobPath[hex_String] :=
   iSub["blobs", "sha256", StringTake[hex, 2], StringTake[hex, {3, 4}], hex <> ".blob"];
 
+(* 2026-12-23 (所有者の決定: 卒論関連のファイルは暗号化しない): 暗号化しない分類の blob の置き場。
+   blobs/ は分類 "Blob" (提出物の組、段 1) で、強制されていれば必ず暗号化する。その約束を崩さないよう、
+   暗号化しない分類は別のフォルダ openblobs/ に置く (保存時の暗号化の移行・集計は blobs/ を「全部暗号化するもの」として数える)。
+   どの分類を暗号化しないかは atrest の表 ($SourceVaultAtRestExemptClasses) だけが決める。呼び出し側の指定だけでは外れない:
+   atrest が無いカーネル・表に無い名前・分類表に載っている名前は、これまでどおり "Blob" として blobs/ に書く *)
+iOpenBlobPath[hex_String] :=
+  iSub["openblobs", "sha256", StringTake[hex, 2], StringTake[hex, {3, 4}], hex <> ".blob"];
+iBlobOpenClassQ[cls_] := StringQ[cls] && cls =!= "Blob" &&
+  Length[DownValues[SourceVault`SourceVaultAtRestExemptClassQ]] > 0 &&
+  TrueQ[Quiet @ SourceVault`SourceVaultAtRestExemptClassQ[cls]];
+
 iToBytes[data_ByteArray] := data;
 iToBytes[data_String] := StringToByteArray[data, "UTF-8"];
 iToBytes[_] := $Failed;
 
-Options[SourceVaultCommitBlob] = {"Meta" -> <||>};
+Options[SourceVaultCommitBlob] = {"Meta" -> <||>, "AtRestClass" -> "Blob"};
 SourceVaultCommitBlob[data_, OptionsPattern[]] := Module[
-  {bytes, hex, path, metaPath, existed, tmp, commit, existingHex, meta, enc},
+  {bytes, hex, path, metaPath, existed, tmp, commit, existingHex, meta, enc, cls, open},
   bytes = iToBytes[data];
   If[bytes === $Failed,
     Return[Failure["UnsupportedBlobData", <|
       "MessageTemplate" -> "blob data は ByteArray または String を指定してください。"|>]]];
   hex = iSHA256Hex[bytes];
-  path = iBlobPath[hex];
+  cls = OptionValue["AtRestClass"];
+  open = iBlobOpenClassQ[cls];
+  path = If[open, iOpenBlobPath[hex], iBlobPath[hex]];
   If[FailureQ[path], Return[path]];
   metaPath = StringReplace[path, ".blob" -> ".meta.json"];
-  enc = iSVARShould[path, "Blob"];
+  enc = ! open && iSVARShould[path, "Blob"];
   Which[
     iSVARAnyQ[path],
     (* hash 整合確認 (§17.12.6-4,5)。2026-11-14: .sve なら atrest で検証・復号してから比べる *)
@@ -1308,14 +1324,14 @@ SourceVaultCommitBlob[data_, OptionsPattern[]] := Module[
     existed = False
   ];
   meta = Join[<|"Hash" -> hex, "Bytes" -> Length[bytes], "CreatedAtUTC" -> iUTCNow[]|>,
-    OptionValue["Meta"]];
+    OptionValue["Meta"], If[open, <|"AtRestClass" -> cls|>, <||>]];
   (* .meta.json にはファイル名などが入るので、本体と同じく暗号化する *)
   If[! iSVARAnyQ[metaPath],
     If[enc,
       With[{w = iSVARWrite[metaPath, StringToByteArray[iToJSON[meta], "UTF-8"], "Blob"]}, If[FailureQ[w], Return[w]]],
       iWriteStringUTF8[metaPath, iToJSON[meta]]]];
   <|"Status" -> "OK", "Hash" -> hex, "BlobRef" -> "blob:sha256:" <> hex,
-    "Path" -> path, "Existed" -> existed|>
+    "Path" -> path, "Existed" -> existed, "Open" -> open|>
 ];
 
 SourceVaultBlobRefs[hash_String, opts___] := Module[{hex, refs = {}, files, str, unreadable = 0},
@@ -1349,10 +1365,13 @@ iBlobHexFrom[s_String] := Module[{h = s},
   If[StringMatchQ[h, RegularExpression["[0-9a-fA-F]{64}"]], ToLowerCase[h], $Failed]];
 iBlobHexFrom[_] := $Failed;
 
-SourceVaultReadBlob[hashOrRef_String, ___] := Module[{hex, path, bytes, metaPath, meta},
+SourceVaultReadBlob[hashOrRef_String, ___] := Module[{hex, path, bytes, metaPath, meta, openPath, open = False},
   hex = iBlobHexFrom[hashOrRef];
   If[hex === $Failed, Return[<|"Status" -> "Error", "Reason" -> "BadHash"|>]];
-  path = iBlobPath[hex];
+  (* 2026-12-23: 暗号化しない分類の置き場 (openblobs/) に同じ hash があれば、そちらを読む。中身は同じ (下で hash を確かめる) で、
+     解錠が要らない。同じファイルが暗号化する側 (blobs/) にもあるとき、卒論のファイルを開くだけで鍵を尋ねない *)
+  openPath = iOpenBlobPath[hex];
+  path = If[StringQ[openPath] && FileExistsQ[openPath], open = True; openPath, iBlobPath[hex]];
   If[FailureQ[path] || ! iSVARAnyQ[path],
     Return[<|"Status" -> "Error", "Reason" -> "BlobNotFound", "Hash" -> hex|>]];
   (* 2026-11-14: .sve なら atrest で検証・復号 (失敗の理由は Reason に atrest の tag) *)
@@ -1366,7 +1385,7 @@ SourceVaultReadBlob[hashOrRef_String, ___] := Module[{hex, path, bytes, metaPath
   metaPath = StringReplace[path, ".blob" -> ".meta.json"];
   meta = If[iSVARAnyQ[metaPath], iFromJSON[iSVARReadString[metaPath]], <||>];
   <|"Status" -> "OK", "Hash" -> hex, "Bytes" -> bytes, "Path" -> path,
-    "Encrypted" -> iSVAREncQ[path],
+    "Encrypted" -> iSVAREncQ[path], "Open" -> open,
     "Meta" -> If[AssociationQ[meta], meta, <||>]|>];
 
 (* MediaType -> 表示種別。image/gif はアニメーションとしてファイルリンク側 (Video 扱い)。 *)

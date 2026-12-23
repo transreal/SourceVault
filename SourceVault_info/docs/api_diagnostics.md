@@ -96,7 +96,7 @@ Options: "Send" -> True (True で Heartbeat メッセージを送信)
 ### SourceVaultDiagnosticsCloudChannel[] → Association
 共有 Wolfram Cloud 協調 ChannelObject を ensure して返す（同一 Wolfram アカウントの全マシンが共有）。非接続時は Available->False と polling fallback を返す。
 ### SourceVaultDiagnosticsCloudSend[message_Association] → Association
-message（this MachineTag / AtUTC / Type を付加。既定 Type "Message"）を協調チャネルへ ChannelSend する。inter-machine の heartbeat / wakeup / negotiation 用。offline 時は <|"Sent"->False, "Reason"->"NotCloudConnected", "Fallback"->"SourceVaultPolling"|>。成功時は <|"Sent"->True, "Channel", "Type"|>。
+message（this MachineTag / AtUTC / Type を付加。既定 Type "Message"）を協調チャネルへ ChannelSend する。inter-machine の heartbeat / wakeup / negotiation 用。offline 時は <|"Sent"->False, "Reason"->"NotCloudConnected", "Fallback"->"SourceVaultPolling"|>。チャネル解決失敗は "ChannelUnresolved"、送信失敗は "ChannelSendFailed"。成功時は <|"Sent"->True, "Channel", "Type"|>。
 ### SourceVaultDiagnosticsCloudListen[] → Association
 協調チャネルへ冪等に ChannelListen を開始する。受信パケットは DATA ONLY として bounded inbox に記録し（メッセージ内容は決して評価しない）、MessageID で dedup する。Status: "Listening" | "AlreadyListening" | "Skipped" | "Failed"。
 ### SourceVaultDiagnosticsCloudStopListen[] → Association
