@@ -272,7 +272,7 @@ Options: SourceVaultEagleSearch と同じ全オプション + "Query" -> "" (文
 Options: SourceVaultEagleIndexSearch と同じ全オプション
 ### SourceVaultEagleFolderView[folder, opts]
 フォルダ内のファイル情報一覧 (★/解像度/サイズ/追加・作成・変更日/タグ/サマリー) をノートブックリスト風の表で表示する。ファイル名クリックで原本を SystemOpen、サマリー列 (生成済みの場合) クリックで全文をウインドウ表示。folder はスマートフォルダ名/id も可。
-表示行に PDF があれば、サマリー列の次に「翻訳NB」列が付く (`SourceVaultSourcesView` の同名の列、`SourceVaultEagleView` の「訳」ボタンと同じ登録簿 `SourceVault_papernb.wl`)。▶ は `$Language` の登録済み翻訳ノートブックを開く、＋ は生成して登録する (PL は item の実効 PrivacyLevel を継承)。PDF 以外の行は空欄。生成は現在のライブラリの item だけなので、`"Library"` で別のライブラリを表示したときの未登録の行は灰色の表示になる (`SourceVaultEagleSetLibrary[name]` で切り替える)。
+表示行に PDF があれば、サマリー列の次に「翻訳NB」列が付く (`SourceVaultSourcesView` の同名の列、`SourceVaultEagleView` の「訳」ボタンと同じ登録簿 `SourceVault_papernb.wl`)。▶ は `$Language` の登録済み翻訳ノートブックを開く、＋ は生成して登録する (PL は item の実効 PrivacyLevel を継承)。PDF 以外の行は空欄。生成は現在のライブラリの item だけなので、`"Library"` で別のライブラリを表示したときの未登録の行は灰色の表示になる (`SourceVaultEagleSetLibrary[name]` で切り替える)。その右の「スライドNB」列は解説スライドのノートブック (`SourceVault_slideproject.wl`)。`SourceVaultEagleView` では操作欄の「ス」。
 → Grid (切り詰め時は注記付きの Column)
 Options:
 "Recursive" -> False,

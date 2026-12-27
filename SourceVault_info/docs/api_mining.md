@@ -160,7 +160,7 @@ Options: "QueryTags" -> {}, "QueryAuthor" -> None, "MaxBoost" -> 0.2, "IncludeCa
 Options: "QueryTags" -> {}, "QueryAuthor" -> None, "MaxBoost" -> 0.2, "IncludeCandidate" -> False, "AssertionsKey" -> Automatic
 
 ### SourceVaultMinedSearch[query, opts]
-SourceVaultSearch を呼び、各 SearchResult に MiningProjection (タグ/著者/ObjectSignals を event log から再構成) を後付けして SourceVaultMiningRerank で並べ替える opt-in ラッパー。既存 SourceVaultSearch は無改変。一致が無ければ boost 0 (順位そのまま=安全な no-op)。
+SourceVaultSearch を呼び、各 SearchResult に MiningProjection (タグ/著者/ObjectSignals を event log から再構成) を後付けして SourceVaultMiningRerank で並べ替える opt-in ラッパー。既存 SourceVaultSearch は無改変。result の SourceVaultObjectId / Citation.DocId / 明示 ObjectURI を targetURI と照合し、一致が無ければ boost 0 (順位そのまま=安全な no-op)。
 → List
 Options: "QueryTags" -> {}, "QueryAuthor" -> None, "MaxBoost" -> 0.2, "IncludeCandidate" -> False, "EventLimit" -> 5000, "SearchFn" -> SourceVaultSearch (テスト用注入可)。その他 opts は SourceVaultSearch に渡す。
 
@@ -277,7 +277,7 @@ probe run list の pass/total を返す (空は Missing)。
 ### SourceVaultMemoryVitalityScore[scopeRef, opts]
 記憶の健全性指標 (§10.2.9) を返す。dashboard 専用・近似で、検索 ranking には使わない。ProbePassRate と ErrorReopenRate は本実装で算出、CoherenceStability/FragilityResistance/MinorityInfluence は近似 proxy を opts で与える。
 → Association
-Options: "ProbeRuns" -> {}, "Events" -> {} (ErrorBook events), "CoherenceStability" -> 0.7, "FragilityResistance" -> 0.7, "MinorityInfluence" -> 0.5, "MetacognitiveAssessments" -> {}, "UncertaintyOutcomes" -> {}
+Options: "ProbeRuns" -> {}, "Events" -> {} (ErrorBook events), "CoherenceStability" -> 0.7, "FragilityResistance" -> 0.7, "MinorityInfluence" -> 0.5, "MetacognitiveAssessments" -> {} (FaithfulnessScore 算出), "UncertaintyOutcomes" -> {} (Discrimination 算出)
 
 ### SourceVaultMetacognitiveFaithfulnessScore[maList]
 MA 群の cMFG 近似 = 1 - Mean[Abs[FaithfulnessGap]] を返す (§8.8.5.1)。gap が Missing の MA は除外。該当無しは Missing。集計指標なので Abs を使う (per-instance は ConfidentErrorRisk/OverHedgeRisk)。
@@ -324,21 +324,22 @@ LLM で著者名を抽出し AuthorshipAssertion (ExtractionSource=LLM) を返�
 Options: "LLMFn" -> Automatic (SourceVaultQueryLocalLLM), "Confidence" -> 0.7
 
 ### SourceVaultQueryLocalLLM[prompt, timeout]
-local LM Studio (OpenAI 互換 chat.completions, $ClaudePrivateModel) に temperature 0・tool 無しで問い合わせ、応答文字列を返す。接続不可は Missing。Authorization Bearer token は $SourceVaultLocalLLMKey -> NBAccess`NBGetLocalLLMAPIKey -> "lm-studio" の順で解決。
+local LM Studio (OpenAI 互換 chat.completions, $ClaudePrivateModel) に temperature 0・tool 無しで問い合わせ、応答文字列を返す。接続不可は Missing。LLMExtractAuthors の既定 LLMFn。Authorization Bearer token は $SourceVaultLocalLLMKey -> NBAccess`NBGetLocalLLMAPIKey -> "lm-studio" の順で解決。
 2026-07-14: request に `chat_template_kwargs: enable_thinking->False` を追加(同期・非同期両経路)。JSON 抽出用途に thinking は不要で、Qwen3 系 reasoning モデルが思考を reasoning_content に出力して content が空/JSON 不遵守になる事故(1F 実機で proposer 2/3 落ち)を抑止する(maildb/eagle と同じ。非対応モデルは無害に無視)。
 2026-11-06 (rule 107): 送る前に送信先の上限を確かめる。素材の PL はここでは分からないので 1.0 として扱い、Subnet を信用していない同じ LAN の別機 (上限 0.25) など上限が届かない送信先には送らず `Missing["AccessLevelExceeded"]` を返す (`ClaudeCode`ClaudeLocalLLMAccessCheck` で判定。claudecode 未ロードなら確認しない)。非同期経路 ("AsyncLLM"->True の URLSubmit) も同じ確認をし、拒否はリクエスト失敗 ($Failed) として callback に渡る。
+2026-12-27: 同期・非同期とも、サーバのモデル一覧で実際に答えるモデルを確かめ (結果は 10 秒使い回す)、claudecode の呼び出しプロファイル (`$ClaudeModelCallProfiles`) を当てる。Muse Glimmer のように API の引数で思考の深さが変わらないモデルには、system 文の先頭で最も浅い段を伝える。temperature は呼び出しの指定のまま。プロファイルの無いモデル (Qwen など) と claudecode が未読込のカーネルでは、送る本文は変わらない。
 → String | Missing
 
 ### $SourceVaultLocalLLMKey
 型: String | Automatic, 初期値: Automatic
-local LLM (LM Studio) の API token override。未設定 (Automatic) なら NBAccess`NBGetLocalLLMAPIKey、それも無ければ "lm-studio"。
+local LLM (LM Studio) の API token override。LM Studio が token 認証を要求する場合に文字列で設定する。未設定 (Automatic) なら NBAccess`NBGetLocalLLMAPIKey、それも無ければ "lm-studio"。
 
 ## ClaudeOrchestrator 統合 (§6.3)
 
 ### SourceVaultRunIdentityTagMining[objects, opts]
-mining を実行する公開 API。ClaudeOrchestrator が利用可能なら WorkflowNet として実行し、無ければ RunMiningPipeline 直接にフォールバックする (§6.3)。
+mining を実行する公開 API。ClaudeOrchestrator が利用可能なら WorkflowNet (source->Mine[PureFunction: RunMiningPipeline]->Done) として実行し、無ければ RunMiningPipeline 直接にフォールバックする (§6.3)。
 → `<|"Mode" -> "Orchestrator"|"Direct", ...|>` (Direct は "Pipeline", Orchestrator は "WorkflowId"/"Result")
-Options: "ExtractorFn" -> Automatic, "UseOrchestrator" -> Automatic
+Options: "ExtractorFn" -> Automatic, "UseOrchestrator" -> Automatic (True / False も可)
 
 ## 本番フロー結線 (§6.3 / §15.6)
 
@@ -347,13 +348,13 @@ Options: "ExtractorFn" -> Automatic, "UseOrchestrator" -> Automatic
 mining の本番フック (メールサマリー pre-scan 等) を SourceVault ロード時に自動装着するかのトグル。False にすると素の mining 関数のみで自動結線しない。
 
 ### SourceVaultMiningSafetyEnricher[mailspec, snapshot]
-mailspec の body を SourceVaultSecurityPreScan で検査し、quarantined なら body を安全注記へ置換して LLM 要約器に汚染本文を渡さない enricher (§15.6)。正常時は body 不変。いずれも _safetyState (_ 接頭辞=LLM 非送信メタ) を mailspec に付す。SourceVaultRegisterMailspecEnricher 経由でサマリー生成直前に呼ばれる。
+mailspec の body を SourceVaultSecurityPreScan で検査し、quarantined なら body を安全注記へ置換して LLM 要約器に汚染本文を渡さない enricher (§15.6)。正常時は body 不変。いずれも _safetyState (active/quarantined, _ 接頭辞=LLM 非送信メタ) を mailspec に付す。SourceVaultRegisterMailspecEnricher 経由で SourceVaultInferMailDerivedBatch のサマリー生成直前に呼ばれる。
 
 ### SourceVaultMiningAuthorshipFetchHook[mbox, fetchResult]
 SourceVaultMailFetchNew の post-fetch フック。新着/更新があれば SourceVaultExtractAllMail (冪等) を呼び From を Sender authorship として記録する。SourceVaultRegisterPostFetchHook 経由で呼ばれる。新着が無ければ何もしない。
 
 ### SourceVaultMiningWireProductionHooks[opts]
-mining を既存フローへ結線する (冪等)。(1) メール派生に "security-prescan" enricher、(2) メール取り込みに "mining-authorship" フック、(3) metacog enricher を登録。依存先 API が無ければその結線は skip。SourceVault ロード末尾で自動呼び出し。
+mining を既存フローへ結線する (冪等)。(1) メール派生に "security-prescan" enricher、(2) メール取り込みに "mining-authorship" フック、(3) metacog enricher、(4) web 取り込みに "mining-webingest" フックを登録。依存先 API が無ければその結線は skip。SourceVault ロード末尾で自動呼び出し。
 → `<|"Status", "Wired", "Skipped"|>`
 Options: "Force" -> False ($SourceVaultMiningProductionHooksEnabled=False でも強制装着)
 
@@ -409,7 +410,7 @@ Options: "HeaderAccessLevel" -> 0.85
 ### SourceVaultMailDeliveryObservation[mailHeaders, opts]
 MailHeaders から配送経路 feature (§8.1.1 MailDeliveryObservations) を作る。ReceivedHopCount/OriginatingIPRefs/Relay 国・ASN・Org/SPF・DKIM・DMARCResult。
 → Association
-Options: "GeoFn" -> Automatic (ip->Assoc[Country/ASN/Org])
+Options: "GeoFn" -> Automatic (ip->Assoc[Country/ASN/Org], Automatic は geo 無し)
 
 ### SourceVaultMailDeliveryAnomalyScore[observation, baseline, opts]
 通常配送 profile からの外れを採点する。baseline=<|Countries, ASNs, Orgs|> (private profile, AccessLevel 1.0 で別管理)。spoofing と断定せず benign 仮説も保持し MA へ conflict として渡す。baseline 空なら country/ASN は flag しない (auth failure のみ)。
@@ -430,7 +431,7 @@ EventClass="MailDeliveryAnomalyDetected" の event を作る。
 → Association
 
 ### SourceVaultMiningMailHeaderObservation[rawHeader, opts]
-raw RFC5322 header を parse→DeliveryObservation→anomaly し、<|MailHeaders, Observation, Anomaly, SnapshotFeatures, Events|> を返す純関数 (§8.1.1)。SnapshotFeatures は raw header を載せず coarse な feature のみ (privacy 保全)。DeliveryAnomalyScore は metacog enricher の conflict 入力になる。GeoFn/Baseline 省略時は $SourceVaultMailGeoFn と送信者ドメインの登録 baseline から自動解決する。
+raw RFC5322 header を parse→DeliveryObservation→anomaly し、<|MailHeaders, Observation, Anomaly, SnapshotFeatures, Events|> を返す純関数 (§8.1.1)。SnapshotFeatures は raw header を載せず coarse な feature (RawHeaderHash / SPF・DKIM・DMARC / DeliveryAnomalyScore / Kinds) のみ (privacy 保全。raw header は MailHeadersCaptured event 側)。DeliveryAnomalyScore は metacog enricher の conflict 入力になる。GeoFn/Baseline 省略時は $SourceVaultMailGeoFn と送信者ドメインの登録 baseline から自動解決する。
 → `<|"MailHeaders", "Observation", "Anomaly", "SnapshotFeatures", "Events"|>`
 Options: "Baseline" -> Automatic (<|Countries,ASNs|>), "GeoFn" -> Automatic, "SourceID" -> Missing, "HeaderAccessLevel" -> 0.85
 
@@ -447,11 +448,11 @@ IP 文字列→<|Country,ASN,Org|> を返す関数。Automatic=geo 無し。設�
 → Association
 
 ### SourceVaultSetMailDeliveryBaseline[domain, baseline]
-送信者ドメインの通常配送 baseline を登録する (private operational profile, AccessLevel 1.0 相当・local 限定)。
+送信者ドメインの通常配送 baseline <|Countries,ASNs|> を登録する (private operational profile, AccessLevel 1.0 相当・local 限定)。
 
 ### SourceVaultSaveMailDeliveryBaselines[opts]
-baseline を $UserBaseDirectory/SourceVault/private (Dropbox 非同期=local 限定) に保存する。鍵初期化済なら SourceVaultSealPayload で encrypt-then-MAC 暗号化 at-rest、未初期化なら平文 fallback (警告付)。
-Options: "Path" -> Automatic
+baseline を $UserBaseDirectory/SourceVault/private (Dropbox 非同期=local 限定) に保存する。鍵初期化済 (SourceVaultInitializeEncryption) なら SourceVaultSealPayload で encrypt-then-MAC 暗号化 at-rest、未初期化なら平文 fallback (警告付)。
+Options: "Path" -> Automatic (テスト用にパス指定可)
 
 ### SourceVaultLoadMailDeliveryBaselines[opts]
 保存済み baseline を読み込む (暗号化 record は SourceVaultUnsealPayload で復号、平文はそのまま)。
@@ -479,7 +480,7 @@ raw HTML から著者・タイトル・キーワード metadata を best-effort 
 → `<|"Title", "Authors", "Keywords", "Source"|>`
 
 ### SourceVaultWebMetadataToAuthorship[meta, objectURI, opts]
-web metadata の著者を AuthorshipAssertion (Role Author) に投影する。§11.6: web/PDF metadata の著者は偽装可能なので MetadataTrustClass="UnverifiedMetadata"・Confidence 控えめ (既定 0.6)、確定 EntityRef は入れない (候補段階)。
+web metadata の著者を AuthorshipAssertion (Role Author) に投影する。§11.6: web/PDF metadata の著者は偽装可能なので MetadataTrustClass="UnverifiedMetadata"・Confidence 控えめ (既定 0.6、mail<web)、確定 EntityRef は入れない (候補段階)。
 → List
 Options: "Confidence" -> 0.6
 
@@ -500,7 +501,7 @@ SourceVaultWebFetch の結果から raw HTML を読み (RawBlobRef→blob また
 → `<|"TagAssertions", "AuthorshipAssertions", "ObjectURI", "Status"|>`
 
 ### SourceVaultMiningWebIngestExtract[fetchResult, opts]
-SourceVaultMiningWebIngestAssertions の投影を実 vault に commit する (I/O)。"SkipExisting"->True (既定) で冪等化。webingest は post-fetch hook を持たないため現状 opt-in (明示呼び出し)。
+SourceVaultMiningWebIngestAssertions の投影を実 vault に commit する (I/O)。"SkipExisting"->True (既定) で既存 authorship/tag を replay 照合し冪等化。webingest 側の post-fetch hook 経由でなければ明示呼び出し (opt-in)。
 → `<|"Committed", "AlreadyPresent", "Failed", "ObjectURI"|>`
 Options: "SkipExisting" -> True
 
@@ -512,7 +513,7 @@ SourceVaultRegisterWebIngestHook 用フック。ctx["Result"](SourceVaultWebFetc
 ### SourceVaultAssessUncertainty[question, opts]
 LLM の self-consistency (繰り返し sampling での矛盾率) で IntrinsicUncertainty を測り MetacognitiveAssessment を生成する (§10.4.3, arXiv:2605.01428)。Samples 回 sampling(Temperature>0)→正規化→modal 一致率=Consistency、IntrinsicUncertainty=1-Consistency。LLM 不達は Status LLMUnavailable。
 → `<|"Status", "Answer", "IntrinsicUncertainty", "Consistency", "Samples", "Assessment"|>`
-Options: "Samples" -> 3, "Temperature" -> 0.7, "Evidence" -> {}, "EvidenceSufficiency" -> Missing, "TargetRef" -> Missing, "LLMFn" -> Automatic
+Options: "Samples" -> 3, "Temperature" -> 0.7, "Evidence" -> {}, "EvidenceSufficiency" -> Missing, "TargetRef" -> Missing, "LLMFn" -> Automatic (テスト mock 注入可)
 
 ### SourceVaultCheckRetrievalSufficiency[assessResult, opts]
 assessUncertainty 結果が十分か (IntrinsicUncertainty<=IntrinsicUncertaintyMax) を判定する。
@@ -520,24 +521,24 @@ assessUncertainty 結果が十分か (IntrinsicUncertainty<=IntrinsicUncertainty
 Options: "IntrinsicUncertaintyMax" -> 0.4
 
 ### SourceVaultReasoningRetrieve[query, opts]
-agent-native retrieval (§10.4.3): assessUncertainty→(低確信なら)search→evidence 蓄積→再 assess を SourceVaultIterateUntilStable で回す。確信 (IntrinsicUncertainty<=閾値) で停止し回答、検索しても確信できない/SearchFn 無しは insufficient で ErrorBookEntry を作る。ClaudeOrchestrator 可用時は WorkflowNet で実行、無ければ直接ループ (Mode=Direct)。1 反復ロジックは純関数 iSVMReasoningStepCore を両経路で共有。
+agent-native retrieval (§10.4.3): assessUncertainty→(低確信なら)search→evidence 蓄積→再 assess を SourceVaultIterateUntilStable で回す。確信 (IntrinsicUncertainty<=閾値) で停止し回答、検索しても確信できない/SearchFn 無しは insufficient で ErrorBookEntry を作る。ClaudeOrchestrator 可用時は Step→[Continue(loopback) | Finish | Fail | ForceStop] の WorkflowNet (token=state を Orchestrator が所有・巡回) で実行、無ければ直接ループ (Mode=Direct)。1 反復ロジックは純関数 iSVMReasoningStepCore を両経路で共有 (パリティ)。
 → `<|"Mode", "Answer", "Sufficient", "Assessment", "Evidence", "Trace", "Iterations", "ErrorBookEntry"|>` (Orchestrator 時は WorkflowId/RunStatus も)
-Options: "SearchFn" -> None (query→結果 list), "LLMFn" -> Automatic, "MaxIterations" -> 4, "Samples" -> 3, "Temperature" -> 0.7, "IntrinsicUncertaintyMax" -> 0.4, "TargetRef" -> Missing, "UseOrchestrator" -> Automatic
+Options: "SearchFn" -> None (query→結果 list), "LLMFn" -> Automatic, "MaxIterations" -> 4, "Samples" -> 3, "Temperature" -> 0.7, "IntrinsicUncertaintyMax" -> 0.4, "TargetRef" -> Missing, "UseOrchestrator" -> Automatic (True/False で強制可)
 
 ### SourceVaultRunWikiCompileRefine[source, opts]
-WiCER 型 compile→evaluate→diagnose→refine を SourceVaultIterateUntilStable で回す (§10.4.1)。各反復: CompileFn[source, mustFacts]→DiagnosticProbe 評価(ProbeRun)→失敗(missingFact)は PinnedFact→CompilationConstraint に昇格し次回 compile の must-facts に→全 pass か MaxIterations/no-progress で停止。残った失敗は ErrorBook(Compilation)へ。CompileFn/EvaluateFn/LLMFn 注入可 (テスト mock)。ClaudeOrchestrator 可用時は WorkflowNet で実行、無ければ直接ループ。
+WiCER 型 compile→evaluate→diagnose→refine を SourceVaultIterateUntilStable で回す (§10.4.1)。各反復: CompileFn[source, mustFacts]→DiagnosticProbe 評価(ProbeRun)→失敗(missingFact)は PinnedFact→CompilationConstraint に昇格し次回 compile の must-facts に→全 pass か MaxIterations/no-progress で停止。残った失敗は ErrorBook(Compilation)へ。CompileFn 既定=SourceVaultQueryLocalLLM (compile 用 system prompt)、EvaluateFn 既定=FactPresence は artifact 包含・QA は LLM 回答包含。CompileFn/EvaluateFn/LLMFn 注入可 (テスト mock)。ClaudeOrchestrator 可用時は compile→[Accept | Refine(loopback) | GiveUp] の WorkflowNet (token=ConstraintFacts/Iter/PinnedFacts を Orchestrator が所有・巡回) で実行、無ければ直接ループ (Mode=Direct)。
 → `<|"Mode", "Artifact", "ProbeRuns", "PinnedFacts", "Constraints", "ProbePassRate", "AllPass", "Iterations", "ErrorBookEntries"|>` (Orchestrator 時は WorkflowId/RunStatus も)
 Options: "Probes" -> {}, "CompileFn" -> Automatic (SourceVaultQueryLocalLLM), "EvaluateFn" -> Automatic, "LLMFn" -> Automatic, "MaxIterations" -> 2, "TargetURI" -> Missing, "UseOrchestrator" -> Automatic
 
 ## 非同期ジョブ API
 
 ### SourceVaultSubmitReasoningRetrieve[query, opts]
-reasoning retrieval を ClaudeOrchestrator に非同期投入し即座に返す (FE 非ブロック)。"AsyncLLM"->True で assess の k sampling を URLSubmit で非同期化 (AwaitingLLM 機構)、HTTP 飛行中はカーネルを空ける=真の非ブロック。要 [ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator)。
+reasoning retrieval を ClaudeOrchestrator に非同期投入し即座に返す (FE 非ブロック)。共有 ScheduledTask が背後で 1 step ずつ駆動。SourceVaultJobStatus/JobResult/AwaitJob で進捗・結果取得。"AsyncLLM"->True で assess の k sampling を URLSubmit で非同期化 (AwaitingLLM 機構)、HTTP 飛行中はカーネルを空ける=真の非ブロック (step 中も poll 可)。要 [ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator)。
 → `<|"WorkflowId", "Kind", "Mode", "Status"|>`
-Options: SourceVaultReasoningRetrieve と同じ + "MaxWaitSeconds" -> 3600, "AsyncLLM" -> False, "SubmitFn" -> Automatic, "Persist" -> False (True で投入時に SourceVaultPersistJob=カーネル跨ぎ復元可能に)
+Options: SourceVaultReasoningRetrieve と同じ + "MaxWaitSeconds" -> 3600, "AsyncLLM" -> False, "SubmitFn" -> Automatic (submit 関数注入・テスト用), "Persist" -> False (True で投入時に SourceVaultPersistJob=カーネル跨ぎ復元可能に)
 
 ### SourceVaultSubmitWikiCompileRefine[source, opts]
-WiCER compile-refine を ClaudeOrchestrator に非同期投入し即座に返す。"AsyncLLM"->True で compile を URLSubmit で非同期化 (AwaitingLLM)。要 ClaudeOrchestrator。
+WiCER compile-refine を ClaudeOrchestrator に非同期投入し即座に返す。"AsyncLLM"->True で compile を URLSubmit で非同期化 (AwaitingLLM)。"SubmitFn" で submit 関数注入 (テスト)。要 ClaudeOrchestrator。
 → `<|"WorkflowId", "Kind", "Mode", "Status"|>`
 Options: SourceVaultRunWikiCompileRefine と同じ + "MaxWaitSeconds" -> 3600, "AsyncLLM" -> False, "SubmitFn" -> Automatic, "Temperature" -> 0.7, "Persist" -> False
 
@@ -565,7 +566,8 @@ Options: "PollInterval" -> Automatic, "MaxWait" -> Automatic
 async job を snapshot にディスク永続化し、カーネル再起動を跨いで復元する。ClaudeAsyncJobInfo は snapshot 対象外ゆえ、復元ジョブの完了判定・結果抽出は workflow の marking (終端 place) 由来=closure 非依存。完了済みジョブは restore 後に結果をそのまま取り出せる。復元は新 WorkflowId を発行し mining registry に再登録する。
 
 ### $SourceVaultMiningJobDir
-永続化 snapshot の保存先 (既定 Automatic = `<CoreRoot>/mining-jobs`)。
+型: String | Automatic, 初期値: Automatic
+永続化 snapshot の保存先 (Automatic = `<CoreRoot>/mining-jobs`)。
 
 ### SourceVaultPersistJob[wid]
 ジョブの workflow marking + mining context を snapshot に永続化する。`SourceVaultSubmit...[..., "Persist" -> True]` で投入時に自動呼び出しも可。

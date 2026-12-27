@@ -1971,8 +1971,11 @@ iSVEGLocalLLMKey[url_String] :=
           NBAccess`PrivacySpec -> <|"AccessLevel" -> 1.0|>], $Failed], $Failed];
     If[StringQ[k] && k =!= "", k, "lm-studio"]];
 
+(* "Model" は要求に書く名前 = 答えるモデル (SourceVault.wl の iSVLocalWithAnsweringModel)。
+   どのモデルが答えるかをサーバの一覧で確かめられなかったときは "Confirmed" -> False。
+   2026-12-27: 以前の空の名前の検出は API キーを付けずに /v1/models を引いていた (401 で空のまま) *)
 iSVEGResolveLocalLLM[] :=
-  Module[{model = "", url = "http://127.0.0.1:1234/v1/chat/completions", pm},
+  Module[{model = "", url = "http://127.0.0.1:1234/v1/chat/completions", pm, llm},
     pm = Quiet@Check[ClaudeCode`$ClaudePrivateModel, $Failed];
     If[ListQ[pm] && Length[pm] >= 2 && StringQ[pm[[2]]], model = pm[[2]]];
     If[ListQ[pm] && Length[pm] >= 3 && StringQ[pm[[3]]],
@@ -1980,15 +1983,9 @@ iSVEGResolveLocalLLM[] :=
         Which[StringEndsQ[u, "/v1/chat/completions"], u,
           StringEndsQ[u, "/"], u <> "v1/chat/completions",
           True, u <> "/v1/chat/completions"]]];
-    If[model === "",
-      Module[{base = StringReplace[url, "/v1/chat/completions" -> "/v1/models"], r, j},
-        r = Quiet@Check[URLRead[HTTPRequest[base], TimeConstraint -> 10], $Failed];
-        If[MatchQ[r, _HTTPResponse] && r["StatusCode"] === 200,
-          j = iSVEGParseJSONBytes[Quiet@Check[r["BodyByteArray"], $Failed]];
-          If[AssociationQ[j] && ListQ[Lookup[j, "data", $Failed]] && Length[j["data"]] > 0,
-            model = Quiet@Check[j["data"][[1]]["id"], ""];
-            If[! StringQ[model], model = ""]]]]];
-    <|"URL" -> url, "Model" -> model, "Provider" -> iSVLocalProviderOf[pm]|>];
+    llm = <|"URL" -> url, "Model" -> model, "Provider" -> iSVLocalProviderOf[pm]|>;
+    If[Length[DownValues[iSVLocalWithAnsweringModel]] > 0,
+      iSVLocalWithAnsweringModel[llm, iSVEGLocalLLMKey], Append[llm, "Confirmed" -> False]]];
 
 If[! ValueQ[$iSVEGLastAccessDenial], $iSVEGLastAccessDenial = None];
 (* 直前のローカル LLM 呼び出しが答えを返さなかった理由 (None = 答えあり)。
@@ -2002,7 +1999,10 @@ If[! ValueQ[$iSVEGLastLocalLLMFailure], $iSVEGLastLocalLLMFailure = None];
    11-11 の実測 (試験用の文章): effort "none" は 300 s を超え、/no_think は推論 2,044 トークン・141 s。
    ChatML を自分で組み、/v1/completions に空の <think></think> を先読みとして渡すと
    思考なしで答える: 同じ文章で 8.4 s・151 トークン。maildb (iSVMDChatMLNoThink) と同じ方式。
-   Automatic = 文字だけの messages で、モデル名に qwen を含む (または不明) とき。
+   Automatic = 文字だけの messages で、答えるモデルが Qwen 系だと確かめられたときだけ。
+   (2026-12-27: 以前は名前が不明のときも使い、名前も設定の値のまま見ていた。LM Studio は空の名前や手元に無い名前に
+   ロード中のモデルで答えるので、Muse Glimmer に ChatML が届くことがあった。"Model" には iSVEGResolveLocalLLM が
+   答えるモデルを入れる。ほかのモデルは chat で送り、claudecode の呼び出しプロファイルを当てる。)
    画像を送る vision は /v1/completions に載らないので chat のまま (思考は止まらない)。 *)
 If[! ValueQ[$iSVEGLLMNoThinkPrefill], $iSVEGLLMNoThinkPrefill = Automatic];
 If[! ValueQ[$iSVEGLLMMaxTokens], $iSVEGLLMMaxTokens = 2048];
@@ -2012,12 +2012,16 @@ iSVEGTextOnlyMessagesQ[messages_List] :=
     AllTrue[messages, AssociationQ[#] && StringQ[Lookup[#, "content", Missing[]]] &];
 iSVEGTextOnlyMessagesQ[_] := False;
 
-iSVEGPrefillApplicableQ[model_String, messages_] :=
+iSVEGPrefillApplicableQ[model_String, messages_, confirmed_: True] :=
   iSVEGTextOnlyMessagesQ[messages] &&
     Switch[$iSVEGLLMNoThinkPrefill,
       True, True,
       False, False,
-      _, model === "" || StringContainsQ[model, "qwen", IgnoreCase -> True]];
+      _, TrueQ[confirmed] && StringContainsQ[model, "qwen", IgnoreCase -> True]];
+
+(* モデルの流儀 (呼び出しプロファイル、SourceVault.wl)。SourceVault.wl が無ければ本文はそのまま *)
+iSVEGChatBody[body_Association] :=
+  If[Length[DownValues[iSVLocalModelCallBody]] > 0, iSVLocalModelCallBody[body], body];
 
 (* 文書の本文に ChatML の区切り (<|im_start|> 等) が入っていると、生の prompt では
    ターンの境界として読まれ、文書側から指示を差し込める。区切りの形の文字列は消す。 *)
@@ -2034,12 +2038,13 @@ iSVEGChatMLNoThink[messages_List] :=
 iSVEGCompletionsURL[url_String] :=
   StringReplace[url, "/v1/chat/completions" ~~ EndOfString -> "/v1/completions"];
 
-(* 送る中身と送り先の種類。"Endpoint" -> Automatic は先読みが使えれば completions。 *)
-Options[iSVEGBuildLocalLLMRequest] = {"Endpoint" -> Automatic};
+(* 送る中身と送り先の種類。"Endpoint" -> Automatic は先読みが使えれば completions。
+   "Confirmed" -> False (答えるモデルが分からない) なら先読みは使わない。 *)
+Options[iSVEGBuildLocalLLMRequest] = {"Endpoint" -> Automatic, "Confirmed" -> True};
 iSVEGBuildLocalLLMRequest[messages_List, model_String, OptionsPattern[]] :=
   Module[{ep = OptionValue["Endpoint"], modelPart},
     If[ep === Automatic,
-      ep = If[iSVEGPrefillApplicableQ[model, messages], "completions", "chat"]];
+      ep = If[iSVEGPrefillApplicableQ[model, messages, OptionValue["Confirmed"]], "completions", "chat"]];
     modelPart = If[model =!= "", <|"model" -> model|>, <||>];
     <|"Endpoint" -> ep,
       "Request" -> If[ep === "completions",
@@ -2047,8 +2052,8 @@ iSVEGBuildLocalLLMRequest[messages_List, model_String, OptionsPattern[]] :=
           "max_tokens" -> If[IntegerQ[$iSVEGLLMMaxTokens] && $iSVEGLLMMaxTokens > 0,
             $iSVEGLLMMaxTokens, 2048],
           "stop" -> {"<|im_end|>"}, "temperature" -> 0.2, "stream" -> False|>, modelPart],
-        Join[<|"messages" -> messages, "temperature" -> 0.2, "stream" -> False,
-          "chat_template_kwargs" -> <|"enable_thinking" -> False|>|>, modelPart]]|>];
+        iSVEGChatBody[Join[<|"messages" -> messages, "temperature" -> 0.2, "stream" -> False,
+          "chat_template_kwargs" -> <|"enable_thinking" -> False|>|>, modelPart]]]|>];
 
 (* URLRead の結果と経過秒から、答えが来なかった理由を決める (None = 200)。
    TimeConstraint 切れは URLRead が $Failed / Failure を返すだけで種類を言わないので、
@@ -2100,6 +2105,11 @@ iSVEGLocalLLMPost[url_String, reqData_Association, endpoint_String, timeout_] :=
     If[! AssociationQ[json],
       Return[<|"Text" -> "",
         "Failure" -> <|"Kind" -> "BadJSON", "Seconds" -> Round[elapsed, 0.1]|>|>]];
+    (* 先読みの要求に Qwen 系でないモデルが答えた: 書式の合わない入力への答えなので捨てる *)
+    If[endpoint === "completions" && $iSVEGLLMNoThinkPrefill =!= True &&
+        TrueQ[iSVLocalForeignAnswerQ[json, Lookup[reqData, "model", ""]]],
+      Return[<|"Text" -> "", "Failure" -> <|"Kind" -> "ForeignModel", "Model" -> json["model"],
+        "Seconds" -> Round[elapsed, 0.1]|>|>]];
     text = iSVEGAnswerText[json, endpoint];
     If[StringTrim[text] === "",
       <|"Text" -> "", "Failure" -> <|"Kind" -> "EmptyAnswer", "Seconds" -> Round[elapsed, 0.1],
@@ -2107,7 +2117,7 @@ iSVEGLocalLLMPost[url_String, reqData_Association, endpoint_String, timeout_] :=
       <|"Text" -> text, "Failure" -> None|>]];
 
 (* OpenAI 互換のローカル LLM (テキスト/vision 共通)。messages は最終形を受け取る。
-   文字だけなら /v1/completions + 思考なしの先読み、画像を含めば chat.completions。
+   文字だけで Qwen 系なら /v1/completions + 思考なしの先読み、画像を含むかほかのモデルなら chat.completions。
    答えが無かった理由は $iSVEGLastLocalLLMFailure に残す (要約の Reason に出す)。 *)
 iSVEGQueryLocalLLMMessages[messages_List, timeout_] :=
   Module[{llm = iSVEGResolveLocalLLM[], built, r},
@@ -2116,7 +2126,7 @@ iSVEGQueryLocalLLMMessages[messages_List, timeout_] :=
        送信先の上限を確かめる。止めた理由は $iSVEGLastAccessDenial に残し、要約の Reason に出す。 *)
     $iSVEGLastAccessDenial = iSVLocalLLMAccessDenial[llm, 1.0];
     If[FailureQ[$iSVEGLastAccessDenial], Return[""]];
-    built = iSVEGBuildLocalLLMRequest[messages, llm["Model"]];
+    built = iSVEGBuildLocalLLMRequest[messages, llm["Model"], "Confirmed" -> Lookup[llm, "Confirmed", True]];
     (* 1H-S boundary gate(text/vision 共通の最終境界。capbroker 不在は fail-open) *)
     If[TrueQ[SourceVault`SourceVaultLLMBoundarySelfGateRefusedQ["eagle:iSVEGQueryLocalLLMMessages",
         <|"Provider" -> "openai-compat", "Model" -> llm["Model"], "Deployment" -> llm["URL"],
@@ -2125,11 +2135,13 @@ iSVEGQueryLocalLLMMessages[messages_List, timeout_] :=
     r = If[built["Endpoint"] === "completions",
       iSVEGLocalLLMPost[iSVEGCompletionsURL[llm["URL"]], built["Request"], "completions", timeout],
       iSVEGLocalLLMPost[llm["URL"], built["Request"], "chat", timeout]];
-    (* 先読みが通らない (/v1/completions が無いサーバー・空の答え) ときは chat で 1 回やり直す。
+    (* 先読みが通らない (/v1/completions が無いサーバー・空の答え・別のモデルが答えた) ときは chat で 1 回やり直す。
        時間切れはやり直さない (待ち時間を倍にしない)。 *)
     If[built["Endpoint"] === "completions" && r["Text"] === "" &&
        Lookup[Replace[r["Failure"], Except[_Association] -> <||>], "Kind", ""] =!= "Timeout",
-      built = iSVEGBuildLocalLLMRequest[messages, llm["Model"], "Endpoint" -> "chat"];
+      built = iSVEGBuildLocalLLMRequest[messages,
+        If[AssociationQ[r["Failure"]], Lookup[r["Failure"], "Model", llm["Model"]], llm["Model"]],
+        "Endpoint" -> "chat"];
       r = iSVEGLocalLLMPost[llm["URL"], built["Request"], "chat", timeout]];
     $iSVEGLastLocalLLMFailure = If[AssociationQ[r["Failure"]],
       Append[r["Failure"], "Endpoint" -> built["Endpoint"]], None];
@@ -3253,13 +3265,19 @@ iSVEGPaperNBCell[id_String, ext_String, currentLibQ_, libSpec_String, ff_] :=
             "翻訳ノートブックの生成は現在の Eagle ライブラリの PDF だけです。" <>
               "SourceVaultEagleSetLibrary[\"" <> libSpec <> "\"] で切り替えてから一覧を出し直してください。"]]]];
 
+(* 「スライドNB」欄 (SourceVault_slideproject.wl)。PDF だけ。作る ＋ は翻訳NB と同じく現在のライブラリの item だけ *)
+iSVEGSlideNBReadyQ[] := Length[DownValues[SourceVault`SourceVaultSlideNotebookCell]] > 0;
+iSVEGSlideNBCell[id_String, ext_String, currentLibQ_] :=
+  If[ToLowerCase[ext] =!= "pdf", "",
+    Quiet@Check[SourceVault`SourceVaultSlideNotebookCell[iSVEGObjectURI[id], "Make" -> TrueQ[currentLibQ], "FontFamily" -> iSVEGFont[]], ""]];
+
 Options[SourceVaultEagleFolderView] = {"Library" -> Automatic, "Recursive" -> False,
   "Where" -> All, "SortBy" -> "Added", "SortOrder" -> "Desc",
   "Limit" -> 200, "IncludeDeleted" -> False, "ShowExif" -> False};
 SourceVaultEagleFolderView[folderSpec_, OptionsPattern[]] :=
   Module[{lib = iSVEGLib[OptionValue["Library"]], libSpec, f, items, recs, total,
       pred = OptionValue["Where"], ff, cols, header, body, showExif, grid,
-      showNB, currentLibQ},
+      showNB, showSlide, currentLibQ},
     If[! StringQ[lib],
       Return[Style["Eagle ライブラリが未登録です。", "Text"]]];
     (* 開くボタンには絶対パスでなく可搬な登録名を焼く (別 PC でも解決) *)
@@ -3288,11 +3306,14 @@ SourceVaultEagleFolderView[folderSpec_, OptionsPattern[]] :=
     (* 翻訳NB 列は PDF を含む表だけ (写真フォルダ等に空の列を足さない) *)
     showNB = iSVEGPaperNBReadyQ[] &&
       AnyTrue[recs, ToLowerCase[ToString@Lookup[#, "Ext", ""]] === "pdf" &];
+    showSlide = iSVEGSlideNBReadyQ[] &&
+      AnyTrue[recs, ToLowerCase[ToString@Lookup[#, "Ext", ""]] === "pdf" &];
     currentLibQ = With[{cur = iSVEGLib[Automatic]},
       StringQ[cur] && iSVEGNormPath[cur] === iSVEGNormPath[lib]];
     cols = Join[{"ファイル", "★", "解像度", "サイズ", "追加日", "作成日", "変更日",
         "タグ", "サマリー"},
       If[showNB, {"翻訳NB"}, {}],
+      If[showSlide, {"スライドNB"}, {}],
       If[showExif, {"カメラ", "撮影日"}, {}]];
     body = Function[r,
       Join[
@@ -3324,6 +3345,8 @@ SourceVaultEagleFolderView[folderSpec_, OptionsPattern[]] :=
              ""]]},
         If[showNB,
           {iSVEGPaperNBCell[r["Id"], ToString@Lookup[r, "Ext", ""], currentLibQ, libSpec, ff]}, {}],
+        If[showSlide,
+          {iSVEGSlideNBCell[r["Id"], ToString@Lookup[r, "Ext", ""], currentLibQ]}, {}],
         If[showExif,
           {With[{cm = r["CameraModel"]}, If[StringQ[cm], cm, ""]],
            iSVEGRecDateStr[r["TakenAt"]]}, {}]]] /@ recs;
@@ -3400,7 +3423,8 @@ iSVEGActRow[id_String, lsp_String] :=
       Appearance -> "Frameless", Method -> "Queued"], "サマリー表示"]}];
 
 (* PDF には 4 つ目のボタン「訳」= 翻訳ノートブック (SourceVault_papernb.wl)。$Language の訳が登録済みなら開く、無ければ
-   生成 (item の実効 PL を継承)。ボタンには正準 URI だけを焼く。登録簿が無ければ出さない *)
+   生成 (item の実効 PL を継承)。ボタンには正準 URI だけを焼く。登録簿が無ければ出さない。
+   その隣の「ス」は解説スライドのノートブック (SourceVault_slideproject.wl。あれば太字で開く、無ければ作る) *)
 iSVEGActRow[id_String, lsp_String, ext_String] := Module[{uri = iSVEGObjectURI[id], reg, base},
   base = {
     Tooltip[Button["\:25b6", SourceVaultEagleOpenItem[id, "Library" -> lsp],
@@ -3410,9 +3434,9 @@ iSVEGActRow[id_String, lsp_String, ext_String] := Module[{uri = iSVEGObjectURI[i
     Tooltip[Button["\:2630", SourceVaultEagleShowSummary[id],
       Appearance -> "Frameless", Method -> "Queued"], "サマリー表示"]};
   If[ToLowerCase[ext] =!= "pdf" || Length[DownValues[SourceVault`SourceVaultPaperNotebook]] === 0,
-    Return[iSVEGActionRow[base]]];
+    Return[iSVEGActionRow[Append[base, iSVEGSlideNBAct[uri, ext]]]]];
   reg = Quiet @ Check[SourceVault`SourceVaultPaperNotebook[uri, "Language" -> $Language], $Failed];
-  iSVEGActionRow[Append[base,
+  iSVEGActionRow[Join[base, {
     If[StringQ[reg],
       With[{u = uri},
         Tooltip[Button[Style["訳", Bold], SourceVault`SourceVaultOpenPaperNotebook[u],
@@ -3420,7 +3444,11 @@ iSVEGActRow[id_String, lsp_String, ext_String] := Module[{uri = iSVEGObjectURI[i
       With[{u = uri},
         Tooltip[Button["訳", SourceVault`SourceVaultMakePaperNotebook[u, "Interactive" -> True],
           Appearance -> "Frameless", Method -> "Queued"],
-          "DocImportPaper で翻訳ノートブック (" <> ToString[$Language] <> " へ。原文が同じ言語なら構造化だけ) を生成して登録 (item の実効 PL を継承)"]]]]]];
+          "DocImportPaper で翻訳ノートブック (" <> ToString[$Language] <> " へ。原文が同じ言語なら構造化だけ) を生成して登録 (item の実効 PL を継承)"]]],
+    iSVEGSlideNBAct[uri, ext]}]]];
+iSVEGSlideNBAct[uri_String, ext_String] :=
+  If[ToLowerCase[ext] === "pdf" && iSVEGSlideNBReadyQ[],
+    Quiet@Check[SourceVault`SourceVaultSlideNotebookCell[uri, "Compact" -> True, "FontFamily" -> iSVEGFont[]], ""], ""];
 
 iSVEGActDisplay[x_, ___] := Replace[x, {
   iSVEGAct[id_, lsp_, ext_] :> iSVEGActRow[id, lsp, ToString[ext]],

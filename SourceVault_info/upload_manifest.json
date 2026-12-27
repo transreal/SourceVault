@@ -55,6 +55,7 @@
 		"SourceVault_knowledgegraph.wl",
 		"SourceVault_papernb.wl",
 		"SourceVault_oapdf.wl",
+		"SourceVault_slideproject.wl",
 		"SourceVault_webguard.wl",
 		"SourceVault_atrest.wl",
 		"SourceVault_integrityview.wl",
@@ -65,7 +66,10 @@
 		"SourceVault_taskdates.wl",
 		"SourceVault_ownerkey.wl",
 		"SourceVault_nbenc.wl",
-		"SourceVault_nbindex.wl"
+		"SourceVault_nbindex.wl",
+		"SourceVault_thekgadapters.wl",
+		"SourceVault_thekgengine.wl",
+		"SourceVault_thekg.wl"
 	],
 	"directories":[
 		"SourceVault_info",

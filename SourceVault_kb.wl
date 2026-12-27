@@ -688,7 +688,16 @@ SourceVaultKBIngestPDFCollection[kbId_String, collection_String, OptionsPattern[
     Quiet @ Check[SourceVault`SourceVaultSearchGroupSpec[group], $Failed], $Failed];
   pl = OptionValue["PrivacyLevel"];
   If[pl === Automatic,
-    pl = If[AssociationQ[groupSpec], Lookup[groupSpec, "AssignPrivacyLevel", 0.3], 0.3]];
+    pl = If[AssociationQ[groupSpec], Lookup[groupSpec, "AssignPrivacyLevel", 0.3], 0.3];
+    (* 2026-12-26: 取り込む文書のどれかが group の値より秘匿なら、そちらに合わせる。秘匿度の分からない文書は 1.0。
+       KB の値は出所ごとに一つなので、秘匿の PDF は "Docs" で分けて別の SourceId に取り込む。 *)
+    Module[{priv, own},
+      priv = Merge[(Lookup[#, "docId", ""] -> With[{p = Lookup[#, "privacy", 1.0]}, If[NumericQ[p], p, 1.0]]) & /@
+        If[ListQ[docs], docs, {}], Max];
+      own = Max[Lookup[priv, DeleteDuplicates[Lookup[#, "docId", ""] & /@ chunks], 1.0], 0];
+      If[TrueQ[own > pl],
+        If[verbose, Print["[KB ingest] 秘匿度の高い PDF があるので、PrivacyLevel を " <> ToString[pl] <> " から " <> ToString[own] <> " に上げます。"]];
+        pl = own]]];
   docTitle = Association[
     (Lookup[#, "docId", ""] -> Lookup[#, "title", ""]) & /@ If[ListQ[docs], docs, {}]];
   sourceId = Replace[OptionValue["SourceId"], Automatic :> "pdf-" <> collection <>

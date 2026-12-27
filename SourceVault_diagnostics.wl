@@ -297,7 +297,8 @@ it never evaluates cloud message content. A caller may, on WakeupRequested, run 
 its own local tick and reset the flag.";
 
 SourceVaultDiagnosticsRegisterProbe::usage =
-  "SourceVaultDiagnosticsRegisterProbe[id_String, probeFn_] registers a producer \
+  "SourceVaultDiagnosticsRegisterProbe[id_String, probeFn_] (or [id, probeFn, stepFn]: \
+stepFn[seconds] is the same probe in short turns for the background tick, Missing[\"Continue\"] until done) registers a producer \
 health probe under id. probeFn is called (0-arg) by SourceVaultSystemDoctor and \
 must return either a health string, an Association with a \"Health\" key, or an \
 Association of component-name -> <|\"Health\"->...|>. Re-registering an id \
@@ -633,7 +634,14 @@ If[!ValueQ[$iSVDiagMailConfigLoaded], $iSVDiagMailConfigLoaded = False];
 If[!ValueQ[$iSVDiagDedupWindowSeconds], $iSVDiagDedupWindowSeconds = 1800];
 
 SourceVaultDiagnosticsRegisterProbe[id_String, probeFn_] :=
-  ($iSVDiagProbes[id] = probeFn; id);
+  ($iSVDiagProbes[id] = probeFn;
+   $iSVDiagProbeSteppers = KeyDrop[$iSVDiagProbeSteppers, id]; id);
+(* stepFn[secs] (2026-12-24, optional): the same probe in turns of about secs seconds, for the incremental tick. It returns
+   Missing["Continue"] until it is done, then what probeFn[] returns. *)
+SourceVaultDiagnosticsRegisterProbe[id_String, probeFn_, stepFn_] :=
+  (SourceVaultDiagnosticsRegisterProbe[id, probeFn];
+   $iSVDiagProbeSteppers[id] = stepFn; id);
+If[!AssociationQ[$iSVDiagProbeSteppers], $iSVDiagProbeSteppers = <||>];
 
 SourceVaultDiagnosticsListProbes[] := Keys[$iSVDiagProbes];
 
@@ -704,6 +712,14 @@ iSVDiagRunRegisteredProbes[] :=
   Module[{out = <||>},
     KeyValueMap[
       Function[{id, fn},
+        out = Join[out,
+          (* 2026-12-24: the incremental tick has already run it (one or a few probes per turn) *)
+          If[AssociationQ[$iSVDiagPrepared] && AssociationQ[Lookup[$iSVDiagPrepared, id, None]],
+            $iSVDiagPrepared[id], iSVDiagRunProbe[id, fn]]]],
+      $iSVDiagProbes];
+    out];
+$iSVDiagPrepared = None;
+iSVDiagRunProbe[id_, fn_] :=
         Module[{res, returned = False},
           (* defensive against message / $Failed / Abort / Throw / timeout:
              Quiet (messages), CheckAbort (Abort), TimeConstrained (slow) and two
@@ -718,7 +734,6 @@ iSVDiagRunRegisteredProbes[] :=
             $iSVDiagProbeAborted];
           If[!returned && res =!= $iSVDiagProbeAborted,
             res = iSVDiagProbeThrown[res, None]];
-          out = Join[out,
             Which[
               res === $iSVDiagProbeTimeout,
                 iSVDiagProbeFault[id, "ProbeTimeout", <|"TimeoutSeconds" -> 15|>],
@@ -730,9 +745,7 @@ iSVDiagRunRegisteredProbes[] :=
               res === $Failed,
                 iSVDiagProbeFault[id, "ProbeError", iSVDiagGot[res]],
               True,
-                iSVDiagNormalizeProbeResult[id, res]]]]],
-      $iSVDiagProbes];
-    out];
+                iSVDiagNormalizeProbeResult[id, res]]];
 
 (* ------------------------------------------------------------
    System-symbol shadow probe (2026-08-18).
@@ -1700,7 +1713,9 @@ SourceVaultSystemDoctor[opts : OptionsPattern[]] :=
         "Recommendation" -> "Topology probe skipped (lightweight)."|>];
     poolHealth = iSVDiagLicensePoolHealth[lic, reclaim];
     recl = Lookup[reclaim, "ReclaimableMCPKernels", 0];
-    svcDetail = iSVDiagCall["SourceVault`SourceVaultServiceHealthDetail", "sourcevault"];
+    svcDetail = If[AssociationQ[$iSVDiagPrepared] && KeyExistsQ[$iSVDiagPrepared, $iSVDiagServiceStep],
+      $iSVDiagPrepared[$iSVDiagServiceStep],
+      iSVDiagCall["SourceVault`SourceVaultServiceHealthDetail", "sourcevault"]];
     svc = iSVDiagServiceHealthComponents[<|"sourcevault" -> svcDetail|>];
     registered = iSVDiagRunRegisteredProbes[];
     (* core components first; registered producer probes do not silently
@@ -2438,18 +2453,88 @@ iSVDiagWarnFromDoctor[doctor_Association] :=
     If[$iSVDiagWarnState =!= before, Quiet @ iSVDiagWarnStateSave[]];
     out];
 
-Options[SourceVaultDiagnosticsTick] = {"IntervalSeconds" -> 60, "Force" -> False};
+(* ------------------------------------------------------------
+   Incremental round (2026-12-24). The tick runs in the front-end kernel and
+   ran all probes in one go: 5-12 s without a break every 5 minutes (up to
+   27 s; TaskDates alone walks every notebook of $onWork, about 3 s), and a
+   synchronous Dynamic that waited longer than 5 s meanwhile gave the
+   "abandon the dynamic evaluation" dialog. With "Incremental" -> True (the
+   auto-started tick) one turn of the shared tick runs probes for about
+   $iSVDiagStepSeconds and returns "Probing"; when all are done, the next
+   turn writes the heartbeat from the collected results. A probe that takes
+   long is asked less often (600 times its own duration, at most 30 min) and
+   its last result is used in between. A direct call (SystemDoctor, "Force",
+   the default options) still runs everything at once and fresh.
+   ------------------------------------------------------------ *)
+$iSVDiagStepSeconds = 0.4;
+$iSVDiagServiceStep = "#service";
+$iSVDiagSlowProbeSeconds = 0.5;
+$iSVDiagSlowProbeMaxAge = 1800;
+If[!ValueQ[$iSVDiagRound], $iSVDiagRound = None];
+If[!AssociationQ[$iSVDiagProbeLast], $iSVDiagProbeLast = <||>];
+$iSVDiagStepperMaxTurns = 600;   (* a stepper that never finishes: then the whole probe runs at once (with its 15 s limit) *)
+iSVDiagStepValue[id_] := Module[{now = AbsoluteTime[], c = Lookup[$iSVDiagProbeLast, id, None], t, v, turns, step},
+  If[AssociationQ[c] && c["Seconds"] > $iSVDiagSlowProbeSeconds &&
+      0 <= now - c["At"] < Min[$iSVDiagSlowProbeMaxAge, 600 c["Seconds"]], Return[c["Value"]]];
+  turns = Lookup[Lookup[$iSVDiagRound, "Turns", <||>], id, {0, 0.}];
+  step = If[turns[[1]] < $iSVDiagStepperMaxTurns, Lookup[$iSVDiagProbeSteppers, id, None], None];
+  {t, v} = AbsoluteTiming[Which[
+    id === $iSVDiagServiceStep,
+      (* without waiting for the Pong of the service (up to 10 s) when the service manager can do that *)
+      With[{f = "SourceVault`ServiceManagerPrivate`iSMHealthDetailStep"},
+        With[{r = iSVDiagCall[If[turns[[1]] < $iSVDiagStepperMaxTurns && iSVDiagSymbolExistsQ[f], f, "SourceVault`SourceVaultServiceHealthDetail"], "sourcevault"]},
+          If[r === Missing["Continue"], $iSVDiagContinue, r]]],
+    ! KeyExistsQ[$iSVDiagProbes, id], <||>,
+    step =!= None,
+      With[{r = iSVDiagRunProbe[id, Function[With[{x = step[$iSVDiagStepSeconds]},
+          If[x === Missing["Continue"], <|"Health" -> "OK", "SVDiagContinue" -> True|>, x]]]]},
+        If[TrueQ[Lookup[Lookup[Lookup[r, id, <||>], "Detail", <||>], "SVDiagContinue", False]], $iSVDiagContinue, r]],
+    True, iSVDiagRunProbe[id, $iSVDiagProbes[id]]]];
+  If[v === $iSVDiagContinue,
+    $iSVDiagRound["Turns"] = Append[Lookup[$iSVDiagRound, "Turns", <||>], id -> turns + {1, t}];
+    Return[v]];
+  t += turns[[2]];   (* the age limit below counts the whole probe *)
+  (* the service state is always asked again; only the registered probes are reused *)
+  If[id =!= $iSVDiagServiceStep, $iSVDiagProbeLast[id] = <|"Seconds" -> t, "At" -> now, "Value" -> v|>];
+  v];
+(* one turn: True when every result of the round has been collected *)
+iSVDiagRoundStep[] := Module[{t0 = AbsoluteTime[], pend, id},
+  If[!AssociationQ[$iSVDiagRound],
+    $iSVDiagRound = <|"Started" -> t0, "Pending" -> Append[Keys[$iSVDiagProbes], $iSVDiagServiceStep], "Results" -> <||>|>];
+  pend = $iSVDiagRound["Pending"];
+  If[pend === {}, Return[True]];
+  While[pend =!= {} && AbsoluteTime[] - t0 < $iSVDiagStepSeconds,
+    id = First[pend]; pend = Rest[pend];
+    (* taken off the list before it runs: a probe that never returns cannot block the round *)
+    $iSVDiagRound["Pending"] = pend;
+    With[{v = iSVDiagStepValue[id]},
+      If[v === $iSVDiagContinue,
+        (* a probe in turns: the rest of it comes first in the next turn of the tick *)
+        $iSVDiagRound["Pending"] = Prepend[pend, id]; Return[False],
+        $iSVDiagRound["Results"] = Append[$iSVDiagRound["Results"], id -> v]]]];
+  False];
+
+Options[SourceVaultDiagnosticsTick] = {"IntervalSeconds" -> 60, "Force" -> False, "Incremental" -> False};
 SourceVaultDiagnosticsTick[opts : OptionsPattern[]] :=
-  Module[{now = AbsoluteTime[], interval, last, stale, hb, status},
+  Module[{now = AbsoluteTime[], interval, last, stale, hb, status, prepared = None},
     interval = OptionValue["IntervalSeconds"];
     last = $iSVDiagLastTickTime;
+    If[TrueQ[OptionValue["Incremental"]] && !TrueQ[OptionValue["Force"]],
+      If[!AssociationQ[$iSVDiagRound] && NumberQ[last] && (now - last) < interval,
+        Return[<|"Status" -> "Throttled", "SinceLastSeconds" -> (now - last)|>]];
+      If[!AssociationQ[$iSVDiagRound], $iSVDiagLastTickTime = now];
+      If[!TrueQ[iSVDiagRoundStep[]],
+        Return[<|"Status" -> "Probing", "Pending" -> Length[$iSVDiagRound["Pending"]]|>]];
+      prepared = $iSVDiagRound["Results"];
+      $iSVDiagRound = None;
+      last = Missing["RoundDone"]];
     (* throttle: the shared tick fires every few seconds; do the body
        at most once per interval. *)
     If[!TrueQ[OptionValue["Force"]] && NumberQ[last] && (now - last) < interval,
       Return[<|"Status" -> "Throttled", "SinceLastSeconds" -> (now - last)|>]];
-    $iSVDiagLastTickTime = now;
-    hb = Quiet @ Check[
-      SourceVaultDiagnosticsMachineHeartbeat["IncludeTopology" -> False], $Failed];
+    If[prepared === None, $iSVDiagLastTickTime = now];
+    hb = Block[{$iSVDiagPrepared = prepared}, Quiet @ Check[
+      SourceVaultDiagnosticsMachineHeartbeat["IncludeTopology" -> False], $Failed]];
     (* 2026-10-02: escalate watched components (log coverage, Codex) *)
     If[AssociationQ[hb], Quiet @ Check[iSVDiagWarnFromDoctor[hb], Null]];
     (* stray stream release (weak coupling: core 不在なら no-op)。Abort/打ち切りで
@@ -2499,7 +2584,8 @@ SourceVaultDiagnosticsTick[opts : OptionsPattern[]] :=
    request when the owner opened a notebook and froze FE + kernel (strixhalo128 15:06). *)
 iSVDiagTickDueQ[interval_] :=
   Module[{last = $iSVDiagLastTickTime},
-    ! (NumberQ[last] && NumericQ[interval] && (AbsoluteTime[] - last) < interval)];
+    (* 2026-12-24: a round in progress goes on in the next turn *)
+    AssociationQ[$iSVDiagRound] || ! (NumberQ[last] && NumericQ[interval] && (AbsoluteTime[] - last) < interval)];
 
 (* resolve a claudecode polling-base symbol by name, weakly (no intern) *)
 iSVDiagClaudeSym[base_String] :=
@@ -2515,7 +2601,7 @@ SourceVaultDiagnosticsStartTick[opts : OptionsPattern[]] :=
         "Note" -> "Shared polling base unavailable; tick not registered."|>]];
     Quiet @ Check[
       reg[$iSVDiagTickKey,
-        Function[Null, SourceVaultDiagnosticsTick["IntervalSeconds" -> interval]],
+        Function[Null, SourceVaultDiagnosticsTick["IntervalSeconds" -> interval, "Incremental" -> True]],
         "Phase" -> "SourceVaultDiagnostics",
         "Caller" -> "SourceVaultDiagnostics",
         "Priority" -> 1,
@@ -3084,7 +3170,170 @@ iSVDocComponentAction[name_String, ff_] := Switch[name,
   "Instructions",
     Button[Style[iSVDocL["監査・受入", "Audit…"], 10, FontFamily -> ff],
       iSVDocHold[iSVDocAuditInstructions[]], Method -> "Queued"],
+  (* 2026-12-24 (所有者の依頼): 表示された問題への対応を、この表から始められるようにする *)
+  "Policy",
+    Button[Style[iSVDocL["監査・受入", "Audit…"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocAuditPolicy[]], Method -> "Queued"],
+  "PolicyProposals",
+    Button[Style[iSVDocL["確認・回答", "Answer…"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocOpenProposals[]], Method -> "Queued"],
+  "Models",
+    Button[Style[iSVDocL["監査・受入", "Audit…"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocAuditModels[]], Method -> "Queued"],
+  "Egress",
+    Button[Style[iSVDocL["Web 集計", "Web access"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocOpenWebAccess[]], Method -> "Queued"],
+  "KnowledgeHealth",
+    Button[Style[iSVDocL["健全性", "Health"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocOpenIntegrityView["SourceVaultKnowledgeHealthView", iSVDocL["知識の健全性", "Knowledge health"]]], Method -> "Queued"],
+  "Integrity",
+    Button[Style[iSVDocL["検出一覧", "Findings"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocOpenIntegrityView["SourceVaultIntegrityFindingsView", iSVDocL["検出一覧 (Integrity)", "Integrity findings"]]], Method -> "Queued"],
+  "Provenance",
+    Button[Style[iSVDocL["来歴の充足", "Coverage"], 10, FontFamily -> ff],
+      iSVDocHold[iSVDocOpenIntegrityView["SourceVaultProvenanceCoverageView", iSVDocL["来歴の充足率", "Provenance coverage"]]], Method -> "Queued"],
   _, ""];
+
+(* ---- Policy の変更を監査して、ticket で基準に受け入れる (2026-12-24) ----
+   Policy の基準はカーネルの役割 (FE・サービス) ごとにある。表の Policy の行はこの FE のもの。サービスの分は、サービスが書いた設定の要約を読む。
+   1) 役割ごとに、変わった項目と、増えた・消えた名前 (基準に内訳があるとき) を窓に出す
+   2) 起動より後に更新されたパッケージがある・サービスが古いコードのまま、のときは知らせる (受け入れても、再起動するとまた「障害」になる)。
+      止めはしない (所有者が選ぶ)
+   3) 選んだ役割ごとに SourceVaultIntegrityOwnerAction が ticket の窓を出す。窓を見ている間に設定が動いていたら、受け入れずに知らせる *)
+iSVDocIntegrityFn[name_String] := iSVDiagWeakFunction["SourceVault`IntegrityPrivate`" <> name];
+iSVDocPolicyItemText[item_String] := Lookup[<|
+  "ApprovalHeads" -> iSVDocL["承認が要る関数の一覧", "functions that need approval"],
+  "ApprovalSetSymbols" -> iSVDocL["代入に承認が要る変数の一覧", "variables whose assignment needs approval"],
+  "ApprovalGatedSettings" -> iSVDocL["その変数の値", "values of those variables"],
+  "SourceVaultApprovalHeads" -> iSVDocL["SourceVault の承認の関数の一覧", "SourceVault approval functions"],
+  "SourceVaultApprovalSetSymbols" -> iSVDocL["SourceVault の承認の変数の一覧", "SourceVault approval variables"],
+  "DenyHeads" -> iSVDocL["禁止の関数の一覧", "denied functions"],
+  "TrustedPackageHeads" -> iSVDocL["承認なしで使えるパッケージの関数", "package functions trusted without approval"],
+  "ToolLoopAllowlist" -> iSVDocL["ローカル LLM に許すツール", "tools allowed to the local LLM"],
+  "MCPDisabledTools" -> iSVDocL["止めている MCP のツール", "disabled MCP tools"],
+  "AccessibleDirs" -> iSVDocL["Claude に読ませるフォルダ", "folders Claude may read"],
+  "WebGuardPolicy" -> iSVDocL["Web の関所の設定", "web guard settings"],
+  "WebGuardEnabled" -> iSVDocL["Web の関所を使うか", "web guard on/off"],
+  "PermissionMode" -> iSVDocL["提案コードの許可の方式", "permission mode"],
+  "SecurityProfile" -> iSVDocL["本番 / 開発の切り替え", "production / development"]|>, item, ""];
+iSVDocRoleText[role_] := Switch[role, "FE", iSVDocL["この FE", "this front end"], "Service", iSVDocL["サービス", "the service"], _, ToString[role]];
+iSVDocNames[l_List] := StringRiffle[ToString /@ l, ", "];
+(* 長い文と名前の列を折り返す幅。LineBreakWithin -> True を付けると折り返さずに右で切れる (12-24 に描いて確かめた) *)
+iSVDocWrap[x_] := Pane[x, {740, Automatic}];
+iSVDocPolicyRowView[r_Association, ff_] := Module[{t = Function[{lab, l, col}, If[l === {}, Nothing,
+      iSVDocWrap[Style[lab <> " " <> ToString[Length[l]] <> ": " <> iSVDocNames[l], 10, col, FontFamily -> ff]]]], detail},
+  detail = Join[
+    {t[iSVDocL["増えた", "Added"], Lookup[r, "Added", {}], RGBColor[0.1, 0.45, 0.25]],
+     t[iSVDocL["消えた", "Removed"], Lookup[r, "Removed", {}], RGBColor[0.75, 0.15, 0.15]],
+     t[iSVDocL["値が変わった", "Value changed"], Lookup[r, "ChangedKeys", {}], RGBColor[0.65, 0.4, 0.]]},
+    If[Lookup[r, "Basis", "None"] === "None",
+      {iSVDocWrap @ Style[If[Lookup[r, "Now", {}] === {}, iSVDocL["内訳は分かりません。", "No detail."],
+          iSVDocL["受け入れた基準に内訳が無いので、増減は出せません (次に受け入れた基準からは出ます)。今の一覧 ",
+            "The accepted baseline has no detail, so the difference is unknown (it will be shown from the next baseline on). Current list "] <>
+          ToString[Length[r["Now"]]] <> ": " <> iSVDocNames[r["Now"]]], 9, GrayLevel[0.4], FontFamily -> ff]}, {}]];
+  Column[Join[{Row[{Style[r["Item"], Bold, 11, FontFamily -> ff], "  ", Style[iSVDocPolicyItemText[r["Item"]], 10, GrayLevel[0.35], FontFamily -> ff],
+      Switch[Lookup[r, "Change", ""], "New", Style[iSVDocL["  (新しい項目)", "  (new item)"], 10], "Missing", Style[iSVDocL["  (項目が無くなった)", "  (item gone)"], 10], _, ""]}]},
+    detail], Spacings -> 0.3]];
+iSVDocPolicyNotes[d_Association] := Module[{nf = Lookup[d, "NewerFiles", {}], df = Lookup[d, "DiffersFromFE", {}], svc = Lookup[d, "Role", ""] === "Service"},
+  Flatten[{
+    If[svc && ! StringQ[Lookup[d, "KernelStartedAtUTC", None]],
+      iSVDocL["サービスは古いコードのまま動いています (起動の時刻と内訳を書いていません)。先にサービスを再起動してください。いま受け入れると、再起動のあとにまた「障害」になります。",
+        "The service runs older code. Restart it first; a baseline accepted now would fail again after the restart."], {}],
+    If[nf =!= {}, iSVDocL["起動より後に更新されたパッケージが " <> ToString[Length[nf]] <> " 個あります (" <> iSVDocNames[Take[nf, UpTo[6]]] <> If[Length[nf] > 6, " …", ""] <>
+        ")。読み込み直していなければ、先に再起動してください。いま受け入れると、再起動のあとにまた「障害」になることがあります。",
+      ToString[Length[nf]] <> " packages are newer than this kernel (" <> iSVDocNames[Take[nf, UpTo[6]]] <> "). Restart first unless you reloaded them."], {}],
+    If[svc && df =!= {}, iSVDocL["FE と違う項目: ", "Items that differ from the front end: "] <> iSVDocNames[df], {}]}]];
+iSVDocPolicySection[d_Association, ff_] := Column[Join[
+  {Row[{Style[iSVDocRoleText[Lookup[d, "Role", "?"]], Bold, 12, FontFamily -> ff], "   ",
+     Style[Switch[Lookup[d, "Status", ""],
+       "Same", iSVDocL["受け入れた基準と同じです。", "Matches the accepted baseline."],
+       "Changed", iSVDocL["変わった項目 ", "Changed items: "] <> ToString[Length[Lookup[d, "Rows", {}]]] <>
+         iSVDocL["。基準を受け入れた日時 ", ". Baseline accepted "] <> iSVDocLocalTime[ToString @ Lookup[d, "BaselineAcceptedAtUTC", "?"]],
+       "BaselineMissing", iSVDocL["受け入れた基準がまだありません。", "No accepted baseline yet."],
+       _, iSVDocL["設定を読めませんでした (サービスが止まっているか、要約が古い): ", "Settings unavailable: "] <>
+         With[{f = Lookup[d, "Reason", ""]}, If[FailureQ[f], ToString[f[[1]]], ToString[Short[f, 1]]]]], 10, FontFamily -> ff]}]},
+  iSVDocWrap[Style[#, 10, Bold, RGBColor[0.75, 0.35, 0.], FontFamily -> ff]] & /@ If[Lookup[d, "Status", ""] === "Same", {}, iSVDocPolicyNotes[d]],
+  iSVDocPolicyRowView[#, ff] & /@ Lookup[d, "Rows", {}]], Spacings -> 0.6];
+iSVDocPolicyBody[ds_List, ff_] := Column[{
+  Style[iSVDocL["安全の設定 (Policy) の変更の監査", "Audit security setting changes (Policy)"], Bold, 13, RGBColor[0.75, 0.3, 0.1], FontFamily -> ff],
+  iSVDocWrap @ Style[iSVDocL["受け入れた基準と今の設定の違いです。意図した変更だけなら受け入れてください。一覧から名前が消えた・覚えの無い変更があるときは、受け入れずに原因を調べます。",
+    "Differences from the accepted baseline. Accept only changes you intended."], 10, FontFamily -> ff],
+  Pane[Column[iSVDocPolicySection[#, ff] & /@ ds, Spacings -> 1.2, Dividers -> {None, {False, {GrayLevel[0.8]}, False}}], {760, UpTo[440]}, Scrollbars -> {False, Automatic}, AppearanceElements -> {}]},
+  Spacings -> 0.8];
+(* 受け入れられる役割: 差があるか、基準がまだ無いもの *)
+iSVDocPolicyRoles[ds_List] := Lookup[#, "Role"] & /@ Select[ds, MemberQ[{"Changed", "BaselineMissing"}, Lookup[#, "Status", ""]] &];
+iSVDocPolicyChoices[roles_List] := Join[
+  If[Length[roles] > 1, {iSVDocL["両方を受け入れる…", "Accept both…"] -> roles}, {}],
+  (iSVDocRoleText[#] <> iSVDocL["の分を受け入れる…", ": accept…"] -> {#}) & /@ roles,
+  {If[roles === {}, iSVDocL["閉じる", "Close"], iSVDocL["受け入れない", "Do not accept"]] -> {}}];
+iSVDocPolicyAsk[ds_List, ff_] := With[{body = iSVDocPolicyBody[ds, ff], choices = iSVDocPolicyChoices[iSVDocPolicyRoles[ds]]},
+  DialogInput[Column[{body, Row[Riffle[Map[With[{lab = First[#], val = Last[#]},
+      If[val === {}, CancelButton[lab, DialogReturn[{}]], Button[lab, DialogReturn[val], ImageSize -> Automatic]]] &, choices], "  "]]}, Spacings -> 1],
+    WindowTitle -> "SystemDoctor: Policy"]];
+iSVDocPolicyAccept[role_String, shown_Association] := Module[{f = iSVDocIntegrityFn["iSVIPolicyDiff"], now},
+  now = Quiet @ f[role];
+  If[! AssociationQ[now] || Lookup[now, "Digest", 1] =!= Lookup[shown, "Digest", 2],
+    Return[Failure["PolicyMovedSinceShown", <|"MessageTemplate" -> iSVDocL["窓を見ている間に設定が変わりました。もう一度 [監査・受入] を開いて確かめてください。",
+      "The settings changed while the window was open; open the audit again."]|>]]];
+  With[{r = role}, SourceVault`SourceVaultIntegrityOwnerAction[
+    SourceVault`SourceVaultIntegrityAcceptBaseline["SecurityProfile", "Role" -> r, "Note" -> "SystemDoctor audit"]]]];
+iSVDocAcceptText[label_String, res_] := label <> ": " <> Which[
+  AssociationQ[res] && Lookup[res, "Status", ""] === "Accepted", iSVDocL["受け入れました。", "accepted."],
+  FailureQ[res] && res[[1]] === "OwnerCancelled", iSVDocL["取り消しました。何も変えていません。", "cancelled; nothing changed."],
+  FailureQ[res], iSVDocL["受け入れられませんでした。", "not accepted. "] <> ToString[Quiet @ Check[res["Message"], res[[1]]]],
+  True, iSVDocL["受け入れられませんでした。", "not accepted. "] <> ToString[Short[res, 3]]];
+iSVDocAuditPolicy[] := Module[{f = iSVDocIntegrityFn["iSVIPolicyDiff"], ds, roles, res, ff = iSVDocFont[]},
+  If[f === None || f === $Failed || Length[DownValues[SourceVault`SourceVaultIntegrityOwnerAction]] === 0,
+    Return[MessageDialog[iSVDocL["SourceVault_integrity.wl が読み込まれていません (または古い版です)。", "SourceVault_integrity.wl is not loaded (or is an older version)."]]]];
+  ds = Select[Quiet[f /@ {"FE", "Service"}], AssociationQ];
+  roles = iSVDocPolicyAsk[ds, ff];
+  If[! MatchQ[roles, {__String}], Return[Null]];
+  res = Function[r, r -> iSVDocPolicyAccept[r, SelectFirst[ds, Lookup[#, "Role", ""] === r &]]] /@ roles;
+  MessageDialog[Column[Join[iSVDocAcceptText[iSVDocRoleText[First[#]], Last[#]] & /@ res,
+    If[AnyTrue[res, AssociationQ[Last[#]] && Lookup[Last[#], "Status", ""] === "Accepted" &],
+      {iSVDocL["表の Policy の行はこの FE の分です。[再診断] で変わります。サービスの分は、次の検査 (約 1 分) で変わります。",
+        "The Policy row is for this front end; press [Re-run]. The service is checked again in about a minute."]}, {}]]]]];
+
+(* ---- Models (LM Studio のモデルの一覧) の変更を監査して、ticket で基準に受け入れる (2026-12-24) ---- *)
+iSVDocModelsBody[d_Association, ff_] := Module[{line = Function[{lab, l}, If[l === {}, Nothing,
+    iSVDocWrap @ Style[lab <> " " <> ToString[Length[l]] <> ": " <> iSVDocNames[l], 10, FontFamily -> ff]]]},
+  Column[{
+    Style[iSVDocL["LM Studio のモデルの変更の監査", "Audit LM Studio model changes"], Bold, 13, RGBColor[0.75, 0.3, 0.1], FontFamily -> ff],
+    iSVDocWrap @ Style[iSVDocL["受け入れた基準との違いです。自分で入れた・消したモデルだけなら受け入れてください。覚えの無いモデルやテンプレートの変化は、受け入れずに原因を調べます。",
+      "Differences from the accepted baseline. Accept only models you installed or removed yourself."], 10, FontFamily -> ff],
+    If[Lookup[d, "Status", ""] === "BaselineMissing", Style[iSVDocL["受け入れた基準がまだありません。", "No accepted baseline yet."], 10, FontFamily -> ff], Nothing],
+    line[iSVDocL["新しいモデル", "New models"], Lookup[d, "NewModels", {}]],
+    line[iSVDocL["消えたモデル", "Removed models"], Lookup[d, "RemovedModels", {}]],
+    line[iSVDocL["チャットのテンプレートが変わったモデル", "Chat template changed"], Lookup[d, "TemplateChanged", {}]],
+    line[iSVDocL["既知の脆弱性に該当", "Known advisories"], Lookup[d, "Advisories", {}]],
+    If[TrueQ[Lookup[d, "RuntimeChanged", False]], Style[iSVDocL["LM Studio の版が変わりました: ", "LM Studio version changed: "] <>
+      ToString[Lookup[Lookup[d, "Runtime", <||>], "Version", "?"]], 10, FontFamily -> ff], Nothing]}, Spacings -> 0.8]];
+iSVDocModelsPendingQ[d_] := AssociationQ[d] && (Lookup[d, "Status", ""] === "BaselineMissing" ||
+  AnyTrue[{"NewModels", "RemovedModels", "TemplateChanged"}, Lookup[d, #, {}] =!= {} &] || TrueQ[Lookup[d, "RuntimeChanged", False]]);
+iSVDocAuditModels[] := Module[{d, ok, res, ff = iSVDocFont[]},
+  If[Length[DownValues[SourceVault`SourceVaultModelManifestDiff]] === 0 || Length[DownValues[SourceVault`SourceVaultIntegrityOwnerAction]] === 0,
+    Return[MessageDialog[iSVDocL["SourceVault_integrity.wl が読み込まれていません。", "SourceVault_integrity.wl is not loaded."]]]];
+  d = Quiet @ Check[SourceVault`SourceVaultModelManifestDiff[], $Failed];
+  If[! iSVDocModelsPendingQ[d], Return[iSVDocOpenIntegrityView["SourceVaultModelManifestView", iSVDocL["モデルの一覧", "Model manifest"]]]];
+  ok = With[{body = iSVDocModelsBody[d, ff]}, DialogInput[Column[{body,
+      Row[{Button[iSVDocL["受け入れる…", "Accept…"], DialogReturn[True], ImageSize -> Automatic], "  ",
+        CancelButton[iSVDocL["受け入れない", "Do not accept"], DialogReturn[False]]}]}, Spacings -> 1], WindowTitle -> "SystemDoctor: Models"]];
+  If[! TrueQ[ok], Return[Null]];
+  res = SourceVault`SourceVaultIntegrityOwnerAction[SourceVault`SourceVaultIntegrityAcceptBaseline["ModelManifest", "Note" -> "SystemDoctor audit"]];
+  MessageDialog[Column[{iSVDocAcceptText["Models", res],
+    If[AssociationQ[res] && Lookup[res, "Status", ""] === "Accepted",
+      iSVDocL["サービスの次の検査 (1 時間に 1 回) で表の Models の行が変わります。", "The Models row changes at the next hourly check of the service."], Nothing]}]]];
+
+(* ---- 方針の提案をその場で答える窓・健全性の表示の窓 (弱結合) ---- *)
+iSVDocOpenProposals[] := If[Length[DownValues[SourceVault`SourceVaultPolicyProposalsView]] > 0 &&
+    MemberQ[Keys[Options[SourceVault`SourceVaultPolicyProposalsView]], "Answer"],
+  iSVDocOpenWindow["proposals", iSVDocL["方針の提案", "Policy proposals"], SourceVault`SourceVaultPolicyProposalsView["Answer" -> "Direct"]],
+  Quiet @ MessageDialog[iSVDocL["Web アクセスの関所 (SourceVault_webguard) が読み込まれていないか、古い版です。",
+    "The web access guard (SourceVault_webguard) is not loaded, or is an older version."]]];
+iSVDocOpenIntegrityView[name_String, title_] := With[{f = iSVDiagWeakFunction["SourceVault`" <> name]},
+  If[f === None || f === $Failed,
+    Quiet @ MessageDialog[iSVDocL["SourceVault_integrityview の " <> name <> " が使えません。", name <> " (SourceVault_integrityview) is not available."]],
+    iSVDocOpenWindow[name, title, f[]]]];
 
 (* ---- Instructions の変更を監査して、YubiKey の ticket で基準に受け入れる (2026-12-17) ----
    1) 受け入れ前の一覧 (AcceptBaseline の DryRun) を出し、ファイルごとに中身を見て・開いて確かめる

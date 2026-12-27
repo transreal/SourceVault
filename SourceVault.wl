@@ -193,8 +193,10 @@ SourceVaultSourcesView::usage =
   "(notebook list 風 Grid) にして返す View 関数。各行に URL リンク (▶ URL)、\n" <>
   "ファイルを開くリンク (▶ 開く)、タイトル/サマリークリックで種別ごとの表示\n" <>
   "アクション (arxiv/web/local はサマリーノート) が付く。\n" <>
+  "表の上の検索欄は、題名・著者・サマリーなどで表の中を絞る (空白で区切ると全部の語を含む行。\n" <>
+  "query を付けて呼んだときは、その結果の中だけを探す)。[全件] で元の表に戻る。\n" <>
   "SourceVaultSourcesView[rows] で core の戻り値 (自前 Select で絞った行リストも可) を\n" <>
-  "そのまま表示できる — 素の Dataset/Grid を手組みしないこと (行アクションが失われる)。\n" <>
+  "そのまま表示できる (検索欄は付かない) — 素の Dataset/Grid を手組みしないこと (行アクションが失われる)。\n" <>
   "Options: SourceVaultSources と同じ + \"MaxRows\" -> Automatic (既定は\n" <>
   "$SourceVaultCatalogViewMaxRows 行で描画を打ち切る。All で全行)。";
 
@@ -4148,7 +4150,7 @@ iSVRenderRowsGrid[rows_List, total_Integer, caption_String] :=
     If[rows === {},
       Return[Style["該当するデータはありません。", "Text", FontFamily -> ff]]];
     header = (Style[#, Bold, FontFamily -> ff] &) /@
-      {"種別", "タイトル", "著者", "出版", "サマリー", "PL", "URL", "ファイル", "翻訳NB", "登録"};
+      {"種別", "タイトル", "著者", "出版", "サマリー", "PL", "URL", "ファイル", "翻訳NB", "スライドNB", "登録"};
     body = Function[row,
       Module[{kind, id, title, authors, published, summary, pl, url, file,
               date, titleAct, openAct, act, clickHint, pnRef, pnPath},
@@ -4244,6 +4246,10 @@ iSVRenderRowsGrid[rows_List, total_Integer, caption_String] :=
                  "翻訳ノートブック (" <> ToString[$Language] <> " へ。原文が同じ言語なら翻訳せず構造化だけ) を生成して登録 (元ソースの PL " <>
                    If[NumericQ[pl], ToString[N[pl]], "?"] <> " を継承)"]],
            True, ""],
+         (* 解説スライドのノートブック (SourceVault_slideproject.wl): あれば開く、いつでも別の版を作れる。
+            索引を読むだけで走査はしない。ボタンには参照だけを焼く *)
+         If[pnRef === "" || Length[DownValues[SourceVault`SourceVaultSlideNotebookCell]] === 0, "",
+           Quiet @ Check[SourceVault`SourceVaultSlideNotebookCell[pnRef, "FontFamily" -> ff], ""]],
          If[date === "", "",
            Tooltip[Style[StringTake[date, UpTo[10]], FontFamily -> ff], date]]}
       ]] /@ rows;
@@ -4340,14 +4346,14 @@ iSVCatalogPrivateView[expr_, rows_] :=
       True, expr]];
 
 (* 共通行リスト -> 表示 (描画行数は View 層で $SourceVaultCatalogViewMaxRows に制限) *)
+iSVCatalogShownRows[rows_List, maxRows_] :=
+  Take[rows, UpTo[Which[
+    IntegerQ[maxRows] && maxRows >= 0, maxRows,
+    maxRows === All || maxRows === Infinity, Length[rows],
+    True, $SourceVaultCatalogViewMaxRows]]];
 iSVCatalogRowsView[rows_List, caption_String, maxRows_ : Automatic] :=
-  Module[{total = Length[rows], cap, shown},
-    cap = Which[
-      IntegerQ[maxRows] && maxRows >= 0, maxRows,
-      maxRows === All || maxRows === Infinity, total,
-      True, $SourceVaultCatalogViewMaxRows];
-    shown = Take[rows, UpTo[cap]];
-    iSVCatalogPrivateView[iSVRenderRowsGrid[shown, total, caption], shown]];
+  With[{shown = iSVCatalogShownRows[rows, maxRows]},
+    iSVCatalogPrivateView[iSVRenderRowsGrid[shown, Length[rows], caption], shown]];
 iSVCatalogRowsView[rows_, caption_String, maxRows_ : Automatic] :=
   Style["該当するデータはありません。", "Text"];
 
@@ -4355,18 +4361,20 @@ Options[SourceVaultSources] = {
   "Limit" -> Automatic, "Kind" -> All,
   "FetchMetadata" -> Automatic, "Format" -> "Rows",
   "Since" -> None, "Until" -> None, "On" -> None, "Author" -> None};
-SourceVaultSources[query_String : "", opts : OptionsPattern[]] :=
-  Module[{rows, total, lim, fmt},
-    rows = iSVSourcesRows[query, <|
-      "FetchMetadata" -> OptionValue["FetchMetadata"],
-      "Kind" -> OptionValue["Kind"]|>];
-    rows = iSVApplyCommonFilters[rows, <|
-      "Since" -> OptionValue["Since"], "Until" -> OptionValue["Until"],
-      "On" -> OptionValue["On"], "Author" -> OptionValue["Author"]|>];
+(* 行を作るところまで (PL の記録と形の変換はしない)。o はオプションの連想 *)
+iSVSourcesQueryRows[query_String, o_Association] :=
+  Module[{rows, lim = o["Limit"]},
+    rows = iSVSourcesRows[query, KeyTake[o, {"FetchMetadata", "Kind"}]];
+    rows = iSVApplyCommonFilters[rows, KeyTake[o, {"Since", "Until", "On", "Author"}]];
     rows = ReverseSortBy[rows, ToString @ Lookup[#, "Date", ""] &];
-    total = Length[rows];
-    lim = OptionValue["Limit"];
     If[IntegerQ[lim] && lim >= 0, rows = Take[rows, UpTo[lim]]];
+    rows];
+iSVSourcesOptions[opts_List] :=
+  With[{names = Keys[Options[SourceVaultSources]]},
+    AssociationThread[names, OptionValue[SourceVaultSources, opts, names]]];
+SourceVaultSources[query_String : "", opts : OptionsPattern[]] :=
+  Module[{rows, fmt},
+    rows = iSVSourcesQueryRows[query, iSVSourcesOptions[{opts}]];
     fmt = OptionValue["Format"];
     Switch[fmt,
       "Dataset", iSVCatalogPrivateResult[rows]; Dataset[rows],
@@ -4382,10 +4390,69 @@ SourceVaultSourcesView[rows : {__Association}, OptionsPattern[]] :=
 SourceVaultSourcesView[{}, OptionsPattern[]] :=
   Style["該当するデータはありません。", "Text"];
 SourceVaultSourcesView[query_String : "", opts : OptionsPattern[]] :=
-  iSVCatalogRowsView[
-    SourceVaultSources[query, "Format" -> "Rows",
-      FilterRules[{opts}, Options[SourceVaultSources]]],
-    "Ingest 済みソース一覧", OptionValue["MaxRows"]];
+  With[{core = FilterRules[{opts}, Options[SourceVaultSources]],
+      max = OptionValue["MaxRows"]},
+    With[{rows = SourceVaultSources[query, "Format" -> "Rows", core]},
+      If[MatchQ[rows, {__Association}],
+        iSVSourcesSearchView[rows, query, iSVSourcesOptions[core], "Ingest 済みソース一覧", max],
+        iSVCatalogRowsView[rows, "Ingest 済みソース一覧", max]]]];
+
+(* ---- 一覧の中の検索 (所有者の依頼、2026-12-25。ワークフロー一覧・保存プロンプト一覧と同じ並び) ----
+   空白で区切ったどの語も、題名・著者・サマリー・URL・Id・種別のどこかにある行を残す。
+   ファイルの置き場所は見ない (画面に出ないので、当たった理由が分からない)。
+   View の query とオプションで絞った行の中だけを探す: 検索で出る行は全部 View の PL (下で全行の最大を記録) に
+   入っているので、検索がセルの印を超える行を出すことはない (PL はボタンの中で記録し直さない)。
+   検索のたびに登録簿を読み直す。通信はしない。
+   もとの表は箱のまま残し (Dynamic にしない)、検索の結果だけを差し替える:
+   - 開いただけでは何も評価しない。[全件] は計算なしで戻る。
+   - 結果は作り終えてから代入し、非同期に描く (同期だと数百行の箱を待つ間 FE が止まる。保存プロンプト一覧の 2026-11-01)。 *)
+iSVSourcesFindNorm[s_] := With[{t = ToString[s]},
+  ToLowerCase[Quiet @ Check[CharacterNormalize[t, "NFKC"], t]]];
+iSVSourcesFindWords[text_] := StringSplit[iSVSourcesFindNorm[text]];
+iSVSourcesFindRows[rows_List, text_] :=
+  With[{words = iSVSourcesFindWords[text]},
+    If[words === {}, rows,
+      Select[rows, Function[r,
+        With[{hay = iSVSourcesFindNorm[StringRiffle[
+            (ToString[Lookup[r, #, ""]] &) /@
+              {"Title", "Authors", "Summary", "URL", "Id", "Kind"}, "\n"]]},
+          AllTrue[words, StringContainsQ[hay, #] &]]]]]];
+iSVSourcesSearchTable[query_String, o_Association, text_, caption_String, maxRows_] :=
+  Module[{rows, found},
+    rows = iSVSourcesQueryRows[query, Append[o, "FetchMetadata" -> False]];
+    If[! ListQ[rows], rows = {}];
+    found = iSVSourcesFindRows[rows, text];
+    If[found === {},
+      Style["「" <> StringTrim[ToString[text]] <> "」に当てはまるソースはありません (全 " <>
+        ToString[Length[rows]] <> " 件)。[全件] で元の一覧に戻ります。",
+        FontFamily -> iSVUIFont[], GrayLevel[0.4]],
+      iSVRenderRowsGrid[iSVCatalogShownRows[found, maxRows], Length[found],
+        caption <> ": 「" <> StringTrim[ToString[text]] <> "」に当てはまるもの"]]];
+iSVSourcesSearchView[rows_List, query_String, core_Association, caption_String, maxRows_] :=
+  With[{table0 = iSVRenderRowsGrid[iSVCatalogShownRows[rows, maxRows], Length[rows], caption],
+      ff = iSVUIFont[], q = query, o = core, c = caption, m = maxRows,
+      hint = If[StringTrim[query] === "", "題名・サマリーで検索",
+        "「" <> StringTrim[query] <> "」の一覧の中を検索"]},
+    iSVCatalogPrivateView[
+      Column[{DynamicModule[{find = "", found = "", hit = False, note = ""},
+        Column[{
+          Row[{
+            InputField[Dynamic[find], String, FieldHint -> hint, ImageSize -> 320,
+              BaseStyle -> {FontFamily -> ff}], " ",
+            Button[Style["検索", FontFamily -> ff],
+              If[StringTrim[find] === "", hit = False,
+                note = "検索しています…";
+                With[{r = iSVSourcesSearchTable[q, o, find, c, m]},
+                  found = r; hit = True; note = ""]],
+              Method -> "Queued"], " ",
+            Button[Style["全件", FontFamily -> ff],
+              find = ""; note = ""; hit = False, Method -> "Queued"], "  ",
+            Style[Dynamic[note, TrackedSymbols :> {note}], FontFamily -> ff, GrayLevel[0.45]]}],
+          PaneSelector[{False -> table0,
+              True -> Dynamic[found, TrackedSymbols :> {found}, SynchronousUpdating -> False]},
+            Dynamic[hit], ImageSize -> Automatic]}, Spacings -> 0.8],
+        SaveDefinitions -> False]}],
+      rows]];
 
 (* ---- 公開: arXiv 専用の呼び出し口 (SourceVaultSources の "Kind" -> "arxiv" 薄ラッパ) ----
    Eagle (SourceVaultEagleSummaries) / mail (SourceVaultMailSearchIndex) と同じく
@@ -13483,6 +13550,87 @@ iSVLocalLLMAccessDenial[spec_, pl_] :=
 iSVLocalProviderOf[pm_] :=
   If[ListQ[pm] && Length[pm] >= 1 && StringQ[pm[[1]]], ToLowerCase[pm[[1]]], "lmstudio"];
 
+(* ---- 実際に答えるローカルのモデルと、そのモデルの流儀 (2026-12-27。メールの派生・系列の名付け・Eagle の要約・mining で共用) ----
+   LM Studio は、要求のモデル名が空でも、手元に無い名前でも、エラーにせずロード中のモデルで答える (0.4.29 で実測)。
+   設定の名前だけを見て Qwen 用の ChatML (空の <think></think> の先読み) を送ると、ロード中の別のモデルに届く:
+   メールジョブの子プロセスでは名前が登録簿の Qwen (手元に無い) になり、2026-12-27 は Muse Glimmer が受け取っていた。
+   そこで、送る前にサーバの一覧で答えるモデルを確かめ、経路はそのモデルで選ぶ。 *)
+iSVQwenModelQ[m_] := StringQ[m] && StringContainsQ[m, "qwen", IgnoreCase -> True];
+
+iSVLocalServerRoot[url_String] :=
+  StringReplace[url, RegularExpression["/(?:api/)?v\\d+(?:/.*)?$|/+$"] -> ""];
+
+(* 一覧の 1 回の取得。{項目..} | {} (200 以外・形が違う) | $Failed (届かない) *)
+iSVLocalModelsGet[url_String, key_String] :=
+  Module[{r, j, l},
+    r = Quiet@Check[URLRead[HTTPRequest[url,
+      <|"Headers" -> {"Authorization" -> "Bearer " <> key}|>], TimeConstraint -> 5], $Failed];
+    If[! MatchQ[r, _HTTPResponse], Return[$Failed, Module]];
+    If[r["StatusCode"] =!= 200, Return[{}, Module]];
+    j = Quiet@Check[Developer`ReadRawJSONString[ByteArrayToString[r["BodyByteArray"], "UTF-8"]], $Failed];
+    l = If[AssociationQ[j], Lookup[j, "data", {}], {}];
+    If[ListQ[l], Select[l, AssociationQ[#] && StringQ[Lookup[#, "id", None]] &], {}]];
+
+(* /api/v0/models (LM Studio。"state" にロード中かどうかがある)、無ければ /v1/models (llama-server など) *)
+iSVLocalModelEntries[url_String, key_String] :=
+  Module[{root = iSVLocalServerRoot[url], l},
+    l = iSVLocalModelsGet[root <> "/api/v0/models", key];
+    If[l === {}, l = iSVLocalModelsGet[root <> "/v1/models", key]];
+    If[ListQ[l], l, {}]];
+
+(* 要求に書くモデル名 "Model" と、それが答えるモデルだと一覧で確かめられたか "Confirmed" を決める。
+   設定の名前が一覧にある -> その名前 (未ロードなら LM Studio が読み込む)。
+   無い・空 -> ロード中のモデルが答えるので、その ID を書く。ロード中が無く、読み込みの途中のモデルがあれば、それが
+   答える (サーバは読み込みの終わりを待つ。2026-12-27 に実測。この間は "state" が "loading" で、名前だけを見て
+   ChatML を送っていた)。ただし設定も答えるモデルも Qwen 系で、候補が 1 つなら、設定の名前のままにする (送る本文を
+   今までと変えない)。
+   一覧が取れない・答えるモデルが分からない -> 設定の名前のままで、"Confirmed" は False (呼び出し側は先読みを使わない)。 *)
+iSVLocalModelToSend[name_String, entries_List] :=
+  Module[{chat, ids, inState, loaded, cand, base, ans},
+    chat = Select[entries,
+      ! StringContainsQ[ToString[Lookup[#, "type", ""]] <> " " <> #["id"], "embed", IgnoreCase -> True] &];
+    ids = #["id"] & /@ chat;   (* Lookup[{}, "id"] は {} でなく Missing になる *)
+    If[MemberQ[ids, name], Return[<|"Model" -> name, "Confirmed" -> True|>, Module]];
+    inState[st_] := #["id"] & /@ Select[chat, ToLowerCase[ToString[Lookup[#, "state", ""]]] === st &];
+    loaded = Replace[inState["loaded"], {} :> inState["loading"]];
+    cand = Which[loaded =!= {}, loaded, Length[ids] === 1, ids, True, {}];
+    If[cand === {}, Return[<|"Model" -> name, "Confirmed" -> False|>, Module]];
+    base[m_] := ToLowerCase[First[StringSplit[Last[StringSplit[m, "/"], m], "@"], m]];
+    ans = SelectFirst[cand, base[#] === base[name] &, First[cand]];
+    <|"Model" -> If[Length[cand] === 1 && iSVQwenModelQ[ans] && iSVQwenModelQ[name], name, ans], "Confirmed" -> True|>];
+
+(* 送信先 <|"URL", "Model", "Provider"|> の "Model" を、要求に書く名前にし、"Confirmed" を付ける。keyFn[url] は API キーを返す関数。
+   距離の上限で止まる送信先には問い合わせない (止める判定と理由は呼び出し側)。 *)
+iSVLocalWithAnsweringModel[llm_Association, keyFn_] :=
+  If[FailureQ[iSVLocalLLMAccessDenial[llm, 1.0]], llm,
+    Join[llm, iSVLocalModelToSend[llm["Model"], iSVLocalModelEntries[llm["URL"], keyFn[llm["URL"]]]]]];
+
+(* /v1/chat/completions の本文に、claudecode の呼び出しプロファイルを当てる。要約・分類・抽出の要求なので、思考の段は
+   "none" (切れないモデルでは最も浅い段)。プロファイルの無いモデル・claudecode が未読込のときは、本文を変えない。
+   プロファイルが温度を持つモデルでは、呼び出し側の一律の温度 (メール・Eagle の 0.2) より優先する。keepTemperature が
+   True なら、本文の温度は呼び出しの指定なので残す (mining: 抽出は 0、不確かさの測定は所有者の選んだ値)。 *)
+iSVLocalModelCallBody[body_Association, keepTemperature_: False] :=
+  Module[{out, prof},
+    If[Length[DownValues[ClaudeCode`Private`iModelCallApply]] === 0 || ! StringQ[Lookup[body, "model", None]],
+      Return[body, Module]];
+    If[Quiet@Check[ClaudeCode`Private`iModelCallApply[body, "none"], body] === body, Return[body, Module]];
+    out = Quiet@Check[ClaudeCode`Private`iModelCallApply[If[TrueQ[keepTemperature], body, KeyDrop[body, "temperature"]], "none"], $Failed];
+    If[! AssociationQ[out], Return[body, Module]];
+    If[KeyExistsQ[body, "temperature"] && ! KeyExistsQ[out, "temperature"],
+      out = Append[out, "temperature" -> body["temperature"]]];
+    (* 思考の段を system 文で受けるモデルに、Qwen のテンプレート用の引数は送らない *)
+    prof = Quiet@Check[ClaudeCode`ClaudeModelCallProfile[body["model"]], <||>];
+    If[AssociationQ[prof] && Lookup[prof, "EffortChannel", ""] === "SystemText",
+      out = KeyDrop[out, "chat_template_kwargs"]];
+    out];
+
+(* 先読みの要求に、Qwen 系でない別のモデルが答えたか (一覧を見たあとで入れ替わった場合)。応答の "model" で見る。
+   その答えは書式の合わない入力への答えなので、呼び出し側は捨てて chat で送り直す。 *)
+iSVLocalForeignAnswerQ[json_Association, requested_] :=
+  With[{m = Lookup[json, "model", None]},
+    StringQ[m] && m =!= "" && m =!= requested && ! iSVQwenModelQ[m]];
+iSVLocalForeignAnswerQ[___] := False;
+
 (* read ClaudeCode`$ClaudePrivateModel via Symbol (avoids a
    hard dependency on claudecode.wl being loaded).
    Form: {provider, model, url}. Returns Missing[] if unset. *)
@@ -16482,6 +16630,10 @@ If[AssociationQ[ClaudeCode`$ClaudePackageAuxKeywordMap],
        OOPSアーカイブ を全てカバーする。登録により従来の常時注入 (budget
        末尾で脱落しがち) からキーワード時の優先注入に変わる。 *)
     auxMap["oopsseed"] = {"OOPS"};
+    (* api_slideproject.md: 論文から作るスライドノートのプロジェクト (2026-12-25)。「スライド」単体は SlideWorkflow の語なので入れない *)
+    auxMap["slideproject"] = {
+      "スライドNB", "スライドのプロジェクト", "スライドプロジェクト", "解説スライド", "サーベイスライド",
+      "SourceVaultSlideProject", "SourceVaultSlideNotebook", "SourceVaultMakeSlideNotebook", "SourceVaultOpenSlideNotebook"};
     ClaudeCode`$ClaudePackageAuxKeywordMap["SourceVault"] = auxMap]];
 
 (* ============================================================
@@ -16711,6 +16863,8 @@ With[{svDir = Quiet @ Check[DirectoryName[$InputFileName], ""]},
        "SourceVault_papernb.wl",
        (* 論文ページ → オープンアクセス PDF の取り込み (Crossref / Europe PMC)。core の ingest に依存 *)
        "SourceVault_oapdf.wl",
+       (* 論文から作るスライドノートのプロジェクトの一覧・移動の追跡・作成 (2026-12-25)。papernb (参照の解決) と NBAccess に弱結合 *)
+       "SourceVault_slideproject.wl",
        "SourceVault_contracts.wl", "SourceVault_wiring.wl",
        "SourceVault_packageapi.wl", "SourceVault_mining.wl",
        "SourceVault_lexical.wl", "SourceVault_searchindex.wl",

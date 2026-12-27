@@ -282,11 +282,39 @@ SourceVault`SourceVaultTaskDatesProbe[opts___] := Module[{o = Association[{opts}
     "Remediation" -> If[missing === {}, "",
       "SourceVaultTaskDatesBackfill[] \:3067\:6848\:3092\:78ba\:304b\:3081\:3001\"DryRun\" -> False \:3067\:66f8\:304d\:8db3\:3059 (\:958b\:3044\:3066\:3044\:308b\:30ce\:30fc\:30c8\:306f\:9589\:3058\:3066\:304b\:3089)"]|>];
 
+(* The same probe in small turns (2026-12-24). The 5-minute diagnostics run in the front-end kernel, and reading all of $onWork at once held
+   it for 3 s (about 7 s in the first round of a session). iSVTKProbeStep[secs] works for about secs seconds and returns Missing["Continue"]
+   until every note has been read; the last turn returns what SourceVaultTaskDatesProbe[] returns. A direct call of the probe is unchanged. *)
+$iSVTKStep = None;
+iSVTKProbeStep[secs_?NumberQ, root0_ : Automatic] := Module[{t0 = AbsoluteTime[], root, st = $iSVTKStep, d, batch, r},
+  If[! AssociationQ[st],
+    root = If[StringQ[root0], root0, Quiet[Symbol[Identity["Global`$onWork"]]]];
+    If[Length[DownValues[NBAccess`NBOnWorkTasks]] === 0 || ! StringQ[root] || ! DirectoryQ[root],
+      Return[SourceVault`SourceVaultTaskDatesProbe[]]];
+    st = <|"Root" -> root, "Dirs" -> {root}, "Files" -> {}, "Records" -> {}|>];
+  $iSVTKStep = None;   (* a turn that is cut off starts over instead of repeating the same notes *)
+  While[(st["Dirs"] =!= {} || st["Files"] =!= {}) && AbsoluteTime[] - t0 < secs,
+    If[st["Dirs"] =!= {},
+      d = First[st["Dirs"]];
+      (* the top folder one level deep, then one event folder (with all below it) at a time *)
+      If[d === st["Root"],
+        st["Dirs"] = Select[Replace[Quiet[FileNames["*", d]], Except[_List] -> {}],
+          ! StringEndsQ[#, ".nb", IgnoreCase -> True] && DirectoryQ[#] &];
+        st["Files"] = Replace[Quiet[FileNames["*.nb", d]], Except[_List] -> {}],
+        st["Dirs"] = Rest[st["Dirs"]];
+        st["Files"] = Join[st["Files"], Replace[Quiet[FileNames["*.nb", d, Infinity]], Except[_List] -> {}]]],
+      batch = Take[st["Files"], UpTo[1]];   (* one at a time: a changed large note alone can take a second or more *)
+      st["Files"] = Drop[st["Files"], Length[batch]];
+      r = Quiet @ NBAccess`NBOnWorkTasks["Files" -> batch, NBAccess`PrivacySpec -> <|"AccessLevel" -> 1.0|>];
+      If[ListQ[r], st["Records"] = Join[st["Records"], Select[r, AssociationQ]]]]];
+  If[st["Dirs"] =!= {} || st["Files"] =!= {}, $iSVTKStep = st; Return[Missing["Continue"]]];
+  SourceVault`SourceVaultTaskDatesProbe["Records" -> st["Records"]]];
+
 (* ---------------- registration ---------------- *)
 Quiet @ Check[If[Length[DownValues[NBAccess`NBRegisterApprovalHeads]] > 0,
   NBAccess`NBRegisterApprovalHeads[{"SourceVaultTaskDatesBackfill"}]], Null];
 Quiet @ Check[If[Length[DownValues[SourceVault`SourceVaultDiagnosticsRegisterProbe]] > 0,
-  SourceVault`SourceVaultDiagnosticsRegisterProbe["TaskDates", Function[SourceVault`SourceVaultTaskDatesProbe[]]]], Null];
+  SourceVault`SourceVaultDiagnosticsRegisterProbe["TaskDates", Function[SourceVault`SourceVaultTaskDatesProbe[]], iSVTKProbeStep]], Null];
 Quiet @ Check[If[Length[DownValues[SourceVault`SourceVaultRegisterPrivacyContract]] > 0,
   SourceVault`SourceVaultRegisterPrivacyContract["SourceVaultTaskDatesBackfill",
     <|"Class" -> "Private", "Exit" -> "Result", "Sources" -> {}, "Module" -> "SourceVault_taskdates.wl",

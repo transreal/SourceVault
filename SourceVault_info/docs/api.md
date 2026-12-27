@@ -42,6 +42,8 @@ Options: `"Limit"` -> Automatic|n (データ件数の上限。表示件数は Vi
 注意: 対象は SourceVault ingest 済みソース (src-* record) のみ。PDF 検索索引 (PDFIndex collection。学生便覧等) は含まれない — それらの横断は SourceVaultSummaries (pdfindex provider)、本文検索は SourceVaultSearch[query, "Group" -> name] を使うこと。
 ### SourceVaultSourcesView[query, opts] / SourceVaultSourcesView[rows]
 ingest 済みソース一覧をユーザー提示用の表 (notebook list 風 Grid) で返す View。各行に URL リンク (▶ URL)、ファイルを開くリンク (▶ 開く)、タイトル/サマリークリックで種別ごとの表示アクション (arxiv/web/local はサマリーノート) が付く。core の戻り値 (自前 Select で絞った行リストも可) を `SourceVaultSourcesView[rows]` で直接表示できる。
+`query` で呼んだ形では表の上に検索欄が付く: 語を入れて［検索］、［全件］で戻る。題名・著者・サマリー・URL・Id・種別を見て、空白で区切った語を全部含む行だけを残す (全角と半角・大文字と小文字は区別しない)。探すのは、呼んだときの `query` とオプションの結果の中だけ。押すたびに登録簿を読み直し、通信はしない。行リストを渡した形と `SourceVaultArXivView` には付かない。
+Routine Work パレット (`ShowRoutineWorkPalette[]`) の「検索」の「論文・資料」からも開ける。
 → Grid | Column | Style
 Options: SourceVaultSources と同じ + `"MaxRows"` -> Automatic (既定 `$SourceVaultCatalogViewMaxRows` 行で描画打ち切り。All で全行)
 ### $SourceVaultCatalogViewMaxRows
@@ -90,7 +92,7 @@ Options: `"Providers"` -> All|`{"sources", "eagle", "mail", "pdfindex", "workflo
 pdfindex 行の本文検索 (チャンク単位・gate 付き) は SourceVaultSearch[query, "Group" -> name] を使うこと。
 ### SourceVaultSummariesView[query, opts] / SourceVaultSummariesView[rows]
 横断検索の結果をユーザー提示用の表 (Grid) で返す View。タイトル/サマリークリックは種別ごとの表示アクションを呼ぶ: arxiv/web/local → サマリーノート、eagle → Eagle サマリー、**mail → メール本文ウインドウ (`SourceVaultMailShowBody`。返信/全員に返信/翻訳して返信/翻訳表示 + アジェンダ操作つき。索引行の ShardKey から必要シャードだけ遅延ロード)**、「▶ 開く」は mail ならスレッド窓 (`SourceVaultMailThreadNotebook`)。自前 Select で絞った行リストも `SourceVaultSummariesView[rows]` で表示する (素の Dataset/Grid を手組みしないこと)。
-「翻訳NB」列 (`SourceVault_papernb.wl` の翻訳ノートブック登録簿。`$Language` の訳が登録済みなら「▶ 翻訳NB」で開く、未登録でファイルがあれば「＋ 翻訳NB」で生成) は、arxiv/web/local の行は SourceId で、eagle の行は PDF の item だけ正準 URI (`sv://object/eagle-<id>`) で登録簿を引く (`SourceVaultEagleView` の「訳」ボタンと同じ登録)。画像など PDF 以外の eagle 行とその他の種別は空欄。
+「翻訳NB」列 (`SourceVault_papernb.wl` の翻訳ノートブック登録簿。`$Language` の訳が登録済みなら「▶ 翻訳NB」で開く、未登録でファイルがあれば「＋ 翻訳NB」で生成) は、arxiv/web/local の行は SourceId で、eagle の行は PDF の item だけ正準 URI (`sv://object/eagle-<id>`) で登録簿を引く (`SourceVaultEagleView` の「訳」ボタンと同じ登録)。画像など PDF 以外の eagle 行とその他の種別は空欄。その右の「スライドNB」列 (`SourceVault_slideproject.wl`、→ api_slideproject.md) は同じ参照で、解説スライドのノートブックを開く (▶)・作る (＋)。
 → Grid | Column | Style
 Options: SourceVaultSummaries と同じ (`"Folder"` を含む) + `"MaxRows"` -> Automatic (`$SourceVaultCatalogViewMaxRows` 行で描画打ち切り。All で全行)
 ### SourceVaultRegisterSummaryProvider[name, fn]

@@ -97,6 +97,7 @@ Options: Options[SourceVaultSeriesRelatedFiles] を継承: "MaxPrevious" -> 6, "
 既に開いていれば閉じて作り直す。WindowTitle "Routine Work", WindowSize {105, All}, WindowFloating -> True, WindowClickSelect -> False, Saveable -> False。位置は開いている "Claude Code" パレットの左隣・同じ高さ (間隔 4)。それが開いていないか FE がなければ WindowMargins -> {{Automatic, 113}, {Automatic, 4}}。メニューの パレット > Routine Work からも開ける。
 ラベルは $Language が "Japanese" なら日本語、他は英語。パレットの項目:
 - 一覧: 提案タスク ("proposals")、予定 ("agenda", SourceVaultRoutineAgendaView)、系列の候補 ("series")、上位の業務 ("business")
+- 検索: 検索欄の付いた一覧を開くボタンを並べる節。いまは「論文・資料」("search:sources", SourceVaultSourcesView[]) の 1 つ。ボタンは $iSVSPSearch (SeriesViewPrivate) の 1 項目 = 1 個で、key -> <|"Label" -> {日, 英}, "Title" -> {日, 英}, "Color", "View" -> {"関数名", 引数..}, "Tip" -> {日, 英}|> を足すと、ボタン・窓・使い方の行が増える。
 - メールの一覧: 未反映 ("mail-untracked", SourceVaultMailSearchIndexView "Work" -> "Untracked")、未処理 ("mail-open", "Work" -> "Open")。どちらも "DateFrom" は $SourceVaultMailWorkWindow (既定 60) 日前から。新着メール: SourceVaultMailEnsureLoaded + SourceVaultMailView で一覧を開き、ClaudeCode`ClaudeSubmitMailJob でバックグラウンドジョブを送信して SourceVaultMailFetchNew + SourceVaultMailAddSummaries を実行する。同じメールボックスのジョブが実行中かつ窓が開いていれば、その窓を前面に出す。ジョブ終了時の OnDone で iSVSPNewMailEnded を呼び、MailDB のシャードを再読み込みして $iSVSPNewMailJobs から除く。ジョブ進捗は NBAccess`NBWritePrintNotice で窓に書き込む。
 - 業務: 木を開く… / 確定… (名前・件名の語・除く語 (確定時のみ) を入力するダイアログ。確定済みの業務は選択メニューから選べる。除く語は「、」「,」「，」「;」区切り)
 - ノート: 関連を更新 (InputNotebook に SourceVaultSeriesRelatedFilesRefresh)

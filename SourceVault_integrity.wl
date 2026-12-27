@@ -2116,6 +2116,8 @@ $iSVIPolicyDynamicSymbols = {"$SourceVaultPrincipal", "$SourceVaultProvSessionKe
 $iSVIPolicyRuntimeStateSymbols = {
   (* SourceVault_webingest.wl: 補助の検索の取得のキャッシュ・速さの制限・止まっているサイト・公式サイトの実体名 *)
   "$iFBCache", "$iFBRate", "$iFBSiteDown", "$iFBEntityName",
+  (* SourceVault_webingest.wl・SourceVault_mcp.wl (2026-12-24): ツール 1 件の間だけ Block で置く受け渡し (別カーネル・非同期の通信の結果) *)
+  "$iWebDeferred", "$iSVMCPPrefetched",
   (* SourceVault_webguard.wl: 評判リスト (読み込んだ集合と確認の時刻)・会話の記録・来歴・公開の語の集まり・今のセッション・回答の文脈 (Block) *)
   "$iWGRep", "$iWGConversations", "$iWGProvenance", "$iWGPublicCorpus", "$SourceVaultWebGuardSession", "$iWGDecisionContext",
   (* claudecode.wl (2026-12-18): 使うたびに作業フォルダなどが書き足される。中身は AccessibleDirs の項目 (iSVIPolicyAccessibleDirs) が見る *)
@@ -2142,17 +2144,29 @@ iSVIApprovalGatedSettings[] := Module[{names},
 iSVIGatedValue["$packageDirectory"] := If[ValueQ[Global`$packageDirectory],
   Replace[iSVIPolicyDirForm[Global`$packageDirectory], _Missing :> Global`$packageDirectory], "Unset"];
 iSVIGatedValue[name_] := iSVIValueByName[name];
-SourceVaultIntegrityPolicySnapshot[] := Module[{items = iSVIPolicyItems[], dig},
+SourceVaultIntegrityPolicySnapshot[] := KeyDrop[iSVIPolicySnapshotFull[], "Detail"];
+(* 2026-12-24: 内訳 (Detail) つきの要約。基準に項目ごとの digest しか残していなかったので、PolicyChanged のとき「どの項目か」までしか分からず、
+   何が増えて何が消えたかを確かめるのに、古い一式を組み立て直してハッシュを合わせるしか無かった (12-09・12-18・12-24)。
+     - 名前の一覧の項目: 名前そのもの ("Names"。どれもソースに書いてある関数・変数・ツールの名前)。使う前に、項目の digest と合うかを確かめる
+     - 連想の項目: キーごとの digest ("KeyDigests"。値は残さない)
+   内訳は表示のためだけで、判定 (iSVIPolicyCheck) は今までどおり項目の digest で行う。公開の要約 (SourceVaultIntegrityPolicySnapshot) には入れない *)
+$iSVIPolicyNameItems = {"DenyHeads", "ApprovalHeads", "ApprovalSetSymbols", "SourceVaultApprovalHeads", "SourceVaultApprovalSetSymbols",
+  "ToolLoopAllowlist", "MCPDisabledTools"};
+iSVIPolicyDetail[items_Association] := Association @ KeyValueMap[Function[{k, v}, Which[
+    MemberQ[$iSVIPolicyNameItems, k] && ListQ[v] && AllTrue[v, StringQ], k -> <|"Names" -> v|>,
+    AssociationQ[v] && AllTrue[Keys[v], StringQ], k -> <|"KeyDigests" -> (Hash[#, "SHA256", "HexString"] & /@ v)|>,
+    True, Nothing]], items];
+iSVIPolicySnapshotFull[] := Module[{items = iSVIPolicyItems[], dig},
   dig = Hash[#, "SHA256", "HexString"] & /@ items;
   <|"Format" -> "SourceVaultPolicySnapshot/1", "Role" -> iSVIRole[], "Items" -> dig, "Digest" -> Hash[KeySort[dig], "SHA256", "HexString"],
-    "ComputedAtUTC" -> iSVINowIso[]|>];
+    "ComputedAtUTC" -> iSVINowIso[], "Detail" -> iSVIPolicyDetail[items]|>];
 iSVIPolicyBaselinePath[role_String] := iSVIHealthPath["policy-baseline-" <> ToLowerCase[role] <> ".json"];
 iSVIPolicyCheck[] := Module[{snap, base, items, changed, missingI, newI},
   If[iSVIRole[] === "Other",
     Return[<|"Health" -> "OK", "ReasonCode" -> "NotApplicable", "Role" -> "Other",
       "Message" -> "this kernel is neither the front end nor the SourceVault service (a subkernel, a script, or a front end still starting)",
       "Counts" -> <||>, "Changed" -> {}|>]];
-  snap = SourceVaultIntegrityPolicySnapshot[];
+  snap = iSVIPolicySnapshotFull[];
   (* 2026-11-11: service は自分の設定の要約を書き出し、FE の所有者がそれを ticket つきで service の基準として受け入れられるようにする *)
   If[snap["Role"] === "Service", Quiet @ Check[iSVIPublishServiceSnapshot[snap], $Failed]];
   base = iSVIReadJSON[iSVIPolicyBaselinePath[snap["Role"]]];
@@ -2185,8 +2199,9 @@ iSVIPublishServiceSnapshot[snap_Association] := Module[{p = iSVIServiceSnapshotP
   (* 内容が同じで新しければ書き直さない (毎分の書込を避ける)。新しさの判定のため $iSVIServiceSnapshotRefreshSeconds ごとには書く *)
   If[AssociationQ[cur] && Lookup[cur, "Digest", ""] === snap["Digest"] && NumericQ[at] && 0 <= AbsoluteTime[] - at < $iSVIServiceSnapshotRefreshSeconds,
     Return[cur]];
-  iSVIWriteJSON[p, Join[KeyTake[snap, {"Format", "Role", "Items", "Digest", "ComputedAtUTC"}],
-    <|"Pid" -> $ProcessID,
+  (* 2026-12-24: 内訳と、カーネルの起動の時刻も書く (FE が「何が変わったか」と「service が古いコードのまま動いていないか」を示すため) *)
+  iSVIWriteJSON[p, Join[KeyTake[snap, {"Format", "Role", "Items", "Digest", "ComputedAtUTC", "Detail"}],
+    <|"Pid" -> $ProcessID, "KernelStartedAtUTC" -> iSVIIsoOfAbs[iSVIKernelStartAbs[]],
       "MachineTag" -> If[Length[DownValues[SourceVault`SourceVaultMachineTag]] > 0, Quiet @ Check[SourceVault`SourceVaultMachineTag[], $MachineName], $MachineName]|>]]];
 iSVIReadServiceSnapshot[maxAge_] := Module[{p = iSVIServiceSnapshotPath[], s, at, age},
   If[p === $Failed || ! FileExistsQ[p],
@@ -2205,6 +2220,71 @@ iSVIReadServiceSnapshot[maxAge_] := Module[{p = iSVIServiceSnapshotPath[], s, at
     Return[Failure["ServiceSnapshotStale", <|"MessageTemplate" -> "The service policy snapshot is older than `1` seconds (is the service running?).",
       "MessageParameters" -> {maxAge}, "AgeSeconds" -> age, "Path" -> p|>]]];
   s];
+(* ---- 2026-12-24: 基準と今の設定の差 (SystemDoctor の Policy の [監査・受入] が見せる。読むだけ) ----
+   iSVIPolicyDiff[role] -> <|"Status" -> "Same" | "Changed" | "BaselineMissing" | "Unavailable", "Role", "Digest", "BaselineAcceptedAtUTC", "Rows",
+     "KernelStartedAtUTC", "NewerFiles", "DiffersFromFE"|>
+   Rows の 1 件 <|"Item", "Change" -> "Changed" | "New" | "Missing", "Basis" -> "Names" | "Keys" | "None", "Added", "Removed", "ChangedKeys", "Now"|>。
+   Basis が "None" は、基準 (2026-12-24 より前の受け入れ) に内訳が無いか、内訳が項目の digest と合わないとき。"Now" は今の名前 (かキー) の一覧。 *)
+iSVIIsoOfAbs[abs_?NumericQ] := DateString[abs, {"Year", "-", "Month", "-", "Day", "T", "Hour", ":", "Minute", ":", "Second", "Z"}, TimeZone -> 0];
+iSVIKernelStartAbs[] := AbsoluteTime[] - SessionTime[];
+(* 項目の内訳。名前の一覧は、項目の digest と合うものだけを使う (書き換えられた内訳で違う説明を見せないため) *)
+iSVIPolicyDetailOf[src_, item_String] := Module[{d, dig},
+  If[! AssociationQ[src] || ! AssociationQ[Lookup[src, "Items", None]] || ! AssociationQ[Lookup[src, "Detail", None]], Return[None]];
+  d = Lookup[src["Detail"], item, None]; dig = Lookup[src["Items"], item, None];
+  Which[
+    ! AssociationQ[d], None,
+    ListQ[Lookup[d, "Names", None]], If[Hash[d["Names"], "SHA256", "HexString"] === dig, d, None],
+    AssociationQ[Lookup[d, "KeyDigests", None]], d,
+    True, None]];
+iSVIPolicyDiffRow[item_String, change_String, base_, snap_, own_] := Module[{old, new, row},
+  old = iSVIPolicyDetailOf[base, item];
+  new = iSVIPolicyDetailOf[snap, item];
+  (* 内訳を書かない古い service: その項目の digest がこのカーネルと同じなら、こちらの内訳がそのまま当てはまる *)
+  If[new === None && AssociationQ[own] && Lookup[own["Items"], item, 1] === Lookup[snap["Items"], item, 2], new = iSVIPolicyDetailOf[own, item]];
+  row = <|"Item" -> item, "Change" -> change, "Basis" -> "None", "Added" -> {}, "Removed" -> {}, "ChangedKeys" -> {},
+    "Now" -> Which[new === None, {}, KeyExistsQ[new, "Names"], new["Names"], True, Keys[new["KeyDigests"]]]|>;
+  Which[
+    old === None || new === None, row,
+    KeyExistsQ[old, "Names"] && KeyExistsQ[new, "Names"],
+      Join[row, <|"Basis" -> "Names", "Added" -> Complement[new["Names"], old["Names"]], "Removed" -> Complement[old["Names"], new["Names"]]|>],
+    KeyExistsQ[old, "KeyDigests"] && KeyExistsQ[new, "KeyDigests"],
+      With[{o = old["KeyDigests"], n = new["KeyDigests"]},
+        Join[row, <|"Basis" -> "Keys", "Added" -> Complement[Keys[n], Keys[o]], "Removed" -> Complement[Keys[o], Keys[n]],
+          "ChangedKeys" -> Select[Intersection[Keys[o], Keys[n]], o[#] =!= n[#] &]|>]],
+    True, row]];
+(* カーネルの起動より後に更新されたパッケージ (退避や競合コピー = 名前に空白のあるものは除く) *)
+iSVIPolicyNewerFiles[startAbs_?NumericQ] := Module[{fs},
+  fs = Select[FileNames[{"NBAccess.wl", "claudecode.wl", "SourceVault*.wl"}, $iSVIPackageDir], ! StringContainsQ[FileNameTake[#], WhitespaceCharacter] &];
+  Sort[FileNameTake /@ Select[fs, With[{a = Quiet @ Check[AbsoluteTime[FileDate[#, "Modification"]], 0]}, NumericQ[a] && a > startAbs] &]]];
+iSVIPolicyNewerFiles[_] := {};
+iSVIPolicyDiff[role_String] := Module[{here = iSVIRole[], own, snap, base, items, bItems, changed, newI, missingI, start, out},
+  own = iSVIPolicySnapshotFull[];
+  snap = Which[role === here, own, role === "Service" && here === "FE", iSVIReadServiceSnapshot[900],
+    True, Failure["PolicyRoleNotSupported", <|"MessageTemplate" -> "The settings of role `1` cannot be read from a `2` kernel.", "MessageParameters" -> {role, here}|>]];
+  If[! AssociationQ[snap], Return[<|"Status" -> "Unavailable", "Role" -> role, "Reason" -> snap, "Rows" -> {}|>]];
+  items = snap["Items"];
+  start = If[role === here, iSVIKernelStartAbs[], With[{a = iSVIIsoToAbs[ToString @ Lookup[snap, "KernelStartedAtUTC", ""]]}, If[NumericQ[a], a, None]]];
+  out = <|"Role" -> role, "Digest" -> snap["Digest"], "KernelStartedAtUTC" -> If[NumericQ[start], iSVIIsoOfAbs[start], Null],
+    "NewerFiles" -> If[NumericQ[start], iSVIPolicyNewerFiles[start], {}],
+    "DiffersFromFE" -> If[role === here, {}, Select[Keys[items], KeyExistsQ[own["Items"], #] && own["Items"][#] =!= items[#] && # =!= "VerifierRegistry" &]]|>;
+  base = iSVIReadJSON[iSVIPolicyBaselinePath[role]];
+  If[! AssociationQ[base] || ! AssociationQ[Lookup[base, "Items", None]],
+    Return[Join[<|"Status" -> "BaselineMissing", "BaselineAcceptedAtUTC" -> Null, "Rows" -> {}|>, out]]];
+  bItems = base["Items"];
+  changed = Select[Keys[items], KeyExistsQ[bItems, #] && bItems[#] =!= items[#] && # =!= "VerifierRegistry" &];
+  newI = Select[Keys[items], ! KeyExistsQ[bItems, #] &]; missingI = Select[Keys[bItems], ! KeyExistsQ[items, #] &];
+  Join[<|"Status" -> If[changed === {} && newI === {} && missingI === {}, "Same", "Changed"],
+      "BaselineAcceptedAtUTC" -> Lookup[base, "AcceptedAtUTC", Null],
+      "Rows" -> Join[iSVIPolicyDiffRow[#, "Changed", base, snap, own] & /@ changed, iSVIPolicyDiffRow[#, "New", base, snap, own] & /@ newI,
+        iSVIPolicyDiffRow[#, "Missing", base, snap, own] & /@ missingI]|>, out]];
+(* 基準に残す内訳: 要約に付いてきたもの。無い項目 (内訳を書かない古い service) は、digest がこのカーネルと同じならこちらのものを使う *)
+iSVIPolicyBaselineDetail[snap_Association] := Module[{own = Null, d},
+  Association @ Map[Function[item,
+      d = iSVIPolicyDetailOf[snap, item];
+      If[d === None,
+        If[own === Null, own = iSVIPolicySnapshotFull[]];
+        If[own["Items"][item] === snap["Items"][item], d = iSVIPolicyDetailOf[own, item]]];
+      If[AssociationQ[d], item -> d, Nothing]], Keys[snap["Items"]]]];
 iSVIAcceptPolicyBaseline[ticket_, dryRun_, note_String] := iSVIAcceptPolicyBaseline[ticket, dryRun, note, Automatic, 900];
 iSVIAcceptPolicyBaseline[ticket_, dryRun_, note_String, role_, maxAge_] := Module[
   {here = iSVIRole[], target, snap, src = <||>, base, display, bindExtra, fn = "SourceVaultIntegrityAcceptBaseline"},
@@ -2214,7 +2294,7 @@ iSVIAcceptPolicyBaseline[ticket_, dryRun_, note_String, role_, maxAge_] := Modul
       "This kernel is neither the front end nor the SourceVault service (a subkernel, a script, or a front end still starting); accept SecurityProfile baselines from the front end.",
       "Role" -> target|>]]];
   Which[
-    target === here, snap = SourceVaultIntegrityPolicySnapshot[],
+    target === here, snap = iSVIPolicySnapshotFull[],
     target === "Service" && here === "FE",
       snap = iSVIReadServiceSnapshot[If[NumericQ[maxAge] && maxAge > 0, maxAge, 900]];
       If[FailureQ[snap], Return[snap]];
@@ -2235,7 +2315,8 @@ iSVIAcceptPolicyBaseline[ticket_, dryRun_, note_String, role_, maxAge_] := Modul
     "Bind" -> Append[bindExtra, "Display" -> iSVITicketDigest[display]]|>]];
   iSVIOwnerOperation[fn, "AcceptBaseline", bindExtra, display, ticket,
     Function[t, With[{w = iSVIWriteJSON[iSVIPolicyBaselinePath[target], Join[<|"Format" -> "SourceVaultPolicyBaseline/1", "Role" -> target, "Items" -> snap["Items"],
-        "Digest" -> snap["Digest"], "AcceptedAtUTC" -> iSVINowIso[], "TicketNonce" -> ToString @ Lookup[t, "Nonce", ""], "Note" -> note|>, src]]},
+        "Digest" -> snap["Digest"], "AcceptedAtUTC" -> iSVINowIso[], "TicketNonce" -> ToString @ Lookup[t, "Nonce", ""], "Note" -> note,
+        "Detail" -> iSVIPolicyBaselineDetail[snap]|>, src]]},
       Join[<|"Status" -> If[w === $Failed, "BaselineWriteFailed", "Accepted"], "Component" -> "SecurityProfile", "Role" -> target, "Digest" -> snap["Digest"]|>,
         KeyTake[src, {"Source", "SnapshotComputedAtUTC"}]]]]]];
 

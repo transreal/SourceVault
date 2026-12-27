@@ -131,7 +131,14 @@ SystemDoctor のパレットを開く（ShowClaudePalette / ShowDocPalette と�
 - 監視: [定期診断: 稼働中/停止中]（SourceVaultDiagnosticsStartTick (300 秒) / StopTick の切替）、[シャドウ監視]（SourceVaultShadowWatchStart / Stop の切替）、[シャドウ検査]（SourceVaultShadowedSystemSymbols の結果）。
 常駐の自動更新はしない（状態はパレット内の DynamicModule 変数をボタンが更新する）。ボタンの処理は ClaudeCode`ClaudeHoldFrontEnd で包み、その間は claudecode の共有 polling tick がフロントエンドに触れない。ウインドウは種類ごとに 1 つで、開き直すと前のものは閉じる。claudecode / ClaudePackageManager / SourceVault_issues が無い機能はダイアログで知らせる。
 ### SourceVaultSystemDoctorView[opts] → DynamicModule
-SourceVaultSystemDoctor の結果を表で表示する: 全体の状態、部品ごとの状態・理由 (ReasonCode)・メッセージ、ライセンス、（完全診断時）カーネルの種類と回収できる MCP カーネル、登録済み probe。部品の行には関連ウインドウを開くボタンが付く（Separation → 実行一覧、SupervisedProcesses → プロセス一覧、LogCoverage / Codex / WebAccessReview → 診断ログ）。[再診断]（軽量）、[完全診断 (プロセス構成込み)]、[診断を記録]（"Emit" -> True で diagnostics-log に DoctorRun を残す）で描き直す。状態 Unknown は灰色の「不明」として表示する。
+SourceVaultSystemDoctor の結果を表で表示する: 全体の状態、部品ごとの状態・理由 (ReasonCode)・メッセージ、ライセンス、（完全診断時）カーネルの種類と回収できる MCP カーネル、登録済み probe。部品の行には関連ウインドウを開くボタンが付く（Separation → 実行一覧、SupervisedProcesses → プロセス一覧、LogCoverage / Codex / WebAccessReview → 診断ログ）。問題への対応もこの表から始められる:
+- Instructions [監査・受入]: 指示ファイルの変更を見て、所有者 ticket で基準に受け入れる。
+- Policy [監査・受入] (2026-12-24): この FE とサービスのそれぞれについて、受け入れた基準と違う項目と、増えた・消えた名前、値の変わった変数を示し、選んだ役割の基準を所有者 ticket で受け入れる。サービスが古いコードのまま・起動より後に更新されたパッケージがあるときは、先に再起動するよう知らせる（受け入れても再起動のあとにまた障害になるため。止めはしない）。窓を見ている間に設定が動いていたら受け入れない。表の Policy の行はこの FE の分。
+- PolicyProposals [確認・回答] (2026-12-24): SourceVaultPolicyProposalsView["Answer" -> "Direct"] の窓を開き、ボタンでその場で答える。
+- Models [監査・受入] (2026-12-24): 新しい・消えたモデル、テンプレートと版の変化を示し、所有者 ticket で ModelManifest の基準に受け入れる。差が無ければモデルの一覧を開く。
+- Egress [Web 集計]、KnowledgeHealth [健全性]、Integrity [検出一覧]、Provenance [来歴の充足]: それぞれの表示を開く。
+
+[再診断]（軽量）、[完全診断 (プロセス構成込み)]、[診断を記録]（"Emit" -> True で diagnostics-log に DoctorRun を残す）で描き直す。状態 Unknown は灰色の「不明」として表示する。
 Options: "IncludeTopology" -> False
 ### SourceVaultRepositoryStatus[opts] → List | Failure
 $packageDirectory にソース (`<pkg>.wl` または Paclet) があり github.wl が管理する (GitHubREST`GitHubManagedRepositories) パッケージごとに (ほかのパッケージの upload_manifest.json の files に `<そのパッケージ>_*.wl` として入っている補助モジュールと、名前に空白を含む競合コピーは除く。補助モジュールの変更はその親パッケージの行に入る)、ドキュメントの鮮度 (GitHubREST`PackageDocsFreshnessGate) と前回コミットからの変更 (GitHubREST`PackageCommitDiff、GithubRepositories のミラーとの差) を返す。読み取りだけで、ネットワークは使わない (30 件で約 6 秒)。要対応 (古いドキュメント・変更あり・ミラーなし・判定失敗) の行が先。
@@ -151,7 +158,9 @@ Options: "ShowAll" -> False
 
 ## プローブレジストリ
 ### SourceVaultDiagnosticsRegisterProbe[id_String, probeFn_] → id
-プロデューサヘルスプローブを id で登録。probeFn は SourceVaultSystemDoctor から 0-arg で呼ばれ、health string / "Health" キーを持つ Association（"Component" キーがあればそれを component 名にする）/ component-name -> <|"Health"->...|> の Association のいずれかを返さねばならない。同一 id の再登録は置換。レジストリは本ファイルの Get[] 再実行を生き残る（プロデューサは自身のロード時に弱く登録）。id を返す。
+### SourceVaultDiagnosticsRegisterProbe[id_String, probeFn_, stepFn_] → id
+プロデューサヘルスプローブを id で登録。probeFn は SourceVaultSystemDoctor から 0-arg で呼ばれ、health string / "Health" キーを持つ Association（"Component" キーがあればそれを component 名にする）/ component-name -> <|"Health"->...|> の Association のいずれかを返さねばならない。同一 id の再登録は置換（2 引数形での再登録は既存の stepFn を破棄する）。レジストリは本ファイルの Get[] 再実行を生き残る（プロデューサは自身のロード時に弱く登録）。id を返す。
+3 引数形（2026-12-24）: stepFn[seconds] は同じプローブを約 seconds 秒ずつの短い回に分けて走らせるもので、バックグラウンド tick の段階実行に使う。完了するまで Missing["Continue"] を返し、完了時に probeFn[] と同じ結果を返す。
 ロード時に組込み登録: "LogCoverage"（SourceVaultDiagnosticsLogCoverageProbe）, "Codex"（ClaudeCode`ClaudeCodexHealthProbe を弱く呼ぶ; claudecode 未ロードなら OK/NotApplicable、lookup 失敗（一時的障害）なら OK/ProbeSkipped）, "Separation"（2026-11-01。ClaudeCode`ClaudeSeparationHealthProbe を同じ形で弱く呼ぶ。ClaudeCheckSeparation / ClaudeFixSeparation の実行記録だけを読み、閉じられていない途切れた実行があれば Degraded / SeparationRunAbandoned、24 時間以内の失敗があれば Degraded / SeparationRunFailed）, "system-symbol-shadow"（SourceVaultShadowedSystemSymbols が非空なら Degraded / SystemSymbolShadowed、スキャン失敗は Degraded / ProbeError）。
 ### SourceVaultDiagnosticsListProbes[] → List
 登録済み診断プローブ id のリストを返す。
@@ -197,6 +206,7 @@ shadow watch を無効化し、（自分がインストールしたものであ�
 - heartbeat の doctor 結果から監視対象コンポーネント（`$iSVDiagWatchedComponents`: LogCoverage, Codex, WebAccessReview, MCPKernels, Provenance, MonitorSelf, Instructions, Policy, Integrity, Models, Egress, KnowledgeHealth。MCPKernels 以降は既定一覧と別に追加されるので、稼働中のカーネルで読み直しても入る。Provenance / MonitorSelf / Instructions / Policy のプローブは [SourceVault_integrity](https://github.com/transreal/SourceVault_integrity) が登録し state.json を読むだけ（03 v0.4 §7））の Degraded / Failing を警告へ escalate する（(component, reason) ごとに 24h に 1 回、Severity High の issue DB signal・status band/mail・FE 通知。回復でキーを忘れ再発時は再警告。プローブ自身の異常は ProbeFault として別文言）。重複抑止状態は `<LocalState>/diagnostics/warn-state.json` に永続化し（7 日より古い項目は保存時に削除）、FE 再起動後も抑止が続く。tick の doctor はプロセス構成を見ないので、重複 MCP カーネルだけではここから警告しない。
 - aborted write により開いたままの stray vault file stream を解放する（SourceVaultReleaseFileStreams の "MinAgeSeconds" -> 600: 10 分アイドルのストリームのみ。tick は main evaluation を interrupt するため使用中ストリームを閉じると kernel がクラッシュする; 開いたハンドルは Dropbox sync をブロックし conflicted copy を招くため。解放時は StrayStreamsReleased を記録）。
 - comprehensive doctor が freshness window（90000 秒 = 24h+1h grace）内に走っていなければ ReasonCode "DoctorStale"（一度も走っていなければ "DoctorNotRunning"）を記録する（ログは 1 日 1 回まで）。
+- 遅いプローブは stepFn 付きで登録されていれば短い回に分けて段階実行される（`$iSVDiagStepSeconds` = 0.4 秒/回、`$iSVDiagSlowProbeSeconds` = 0.5 秒超を遅いと見なす、キャッシュ上限 `$iSVDiagSlowProbeMaxAge` = 1800 秒、`$iSVDiagStepperMaxTurns` = 600 回で打ち切り）。
 Options: "IntervalSeconds" -> 60 (body の throttle 秒数), "Force" -> False (True で throttle を無視)
 ### SourceVaultDiagnosticsStartTick[opts] → Association
 claudecode の共有 polling base（ClaudeRegisterPollingTick）に SourceVaultDiagnosticsTick を弱く登録する（Phase "SourceVaultDiagnostics", Priority 1, Suppressible, RunInline, DueFn）。"DueFn" は tick 本体と同じ throttle を kernel 内だけで判定し、False の間は共有 tick が FE への問い合わせなしにこのハンドラを飛ばす（FE との同期要求の衝突によるフリーズを避ける, 2026-11-28）。claudecode 不在時は <|"Status"->"ClaudeCodeAbsent"|> で no-op。成功時は <|"Status"->"Registered", "Key", "IntervalSeconds"|>。独自の ScheduledTask は作らない（rule 95）。Front End kernel（$Notebooks True）ではロード後フックが "IntervalSeconds" -> 300 で自動 start する（service / script kernel は対象外。ロード前に Global`$SourceVaultDiagnosticsDisableAutoTick = True で無効化）。

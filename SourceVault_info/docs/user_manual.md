@@ -307,6 +307,8 @@ SourceVaultSourcesView[Select[rows, #["PrivacyLevel"] < 0.5 &]]
 
 `SourceVaultSourcesView` はさらに `"MaxRows" -> Automatic` (`$SourceVaultCatalogViewMaxRows` 行で打ち切り。`All` で全行) を受け付けます。
 
+表の上の検索欄に語を入れて［検索］を押すと、題名・著者・サマリーなどにその語を含む行だけになります (空白で区切ると、全部の語を含む行)。［全件］で元に戻ります。`query` を付けて呼んだときは、その結果の中だけを探します。Routine Work パレットの「検索」にある「論文・資料」からも同じ表を開けます。
+
 > 対象は SourceVault ingest 済みソース (`src-*` record) のみです。PDF 検索索引 (PDFIndex コレクション。学生便覧等) は含まれません — それらの横断は `SourceVaultSummaries` (`pdfindex` provider) を、本文検索は `SourceVaultSearch[query, "Group" -> name]` を使ってください。
 
 #### SourceVaultArXiv / SourceVaultArXivView — arXiv 専用ビュー

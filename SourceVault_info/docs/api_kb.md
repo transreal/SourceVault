@@ -21,7 +21,7 @@ Default KB name used when kbId is omitted (MCP / local voice bridge default to t
 型: String, 初期値: "kb-public"
 Default release context name for the KB.
 ### SourceVaultKBRegisterDefaults[] → Association
-Registers the KB release contexts ("kb-public" = cloud-allowed, MaxPrivacyLevel 0.35; "kb-local" = local TTS only, MaxPrivacyLevel 0.85). Runs automatically on load; idempotent. Returns <|"Status"->"OK"|"Skipped", ...|>.
+Registers the KB release contexts ("kb-public" = cloud-allowed, MaxPrivacyLevel 0.35; "kb-local" = local TTS only, MaxPrivacyLevel 0.85). Runs automatically on load; idempotent. Returns <|"Status"->"OK"|"Skipped", ...|> ("Skipped" with Reason "SearchIndexUnavailable" when SourceVaultRegisterReleaseContext is not loaded).
 
 ## KB Management
 ### SourceVaultKBRoot[kbId] → String
@@ -53,9 +53,9 @@ Batch-ingests multiple slide notebooks; a directory is searched recursively for 
 → Association (batch summary)
 Options: all SourceVaultKBIngestSlideDeck options, plus "FileNamePattern" -> "*.nb", "Exclude" -> {substring...}, "MaxFiles" -> Automatic
 ### SourceVaultKBIngestPDFCollection[kbId, collection, opts]
-Imports chunks from an existing PDFIndex collection into the KB (e.g. student handbook reuse). PDFIndex is read once at ingest time; search never touches it, keeping queries fast. Fails with "PDFIndexUnavailable", "PDFIndexLoadFailed", "NoChunks".
+Imports chunks from an existing PDFIndex collection into the KB (e.g. student handbook reuse). PDFIndex is read once at ingest time (PDFIndex.wl is auto-loaded from the package directory if needed); search never touches it, keeping queries fast. Fails with "PDFIndexUnavailable", "PDFIndexLoadFailed", "NoChunks".
 → Association
-Options: "Group" -> None (registered search group name; inherits PrivacyLevel/ReleaseContext), "Docs" -> All (list of docId to include), "PrivacyLevel" -> Automatic (from group or 0.3), "Tags" -> {}, "MaxChunks" -> Automatic, "SourceId" -> Automatic (default "pdf-<collection>[-<group>]"), "Title" -> Automatic, "Verbose" -> True
+Options: "Group" -> None (registered search group name; inherits PrivacyLevel/ReleaseContext), "Docs" -> All (list of docId to include), "PrivacyLevel" -> Automatic (from group's AssignPrivacyLevel or 0.3; raised to the highest "privacy" among the ingested docs if that is greater, unknown doc privacy counts as 1.0 — one level per source, so split confidential PDFs into a separate SourceId via "Docs"), "Tags" -> {}, "MaxChunks" -> Automatic, "SourceId" -> Automatic (default "pdf-<collection>[-<group>]"), "Title" -> Automatic, "Verbose" -> True
 ### SourceVaultKBIngestTexts[kbId, sourceId, items, opts]
 Ingests arbitrary text fragments as a source document (web-fetched content, hand-added notes). items is a list of strings, or a list of <|"Title","Text","URL","Locator"|>.
 → Association (<|"Status"->"OK", "KBId", "SourceId", "Passages", "PrivacyLevel"|> or Failure: "NoTexts", "SourceSaveFailed")
@@ -91,7 +91,7 @@ Options: all SourceVaultKBSearch options, plus "MaxContextCharacters" -> 1200, "
 ### SourceVaultKBNeighbors[kbId, seed, opts]
 Graph-RAG seeded by a node instead of a query: propagates k hops from seed (e.g. "the page currently open") and returns nearby chunks aggregated to slide level. Use for context-aware follow-up ("what's near this") rather than keyword search. Short form SourceVaultKBNeighbors[seed, opts] uses $SourceVaultKBDefaultId.
 → List of Association (slide-level results) or Failure ("SeedNotFound")
-seed: node id string (e.g. "s:<sourceId>:<slideIndex>"), or {sourceId, slideIndex}, or <|"SourceId","SlideIndex"|>
+seed: node id string (e.g. "s:<sourceId>:<slideIndex>"; a bare sourceId-style string is also tried with "s:" prefix), or {sourceId, slideIndex}, or <|"SourceId","SlideIndex"|>
 Options: "Hops" -> 2, "Damping" -> 0.45, "Limit" -> 5, "ReleaseContext" -> Automatic, "IncludeSeed" -> False (exclude the seed slide itself from results), "MaxCharactersPerResult" -> 700, "FrontierCap" -> 240, "DeadlineMs" -> 400
 
 ## Graph / View

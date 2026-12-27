@@ -217,6 +217,10 @@ Ask はオーナーに問い合わせ (FE があれば ダイアログ、service
 
 同ファイルは **計算ノートブック**（論文・SourceVault の文書・KG のノード・過去のスライドなど複数素材から作った、Mathematica の計算と結果のノートブック）の登録簿も持ちます（`SourceVaultRegisterComputeNotebook` / `SourceVaultComputeNotebook` / `SourceVaultComputeNotebooks[View]`、URI は `sv://computenb/<Id>`）。素材の最大 PrivacyLevel を継承し、セルの単位は KG のノードとして 1 つのストーリーにまとめられます。各 Mail 関数と同様、初回呼び出し時にオンデマンドでロードされます。
 
+### 論文から作るスライドのプロジェクト (SourceVault_slideproject)
+
+`SourceVault_slideproject.wl` は、論文の一覧の「＋ スライドNB」から解説スライドのノートブックを作り始め、できたノートをプロジェクトの一覧 (`SourceVaultSlideProjectsView[]`) で管理します。1 つの論文に枚数や聴き手の違う版を何冊でも持て、複数の論文をまとめたサーベイや、独自の拡張を合わせたスライドも作れます。ノートは先頭のヘッダのキーワード `SlideWorkflow` で見つけるので、`$onWork`・`$offWork`・`$packageDirectory` の中で移動や改名をしても ID で追いかけ、決められないときは移動先の候補を出します。一覧の上の検索欄で、プロジェクト名やサマリーから探せます。
+
 ### 検索ビューと行動ログ (SourceVault_searchview)
 
 `SourceVault_searchview.wl` は検索結果を、単なるランキング済みリストではなく **「たどれる作業面（live view）」**として返します。`SourceVaultBuildSearchView` が gate 済み検索から view object（RankedList / ContextSubgraphNotebook / GraphPlot / OrderedTree）を作り、`SourceVaultFollowSearchViewLink` でリンクをたどるたびに `SourceVaultRecordTopicItemInteraction` が閲覧・追記行為を interaction meta-layer として記録します。`SourceVaultAppendGraphAnnotation` は node への追記を非破壊に別 object 化し、調査ブランチを作ります。**meta-layer の boost は release gate を緩めません**。1 回の検索セッションを「どのクエリを組み立て、どの結果を見て、何を根拠にしたか」の探索グラフとして記録する Retrieval Episode（`SourceVaultStartRetrievalEpisode` 等）は、query 拡張や ranking prior の学習に使う高機密の行動ログ（PrivacyLevel 1.0、NoCloudLLM）として扱われます。
@@ -338,6 +342,7 @@ SourceVault_simrun.wl                   シミュレーション実行基盤 (�
 SourceVault_packageapi.wl               パッケージ API 索引 (aux、wiring の後)
 SourceVault_papernb.wl                  翻訳ノートブック・計算ノートブック登録簿 (初回呼び出し時にオンデマンドロード)
 SourceVault_oapdf.wl                    オープンアクセス PDF の探索・取り込み・手動添付 (papernb の次、ingest が自動呼び出し)
+SourceVault_slideproject.wl             論文から作るスライドのノートブックの一覧・移動の追跡・作成 (oapdf の次)
 SourceVault_workflowregistry.wl         コード化ワークフローのオンデマンドローダ (SourceVault_workflows/ 配下を解決)
 SourceVault_autotrigger.wl              自動トリガスケジューラ (対話 FE カーネルでのみ自動起動)
 SourceVault_promptrouter.wl             同ディレクトリにあれば自動ロード
@@ -1201,6 +1206,7 @@ SourceVaultNotebookSummary[nbPath]
 | `api_course_private.md` | 授業支援 非公開拡張 API（配点シミュレーション、非公開・CodePrivacyLevel 0.1） |
 | `api_slidedeck.md` | 発表登録簿 API（発表タイトル→Sliden mp4 / ポスター PDF URL・発表シナリオ対応表） |
 | `api_papernb.md` | 翻訳ノートブック登録簿 + 計算ノートブック登録簿 API（`DocImportPaper` / `DocImportWebPage` 委譲・訳先言語ごとの登録・元ソース/素材の PrivacyLevel 継承・OA PDF 優先・SlideWorkflow 文献解決） |
+| `api_slideproject.md` | 論文から作るスライドのノートブックの一覧 API（走査・移動/改名の追跡・再リンク・作成・Claude Code での作業開始） |
 | `api_voice.md` | ローカル音声資産 API（Piper Plus TTS・AivisSpeech Engine・Vosk ASR の解決・合成） |
 | `api_vision.md` | ローカル視覚資産 API（人物検出・姿勢推定 ONNX モデルの解決・導入） |
 | `api_realtime.md` | クラウド音声対話 API（OpenAI Realtime / GPT-Live・Python worker 連携・スライド制御/QA ツール接続・GPT-Live の割り込み処理・台本の確認付き配信・背景コンテキスト注入・無音キープアライブ・Private ノートブックの拒否） |

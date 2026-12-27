@@ -392,7 +392,9 @@ SourceVaultSearXNGSearch[query_String, OptionsPattern[]] := Module[
     If[IntegerQ[page], {"pageno" -> ToString[page]}, {}]
   ];
   req = HTTPRequest[endpoint <> "/search", <|"Query" -> qpairs|>];
-  resp = iSearXNGRead[req, timeout];
+  resp = iWebDeferredResponse[
+    iWebDeferLeaf[<|"Kind" -> "HTTP", "Request" -> req, "Limit" -> If[NumericQ[timeout], timeout, 20]|>, iSearXNGRead[req, timeout]],
+    {"StatusCode", "Body"}];
   Which[
     resp === $TimedOut,
       iSearXNGNoteHealth["Unreachable", {}, 0, endpoint];
@@ -446,11 +448,50 @@ SourceVaultSearXNGSearch[query_String, OptionsPattern[]] := Module[
       |>]]
 ];
 
+(* ---- 通信の待ちの間、カーネルを離すための継ぎ目 (2026-12-24) ----
+   ローカル LLM のツールループは FE のカーネルでツールを動かすので、SearXNG の応答待ち (6 秒) や取得したページの待ち (最大 20 秒)・
+   HTML の本文抽出 (割り込めない) の間、FE が固まった。ループは、ツール 1 件の間だけ $iWebDeferred を Block で置く
+   (<|"Guard" -> <|鍵 -> 判定|>, "Leaf" -> <|鍵 -> 値|>|>)。待つ所 (iWebDeferLeaf) に来ると、値がまだ無ければ tag "SourceVaultWebDeferred"
+   の Throw で抜け、ループが非同期に済ませてから、同じツールをもう一度始めから呼ぶ。待つ所より前にあるのは関所だけなので、関所の
+   判定はこの呼び出しの間だけ覚えておき、2 回目に問い直さない (記録・送信量の計上・承認の依頼が 2 重にならない)。
+   待つ所が続けて 2 つ以上ある経路 (予備の検索) では、済んだ段の結果も同じく覚えておく (iWebOnce)。
+   None (既定) のときは今までどおりその場で待つ。提案コードが書き換えると関所の判定を差し替えられるので、代入は承認の対象にする。 *)
+If[! ValueQ[$iWebDeferred], $iWebDeferred = None];
+If[Length[DownValues[NBAccess`NBRegisterApprovalSetSymbols]] > 0,
+  Quiet @ NBAccess`NBRegisterApprovalSetSymbols[{"$iWebDeferred"}]];
+SetAttributes[iWebDeferLeaf, HoldRest];
+iWebDeferLeaf[leaf_Association, now_] := If[! AssociationQ[$iWebDeferred], now,
+  With[{k = Hash[KeyDrop[leaf, "Limit"], "SHA256", "HexString"]},
+    If[KeyExistsQ[$iWebDeferred["Leaf"], k], $iWebDeferred["Leaf"][k],
+      Throw[Append[leaf, "Key" -> k], "SourceVaultWebDeferred"]]]];
+iWebDeferredReadyQ[leaf_Association] := AssociationQ[$iWebDeferred] &&
+  KeyExistsQ[$iWebDeferred["Leaf"], Hash[KeyDrop[leaf, "Limit"], "SHA256", "HexString"]];
+(* 1 回だけ行う段: 終わった値を覚えておき、呼び直しでは値だけを返す (途中で Throw したら覚えない) *)
+SetAttributes[iWebOnce, HoldRest];
+iWebOnce[tag_, expr_] := If[! AssociationQ[$iWebDeferred], expr,
+  With[{k = Hash[{"Once", tag}, "SHA256", "HexString"]},
+    If[! KeyExistsQ[$iWebDeferred["Leaf"], k], With[{v = expr}, $iWebDeferred["Leaf"] = Append[$iWebDeferred["Leaf"], k -> v]]];
+    $iWebDeferred["Leaf"][k]]];
+(* 非同期の応答 (<|"Deferred" -> True, StatusCode, ContentType, Headers, BodyByteArray|>) を、URLRead[req, keys] と同じ形にする。
+   その場で待って得た応答 ("Deferred" が無い) はそのまま *)
+iWebDeferredResponse[r_Association, keys_List] := If[! TrueQ[Lookup[r, "Deferred", False]], r, iWebDeferredResponseBuild[r, keys]];
+iWebDeferredResponseBuild[r_Association, keys_List] := Module[{b = Lookup[r, "BodyByteArray", None], resp},
+  If[! ByteArrayQ[b], b = ByteArray[{}]];
+  resp = HTTPResponse[b, <|"StatusCode" -> Lookup[r, "StatusCode", 0], "ContentType" -> Lookup[r, "ContentType", Automatic],
+    "Headers" -> Replace[Lookup[r, "Headers", {}], Except[_List] -> {}]|>];
+  Association[(# -> Switch[#, "StatusCode", Lookup[r, "StatusCode", 0], "BodyByteArray", b,
+      "ContentType", ToString @ Lookup[r, "ContentType", ""], _, Quiet @ resp[#]]) & /@ keys]];
+iWebDeferredResponse[r_, _] := r;   (* $TimedOut / $Failed *)
+
 (* ---- Web egress guard (SourceVault_webguard.wl, 弱結合) ----
    SearXNG 中継 / URL 取得の前に関所 (SourceVaultWebGuardCheck) を通す。
    関所が未ロードのときは fail-closed: LLM 主体 (Actor.Type =!= HumanUser) は Deny、
    オーナー自身の呼び出しは素通し ($SourceVaultWebGuardRequired = False で LLM も素通し)。 *)
-iWebGuardGate[req_Association] := Module[{actor, llmQ},
+iWebGuardGate[req_Association] := If[! AssociationQ[$iWebDeferred], iWebGuardGateNow[req],
+  With[{k = Hash[KeyTake[req, {"Kind", "Query", "Url", "Channel"}], "SHA256", "HexString"]},
+    If[! KeyExistsQ[$iWebDeferred["Guard"], k], $iWebDeferred["Guard"] = Append[$iWebDeferred["Guard"], k -> iWebGuardGateNow[req]]];
+    $iWebDeferred["Guard"][k]]];
+iWebGuardGateNow[req_Association] := Module[{actor, llmQ},
   If[Length[DownValues[SourceVault`SourceVaultWebGuardCheck]] > 0,
     Return[Quiet @ Check[SourceVault`SourceVaultWebGuardCheck[req],
       <|"Decision" -> "Deny", "Reason" -> "GuardError",
@@ -561,7 +602,7 @@ SourceVaultWebSearch[query_String, opts : OptionsPattern[]] := Module[
     sopts = Append[FilterRules[sopts, Except["Engines"]], "Engines" -> engines],
     If[! AssociationQ[guard] && ListQ[OptionValue["Engines"]],
       route = "EnginesOnly"; routeWhy = "SubmittedJob"; engines = OptionValue["Engines"]]];
-  run = SourceVaultSearXNGSearch[query, Sequence @@ sopts];
+  run = iWebOnce[{"SearXNG", query, sopts}, SourceVaultSearXNGSearch[query, Sequence @@ sopts]];
   (* V5 (文書 12 §3.5、2026-11-13): 検索の裏側の障害のときは、予備の経路 (Wikipedia・公式サイトなど) で調べる。
      検索語は上で関所を通っている。結果が 1 件でもあれば、通常の結果と同じ形に置き換える (BackendStatus "Fallback")。
      無ければ、障害をそのまま返す (呼び出し側が「検索が使えない」と伝える)。 *)
@@ -893,9 +934,12 @@ SourceVaultWebRecoverStaleJobs[] := Module[{jobs, stale, n = 0},
    可変メタ (priority / reference events) は LocalState sidecar に置く (spec B1)。 *)
 
 iWebFetchUrl[url_String, timeout_] := Module[{resp},
-  resp = TimeConstrained[
-    Quiet @ Check[URLRead[HTTPRequest[url], {"StatusCode", "ContentType", "BodyByteArray"}], $Failed],
-    If[NumericQ[timeout], timeout, 30], $TimedOut];
+  resp = iWebDeferredResponse[
+    iWebDeferLeaf[<|"Kind" -> "HTTP", "Request" -> HTTPRequest[url], "Limit" -> If[NumericQ[timeout], timeout, 30]|>,
+      TimeConstrained[
+        Quiet @ Check[URLRead[HTTPRequest[url], {"StatusCode", "ContentType", "BodyByteArray"}], $Failed],
+        If[NumericQ[timeout], timeout, 30], $TimedOut]],
+    {"StatusCode", "ContentType", "BodyByteArray"}];
   Which[
     resp === $TimedOut, Failure["FetchTimeout", <|"Url" -> url|>],
     resp === $Failed || ! AssociationQ[resp], Failure["FetchFailed", <|"Url" -> url|>],
@@ -1005,8 +1049,10 @@ SourceVaultWebFetch[url_String, OptionsPattern[]] := Module[
   (* 非 2xx (401/403/404/5xx 等) は本文として扱わない。bot ブロックや paywall の
      スタブを「成功」保存しないよう FetchFailed にする。body は監査用に保存する。 *)
   ext = If[IntegerQ[status] && 200 <= status <= 299,
-    iWebExtractClean[bytes, ct, url],
+    iWebDeferLeaf[<|"Kind" -> "Extract", "Bytes" -> bytes, "ContentType" -> ct, "Url" -> url, "Limit" -> 40|>,
+      iWebExtractClean[bytes, ct, url]],
     <|"ExtractionStatus" -> "FetchFailed", "Reason" -> "HTTP " <> ToString[status]|>];
+  If[! AssociationQ[ext], ext = <|"ExtractionStatus" -> "Failed", "Reason" -> "ExtractionTimeout"|>];
   cleanText = Lookup[ext, "CleanText", ""];
   (* 取得/抽出失敗 (FetchFailed / Failed) は EvidenceGap に記録。Skipped (PDF 等) は対象外。 *)
   es = Lookup[ext, "ExtractionStatus", ""];
@@ -2097,23 +2143,31 @@ iFBRateNoteSent[group_String] := With[{now = AbsoluteTime[], st = Lookup[$iFBRat
 iFBRateNoteLimited[group_String, retryAfter_] := With[{st = Lookup[$iFBRate, group, <||>]},
   $iFBRate[group] = Append[st, "Until" -> AbsoluteTime[] + Clip[If[NumericQ[retryAfter], retryAfter, 60], {5, 900}]]];
 (* 実際に送る (試験ではこれを差し替える)。戻り値 <|StatusCode, ContentType, BodyByteArray, RetryAfter|> か Failure *)
-iFBHTTPSend[url_String, timeout_, ua_String] := Module[{resp, ra},
+iFBHTTPSend[url_String, timeout_, ua_String] := Module[{resp},
   resp = TimeConstrained[
     Quiet @ Check[URLRead[HTTPRequest[url, <|"UserAgent" -> ua|>], {"StatusCode", "ContentType", "BodyByteArray", "Headers"}], $Failed],
     If[NumericQ[timeout], timeout, 8], $TimedOut];
+  iFBShape[url, resp]];
+(* 非同期の応答だけを同じ形に直す (その場で送った応答は iFBHTTPSend が直している) *)
+iFBDeferredShape[url_String, r_] := If[(AssociationQ[r] && TrueQ[Lookup[r, "Deferred", False]]) || MemberQ[{$TimedOut, $Failed}, r],
+  iFBShape[url, iWebDeferredResponse[r, {"StatusCode", "ContentType", "BodyByteArray", "Headers"}]], r];
+iFBShape[url_String, resp_] := Module[{ra},
   If[! AssociationQ[resp], Return[Failure[If[resp === $TimedOut, "FetchTimeout", "FetchFailed"], <|"Url" -> url|>], Module]];
   ra = FirstCase[Replace[Lookup[resp, "Headers", {}], Except[_List] -> {}],
     (k_String -> v_String) /; ToLowerCase[k] === "retry-after" :> StringTrim[v], None];
   Append[KeyDrop[resp, "Headers"], "RetryAfter" -> If[StringQ[ra] && StringMatchQ[ra, DigitCharacter ..], FromDigits[ra], None]]];
-iFBHTTPGet[url_String, timeout_ : 6] := Module[{group = iFBRateGroup[url], now = AbsoluteTime[], hit, wait, r, st},
+iFBHTTPGet[url_String, timeout_ : 6] := Module[{group = iFBRateGroup[url], now = AbsoluteTime[], hit, wait, r, st, leaf},
   hit = Lookup[$iFBCache, url, None];
   If[ListQ[hit] && now - First[hit] < 600, Return[Last[hit], Module]];
-  wait = iFBRateWait[group];
-  If[NumericQ[wait],
-    $iFBLimitedHit = True;
-    Return[Failure["FallbackRateLimited", <|"Group" -> group, "RetryAfterSeconds" -> Ceiling[wait], "Sent" -> False|>], Module]];
-  iFBRateNoteSent[group];
-  r = iFBHTTPSend[url, timeout, iFBUserAgent[]];
+  leaf = <|"Kind" -> "HTTP", "Request" -> HTTPRequest[url, <|"UserAgent" -> iFBUserAgent[]|>], "Limit" -> If[NumericQ[timeout], timeout, 8]|>;
+  (* 呼び直しで応答がもう届いているときは、上限の計算に 2 度数えない *)
+  If[! iWebDeferredReadyQ[leaf],
+    wait = iFBRateWait[group];
+    If[NumericQ[wait],
+      $iFBLimitedHit = True;
+      Return[Failure["FallbackRateLimited", <|"Group" -> group, "RetryAfterSeconds" -> Ceiling[wait], "Sent" -> False|>], Module]];
+    iFBRateNoteSent[group]];
+  r = iFBDeferredShape[url, iWebDeferLeaf[leaf, iFBHTTPSend[url, timeout, iFBUserAgent[]]]];
   If[! AssociationQ[r], Return[r, Module]];
   st = Lookup[r, "StatusCode", 0];
   If[st === 429 || st === 503,

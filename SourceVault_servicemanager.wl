@@ -1119,7 +1119,19 @@ iWebChatLocal[prompt_String, modelOverride_, tok_ : Missing["NoToken"]] := Modul
 
 (* ライセンス/課金ポリシーに従い、要求された ChatModel spec と policy(IP/owner/billing) から
    実際に使うバックエンドを決める。これが「ClaudeCode はオーナーのみ」を強制する中核。 *)
+iWebCloudSpecQ[s_String] := MemberQ[{"cloud", "api"}, s] || StringStartsQ[s, "cloud:" | "api:"];
+(* 値が数でない・0.5 を超える・NBAccess が決めた Claude の上限を超える、のどれかならクラウドに送らない *)
+iWebLocalOnlyQ[pl_] := ! (NumericQ[pl] && TrueQ[pl <= 0.5] && With[
+  {lim = If[Length[DownValues[NBAccess`NBGetProviderMaxAccessLevel]] > 0,
+     Quiet @ Check[NBAccess`NBGetProviderMaxAccessLevel["claudecode"], 0.5], 0.5]},
+  TrueQ[pl <= If[NumericQ[lim], lim, 0.5]]]);
+iWebAskPolicy[policy_, results_List] := Append[If[AssociationQ[policy], policy, <||>],
+  "LocalOnly" -> AnyTrue[results, iWebLocalOnlyQ[Lookup[#, "PrivacyLevel", 1.0]] &]];
+
 iWebResolveChatPlan[spec_, policy_Association] := Module[{isOwner, billingOK, subOK, s},
+  (* 2026-12-26: 秘匿の内容を含む依頼は、要求された ChatModel や owner / 課金の設定によらずローカルへ *)
+  If[TrueQ[Lookup[policy, "LocalOnly", False]],
+    Return[<|"Backend" -> "local", "Model" -> If[StringQ[spec] && ! iWebCloudSpecQ[spec], spec, Automatic], "Label" -> "LM Studio"|>, Module]];
   isOwner = iWebIsOwnerIP[Lookup[policy, "ClientIP", None],
     Lookup[policy, "OwnerIPs", SourceVault`$SourceVaultOwnerIPs]];
   billingOK = TrueQ[Lookup[policy, "BillingAllowed", SourceVault`$SourceVaultBillingAllowed]];
@@ -1395,7 +1407,9 @@ SourceVault`SourceVaultDraftCuratedTranscription[query_String, OptionsPattern[]]
     "重要: 原文にない内容を推測で追加しないこと。読み取れない箇所は (判読不可) と記すこと。",
     "記号(②△●等)はそのまま残すこと。年度・学科などの見出しがあれば明記すること。\n\n",
     "【生テキスト】\n", StringRiffle[rawTexts, "\n---\n"], "\n\n【clean 転記】"];
-  clean = iWebChat[prompt, OptionValue["ChatModel"]];
+  (* 秘匿の PDF の本文は、ChatModel が "cloud" でもローカルで処理する (2026-12-26) *)
+  clean = iWebChat[prompt, OptionValue["ChatModel"], <|"LocalOnly" -> iWebLocalOnlyQ[
+    Quiet @ Check[SourceVault`SearchIndexPrivate`iPDFChunksPrivacy[coll, chunkIds], 1.0]]|>];
   If[! StringQ[clean],
     Return[Failure["TranscriptionFailed", <|
       "MessageTemplate" -> "LLM 転記に失敗しました (ChatModel / LM Studio / cloud 認証を確認)。"|>]]];
@@ -1546,7 +1560,7 @@ iServiceHttpRender[cmd_Association] := Module[
           "BillingAllowed" -> Lookup[cmd, "BillingAllowed", SourceVault`$SourceVaultBillingAllowed],
           (* web 経路はサブスクを既定で不使用 (proxy が許可条件を満たす時のみ True) *)
           "SubscriptionAllowed" -> Lookup[cmd, "SubscriptionAllowed", False]|>;
-        modelLabel = Lookup[iWebResolveChatPlan[chatModel, policy], "Label", "LM Studio"];
+        modelLabel = Function[res, Lookup[iWebResolveChatPlan[chatModel, iWebAskPolicy[policy, res]], "Label", "LM Studio"]];
         If[StringTrim[q] === "",
           iWebHtml[base, "質問応答",
             "<h1 style='color:#cfe0ff'>質問応答 <span style='font-size:.5em;opacity:.6'>(LLM 回答合成・非同期)</span></h1>" <>
@@ -1555,15 +1569,15 @@ iServiceHttpRender[cmd_Association] := Module[
           entry = Lookup[$svAskCache, key, None];
           Which[
             AssociationQ[entry] && entry["Status"] === "ready",
-              iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "ready", entry["Answer"], modelLabel],
+              iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "ready", entry["Answer"], modelLabel[entry["Results"]]],
             AssociationQ[entry] && entry["Status"] === "error",
-              iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "error", Null, modelLabel],
+              iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "error", Null, modelLabel[entry["Results"]]],
             AssociationQ[entry] && entry["Status"] === "pending",
               (* ハング保険: 240 秒超の pending は error 扱い *)
               If[AbsoluteTime[] - Lookup[entry, "StartedAt", AbsoluteTime[]] > 240,
                 ($svAskCache[key] = Append[entry, "Status" -> "error"];
-                 iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "error", Null, modelLabel]),
-                iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "generating", Null, modelLabel]],
+                 iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "error", Null, modelLabel[entry["Results"]]]),
+                iWebRenderAskPage[base, q, entry["Results"], Lookup[entry, "Curated", {}], "generating", Null, modelLabel[entry["Results"]]]],
             True,
               (* 初回: gated 検索 (候補多め) → クエリ固有語+年度で複合再ランク → 背景生成起動。
                  固有語 (例「離散数学」) を含むチャンクを根拠上位へ押し上げて取りこぼしを防ぐ。 *)
@@ -1583,14 +1597,14 @@ iServiceHttpRender[cmd_Association] := Module[
                 If[rr === {} && curated === {},
                   ($svAskCache[key] = <|"Status" -> "error", "Results" -> {}, "Answer" -> Null,
                      "StartedAt" -> AbsoluteTime[]|>;
-                   iWebRenderAskPage[base, q, {}, {}, "error", Null, modelLabel]),
+                   iWebRenderAskPage[base, q, {}, {}, "error", Null, modelLabel[{}]]),
                   (iWebKickAskJob[key, rr, curated,
                      StringJoin[askPrompt, "\n\n【質問】", q,
                        If[curated =!= {},
                          "\n\n【補足知識(人手レビュー済み・最優先で参照)】\n" <> iWebCuratedText[curated], ""],
                        "\n\n【根拠(PDF)】\n", iWebEvidenceText[rr, 12, coll],
-                       iWebGroundingPolicyText[legendAvail, classQuery], "\n【回答】"], chatModel, policy];
-                   iWebRenderAskPage[base, q, rr, curated, "generating", Null, modelLabel])]]
+                       iWebGroundingPolicyText[legendAvail, classQuery], "\n【回答】"], chatModel, iWebAskPolicy[policy, rr]];
+                   iWebRenderAskPage[base, q, rr, curated, "generating", Null, modelLabel[rr]])]]
           ]]],
 
     (* ページ画像表示: {"PageImages",n} で headless レンダリング (FrontEnd 不要)。
@@ -2805,8 +2819,11 @@ SourceVaultServiceStatus[serviceId_String, opts___] := Module[
   hb = iSMReadJSON[iSMHeartbeatReadPath[dir]];
   pidRec = iSMReadJSON[FileNameJoin[{dir, "pid.json"}]];
   pid = If[AssociationQ[pidRec], Lookup[pidRec, "PID"], Missing[]];
-  alive = If[IntegerQ[pid], iPidAlive[pid], False];
   age = iHeartbeatAgeSeconds[dir];
+  (* tasklist は混んでいると 2 秒かかる。小分けの診断 (iSMHealthDetailStep) では、heartbeat が新しければ生きているとみなし、
+     本当の確認は Pong で行う。それ以外は今までどおり tasklist で見る *)
+  alive = If[IntegerQ[pid],
+    (TrueQ[$iSMAliveByHeartbeat] && NumericQ[age] && age <= iSMHealthThreshold["OKSeconds", 15]) || iPidAlive[pid], False];
   (* hardening 02 Inc1: 閾値を $SourceVaultHealthThresholds に統一
      (旧 5/15s は Python proxy の 15/60s と食い違っていた)。
      age が読めない (Missing = heartbeat 欠損/壊れ) は従来どおり Failing
@@ -2869,9 +2886,41 @@ iSMPingCached[serviceId_String] := Module[
   $iSMPingCache[serviceId] = <|"t" -> now, "r" -> r|>;
   r];
 
-SourceVaultServiceHealthDetail[serviceId_String] := Module[
-  {st, base, ping, wlmcp},
-  st = SourceVaultServiceStatus[serviceId];
+SourceVaultServiceHealthDetail[serviceId_String] := iSMHealthDetailFrom[serviceId, SourceVaultServiceStatus[serviceId]];
+
+(* 同じ判定を、Pong を待たずに行う形 (2026-12-24)。5 分ごとの診断は FE のカーネルで動くので、service が忙しいと Pong 待ちの
+   最大 10 秒、画面が止まっていた。1 回目は Ping を送るだけ、以後は返事が届いたかを見るだけで、終わるまで Missing["Continue"]
+   を返す。返事が timeout を過ぎても無ければ、今までと同じく L2 = False。RTTms は見に行く間隔を含む ("Polled" -> True)。 *)
+If[! AssociationQ[$iSMPingPending], $iSMPingPending = <||>];
+$iSMAliveByHeartbeat = False;
+iSMHealthDetailStep[serviceId_String] := Module[
+  {p = Lookup[$iSMPingPending, serviceId, None], c, st, sent, res, r, now = AbsoluteTime[]},
+  If[! AssociationQ[p],
+    st = Block[{$iSMAliveByHeartbeat = True}, SourceVaultServiceStatus[serviceId]];
+    c = Lookup[$iSMPingCache, serviceId, Missing[]];
+    If[! AssociationQ[st] || Lookup[st, "Health", "Unknown"] =!= "OK" ||
+        (AssociationQ[c] && now - Lookup[c, "t", 0] < iSMHealthThreshold["PingIntervalSeconds", 60]),
+      Return[iSMHealthDetailFrom[serviceId, st], Module]];
+    sent = Quiet @ Check[SourceVaultSendServiceCommand[serviceId, <|"Command" -> "Ping"|>], $Failed];
+    If[AssociationQ[sent] && StringQ[Lookup[sent, "CommandId", None]],
+      $iSMPingPending[serviceId] = <|"Id" -> sent["CommandId"], "At" -> AbsoluteTime[], "Status" -> st|>;
+      Return[Missing["Continue"], Module]];
+    r = <|"L2" -> False, "Detail" -> If[FailureQ[sent], First[sent, "?"], "NoPong"]|>,
+    res = SourceVaultServiceCommandResult[serviceId, p["Id"]];
+    r = Which[
+      AssociationQ[res] && Lookup[res, "Status"] === "Done",
+        <|"L2" -> True, "RTTms" -> Round[1000 (now - p["At"])], "Polled" -> True|>,
+      now - p["At"] > iSMHealthThreshold["PingTimeoutSeconds", 10],
+        <|"L2" -> False, "Detail" -> "PingTimeout"|>,
+      True, Return[Missing["Continue"], Module]];
+    (* 返事が無いときは、process の有無から見直す *)
+    st = If[TrueQ[r["L2"]], p["Status"], SourceVaultServiceStatus[serviceId]]];
+  $iSMPingPending = KeyDrop[$iSMPingPending, serviceId];
+  $iSMPingCache[serviceId] = <|"t" -> now, "r" -> r|>;
+  iSMHealthDetailFrom[serviceId, st]];
+
+iSMHealthDetailFrom[serviceId_String, st_] := Module[
+  {base, ping, wlmcp},
   base = Lookup[st, "Health", "Unknown"];
   wlmcp = Lookup[st, "WLMCP", Missing["NotReported"]];
   (* L1/L3 の時点で非 OK なら queue はカーネルごと死んでいる: ping 不要 *)
@@ -4076,11 +4125,14 @@ iRegisterSourceVaultCLIMCP[] := If[
   Quiet @ Check[
     ClaudeCode`ClaudeRegisterCLIMCPServer["sourcevault", <|
       "ConfigFn" -> Function[
-        Module[{running, st, port, tok},
+        Module[{running, cfg, port, tok},
           running = TrueQ[Quiet @ Check[SourceVault`SourceVaultMCPRunningQ[], False]];
           If[! running, Return[None, Module]];
-          st = Quiet @ Check[SourceVault`SourceVaultMCPStatus[], $Failed];
-          port = If[AssociationQ[st], Lookup[st, "Port", Missing[]], Missing[]];
+          (* 2026-12-25: ポートは proxy.config.json から直接読む (SourceVaultMCPStatus の Port と同じ出どころ)。
+             以前は SourceVaultMCPStatus を呼んでいて、tasklist 2 回と /health の読み直しで 3 秒を超えた。claudecode は
+             この関数を 3 秒で打ち切るので、プロンプトのたびに画面側のカーネルが 3 秒止まり、しかも MCP なしと判定されていた *)
+          cfg = Quiet @ Check[iMCPProxyConfig[iMCPServiceId[Automatic]], $Failed];
+          port = If[AssociationQ[cfg], Lookup[cfg, "port", Missing[]], Missing[]];
           If[! IntegerQ[port], Return[None, Module]];
           tok = Quiet @ Check[iMCPResolveToken[Automatic, iMCPServiceId[Automatic]], None];
           <|"Url" -> "http://127.0.0.1:" <> ToString[port] <> "/sv/mcp",

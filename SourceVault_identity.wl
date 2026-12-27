@@ -695,10 +695,13 @@ iSVIDReadJSONL[path_String] :=
   If[! FileExistsQ[path], {},
     Module[{txt = Quiet@Check[Import[path, "Text", CharacterEncoding -> "ISO8859-1"], ""]},
       If[! StringQ[txt] || StringTrim[txt] === "", {},
-        DeleteCases[
-          (Quiet@Check[ImportString[#, "RawJSON"], $Failed] & /@
-             Select[StringSplit[txt, "\n"], StringTrim[#] =!= "" &]),
-          $Failed]]]];
+        (* 2026-12-24: 1 行ずつ ImportString すると、数千件で 3〜6 秒カーネルを離さない。全行を 1 つの配列にして 1 回で読む。
+           件数が合わない・読めない (壊れた行がある) ときは、今までどおり 1 行ずつ読んで、壊れた行だけ捨てる *)
+        With[{lines = Select[StringSplit[txt, "\n"], StringTrim[#] =!= "" &]},
+          With[{all = Quiet@Check[ImportByteArray[
+                StringToByteArray["[" <> StringRiffle[lines, ","] <> "]", "ISO8859-1"], "RawJSON"], $Failed]},
+            If[ListQ[all] && Length[all] === Length[lines], all,
+              DeleteCases[(Quiet@Check[ImportString[#, "RawJSON"], $Failed] & /@ lines), $Failed]]]]]]];
 
 SourceVaultIdentitySave[] :=
   Module[{paths = SourceVaultIdentityStorePaths[]},

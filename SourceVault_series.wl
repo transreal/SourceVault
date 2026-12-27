@@ -846,7 +846,9 @@ iSVSRLabelCall[prompt_String] := Module[{llm, url, model, host, chk, built, out,
     Quiet @ Check[ClaudeCode`ClaudeLocalLLMAccessCheck[{Lookup[llm, "Provider", "lmstudio"], model, url}, 1.0], Failure["CannotVerifyDistance", <||>]],
     If[MemberQ[{"localhost", "127.0.0.1", "[::1]"}, host], True, Failure["CannotVerifyDistance", <|"Host" -> host|>]]];
   If[FailureQ[chk], Return[chk]];
-  built = Block[{SourceVault`$SourceVaultMailLLMMaxTokens = 900}, Quiet @ Check[SourceVault`Private`iSVMDBuildLMStudioRequest[prompt, model], $Failed]];
+  built = Block[{SourceVault`$SourceVaultMailLLMMaxTokens = 900}, Quiet @ Check[SourceVault`Private`iSVMDBuildLMStudioRequest[prompt, model,
+    (* no ChatML when the server did not tell which model answers (2026-12-27) *)
+    "Confirmed" -> Lookup[llm, "Confirmed", True]], $Failed]];
   If[! AssociationQ[built], Return[Failure["MailLLMUnavailable", <||>]]];
   out = Quiet @ Check[
     If[built["Endpoint"] === "completions" && Length[DownValues[SourceVault`Private`iSVMDCompletionsURL]] > 0,

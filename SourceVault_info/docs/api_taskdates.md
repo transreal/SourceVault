@@ -9,7 +9,7 @@
 - キー名は "Eventdate" と綴る（所有者の綴り）。読み取り側は "EventDate" も受理する。
 - 値は DateObject[{y, m, d}]。見つからない日付は Missing。
 - 依存: NBAccess（NBOnWorkTasks, NBFileSetStatusFields, NBRegisterApprovalHeads）、SourceVault_diagnostics（プローブ登録）、SourceVault_privacy（プライバシー契約・SourceVaultPrivateResult）。いずれも未ロードなら該当機能のみ縮退する。
-- 登録: Backfill は承認ヘッド・Private 契約（Exit=Result）、他は Internal 契約、Probe は診断プローブ "TaskDates" として自動登録される。
+- 登録: Backfill は承認ヘッド・Private 契約（Exit=Result）、他は Internal 契約、Probe は診断プローブ "TaskDates" として自動登録される。プローブは分割実行用のステップ関数（内部関数 iSVTKProbeStep）も併せて登録される。
 
 ## 関数
 
@@ -50,7 +50,7 @@ Options: "DryRun" -> True (True は書かずに案を返す。False で NBAccess
 - 対象: State が Done/Pass/Keep 以外で Path を持つ記録。DeadlineDue と EventDue の両方が既にあるノートは対象外。
 - 参照日: 索引行の "Date"、無ければファイル名先頭の yyyymmdd、無ければ更新日。
 - NextReview は、日付を何か書き足す場合で、かつ ReviewKind が "Date" でない（所有者の日付が無い）ときのみ設定する。
-- 書き込みで NBFileSetStatusFields が無ければ "Result" -> <|"Status" -> "Failed", "Reason" -> "NBAccessUnavailable"|>。
+- 書き込みで NBFileSetStatusFields が無ければ "Result" -> <|"Status" -> "Failed", "Reason" -> "NBAccessUnavailable"|>。書き込み中のエラーは "Reason" -> "WriteError"。
 - 不正な引数 → <|"Status" -> "Failed", "Reason" -> "expects [opts]"|>。
 例: SourceVaultTaskDatesBackfill[] （案の確認）→ SourceVaultTaskDatesBackfill["DryRun" -> False]
 
@@ -58,7 +58,8 @@ Options: "DryRun" -> True (True は書かずに案を返す。False で NBAccess
 SystemDoctor の検査（"TaskDates"）。$onWork の未処理ノートについて、題名に日付（〆切・開催日・曜日付き日付）が書かれているのに Deadline も Eventdate も無いもの（"DatesMissing"）と、Deadline か Eventdate を過ぎても未処理のもの（"PastOpen"）を数える。題名やパスは返さない（件数と要約値だけ）。
 → <|"Component" -> "TaskDates", "Health" -> "OK"|"Degraded", "ReasonCode" -> "TaskDatesOK"|"TaskDatesMissing", "OpenNotes", "DatesMissing", "PastOpen", "MissingDigests" (パスの 10 文字ダイジェスト最大 5 件), "Remediation" (DatesMissing があれば Backfill の案内文)|>
 NBOnWorkTasks が使えず記録も無い場合 → <|"Health" -> "OK", "ReasonCode" -> "NotApplicable", "Component" -> "TaskDates"|>。
-opts（Association 化して参照）: "Records" -> Automatic, "Directory" -> Automatic, "Now" -> Automatic。DatesMissing があれば Degraded。
+opts（Association 化して参照）: "Records" -> Automatic, "Directory" -> Automatic, "Now" -> Automatic（数値/絶対秒のみ有効）。DatesMissing があれば Degraded。
+- 直接呼び出しは $onWork 全体を一度に読む。診断（FE カーネルで 5 分ごと）からは、登録済みのステップ関数 iSVTKProbeStep[secs] が約 secs 秒ずつノートを読み進め、全件読了までは Missing["Continue"] を返し、最後の回で Probe["Records" -> ...] の結果を返す。
 
 ## 変数
 

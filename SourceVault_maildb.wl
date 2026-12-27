@@ -1808,7 +1808,7 @@ $SourceVaultMailGroundingGate::usage =
 $SourceVaultMailGroundingMinRatio::usage =
   "$SourceVaultMailGroundingMinRatio (\:65e2\:5b9a 0.15) \:306f\:63a5\:5730\:5224\:5b9a\:306e\:30a2\:30f3\:30ab\:30fc\:8a9e\:51fa\:73fe\:7387\:306e\:4e0b\:9650\:3002\:4ef6\:540d/\:5dee\:51fa\:4eba\:306b 5 \:6587\:5b57\:4ee5\:4e0a\:306e\:82f1\:5b57\:30a2\:30f3\:30ab\:30fc\:304c\:5f53\:305f\:308c\:3070\:6bd4\:7387\:306b\:95a2\:4fc2\:306a\:304f\:63a5\:5730\:3068\:3059\:308b\:3002";
 $SourceVaultMailLLMNoThinkPrefill::usage =
-  "$SourceVaultMailLLMNoThinkPrefill (\:65e2\:5b9a Automatic) \:306f\:30e1\:30fc\:30eb\:6d3e\:751f\:306e LM Studio \:8981\:6c42\:3092 /v1/completions + ChatML \:975e\:601d\:8003 prefill (<think>\n\n</think>) \:3067\:9001\:308b\:304b\:3002Automatic=\:30e2\:30c7\:30eb\:540d\:306b qwen \:3092\:542b\:3080\:304b\:4e0d\:660e\:306a\:3089\:4f7f\:3046 / True=\:5e38\:306b / False=\:5f93\:6765\:306e chat \:7d4c\:8def\:3002\:63a8\:8ad6 1000-5000 token \:3092\:7701\:3044\:3066 1 \:901a\:6570\:5341\:79d2\:306b\:3059\:308b\:3002completions \:304c\:5931\:6557/\:66f8\:5f0f\:5916\:306a\:3089 chat \:306b\:81ea\:52d5\:30d5\:30a9\:30fc\:30eb\:30d0\:30c3\:30af\:3002";
+  "$SourceVaultMailLLMNoThinkPrefill (\:65e2\:5b9a Automatic) \:306f\:30e1\:30fc\:30eb\:6d3e\:751f\:306e LM Studio \:8981\:6c42\:3092 /v1/completions + ChatML \:975e\:601d\:8003 prefill (<think>\n\n</think>) \:3067\:9001\:308b\:304b\:3002Automatic=\:7b54\:3048\:308b\:30e2\:30c7\:30eb\:304c Qwen \:7cfb\:306e\:3068\:304d\:3060\:3051\:4f7f\:3046 (\:307b\:304b\:306e\:30e2\:30c7\:30eb\:306f chat + \:547c\:3073\:51fa\:3057\:30d7\:30ed\:30d5\:30a1\:30a4\:30eb) / True=\:5e38\:306b / False=\:5f93\:6765\:306e chat \:7d4c\:8def\:3002\:63a8\:8ad6 1000-5000 token \:3092\:7701\:3044\:3066 1 \:901a\:6570\:5341\:79d2\:306b\:3059\:308b\:3002completions \:304c\:5931\:6557/\:66f8\:5f0f\:5916\:306a\:3089 chat \:306b\:81ea\:52d5\:30d5\:30a9\:30fc\:30eb\:30d0\:30c3\:30af\:3002";
 $SourceVaultMailLLMMaxTokens::usage =
   "$SourceVaultMailLLMMaxTokens (\:65e2\:5b9a 512) \:306f prefill \:7d4c\:8def (/v1/completions) \:306e max_tokens\:3002";
 $SourceVaultMailLLMPromptTokenBudget::usage =
@@ -2001,27 +2001,36 @@ iSVMDFreshContextPrefix[nonce_String] :=
    reasoning tokens (1-9 minutes each). Rendering the ChatML turn ourselves on
    /v1/completions with the non-thinking prefill "<think>\n\n</think>\n\n" makes the
    model answer directly: measured 8-12 s per mail instead of minutes. Automatic = use
-   it when the model name says qwen (or is unknown); the chat endpoint stays as the
-   fallback (non-200 / unparsable answer) and for other model families. *)
+   it only when the model that answers is a Qwen (2026-12-27; an empty name used to count as Qwen,
+   and LM Studio answers an empty or unknown name with whatever is loaded, so Muse Glimmer got
+   ChatML). iSVResolveLocalLLM puts the answering model into "Model" and tells in "Confirmed" whether
+   the list of the server confirmed it; the chat endpoint, with the call profile of claudecode, is for
+   the other families and for an unconfirmed model, and stays as the fallback (non-200 / unparsable
+   answer / an answer of another model). *)
 If[! ValueQ[$SourceVaultMailLLMNoThinkPrefill], $SourceVaultMailLLMNoThinkPrefill = Automatic];
 If[! ValueQ[$SourceVaultMailLLMMaxTokens], $SourceVaultMailLLMMaxTokens = 512];
 
-iSVMDPrefillApplicableQ[model_String] :=
+iSVMDPrefillApplicableQ[model_String, confirmed_: True] :=
   Switch[$SourceVaultMailLLMNoThinkPrefill,
     True, True,
     False, False,
-    _, model === "" || StringContainsQ[model, "qwen", IgnoreCase -> True]];
+    _, TrueQ[confirmed] && StringContainsQ[model, "qwen", IgnoreCase -> True]];
+
+(* the call profile of the model (SourceVault.wl); without SourceVault.wl the body is sent as it is *)
+iSVMDChatBody[body_Association] :=
+  If[Length[DownValues[iSVLocalModelCallBody]] > 0, iSVLocalModelCallBody[body], body];
 
 iSVMDChatMLNoThink[content_String] :=
   "<|im_start|>user\n" <> content <> "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
 
-Options[iSVMDBuildLMStudioRequest] = {"Endpoint" -> Automatic};
+(* "Confirmed" -> False: which model answers is not known, so no ChatML ("Confirmed" of iSVResolveLocalLLM) *)
+Options[iSVMDBuildLMStudioRequest] = {"Endpoint" -> Automatic, "Confirmed" -> True};
 iSVMDBuildLMStudioRequest[prompt_String, model_String, OptionsPattern[]] :=
   Module[{fresh = TrueQ[$SourceVaultMailLLMFreshContext], nonce, content, ep, common},
     nonce = If[fresh, iSVMDRequestNonce[], Missing["Disabled"]];
     content = If[fresh, iSVMDFreshContextPrefix[nonce] <> prompt, prompt];
     ep = OptionValue["Endpoint"];
-    If[ep === Automatic, ep = If[iSVMDPrefillApplicableQ[model], "completions", "chat"]];
+    If[ep === Automatic, ep = If[iSVMDPrefillApplicableQ[model, OptionValue["Confirmed"]], "completions", "chat"]];
     common = Join[<|"stream" -> False, "temperature" -> 0.2|>,
       If[fresh, <|"cache_prompt" -> False|>, <||>],
       If[model =!= "", <|"model" -> model|>, <||>]];
@@ -2031,17 +2040,21 @@ iSVMDBuildLMStudioRequest[prompt_String, model_String, OptionsPattern[]] :=
         Join[<|"prompt" -> iSVMDChatMLNoThink[content],
           "max_tokens" -> If[IntegerQ[$SourceVaultMailLLMMaxTokens], $SourceVaultMailLLMMaxTokens, 512],
           "stop" -> {"<|im_end|>"}|>, common],
-        Join[<|"messages" -> {<|"role" -> "user", "content" -> content|>},
-          "chat_template_kwargs" -> <|"enable_thinking" -> False|>|>, common]],
+        iSVMDChatBody[Join[<|"messages" -> {<|"role" -> "user", "content" -> content|>},
+          "chat_template_kwargs" -> <|"enable_thinking" -> False|>|>, common]]],
       "Endpoint" -> ep, "Nonce" -> nonce, "FreshContext" -> fresh|>];
 
 iSVMDCompletionsURL[url_String] :=
   If[StringEndsQ[url, "/v1/chat/completions"],
     StringReplace[url, "/v1/chat/completions" ~~ EndOfString -> "/v1/completions"], url];
 
+(* the model that answered a prefill request although it is not a Qwen (its answer is discarded), or None *)
+$iSVMDForeignAnswerModel = None;
+
 (* one HTTP round trip; returns the answer text or "" *)
 iSVMDPostLMStudio[url_String, reqData_Association, endpoint_String, model_String] :=
   Module[{reqFile, bodyBytes, resp, bytes, respFile, strm, json, content, msgs},
+    $iSVMDForeignAnswerModel = None;
     reqFile = iSVTmpJSON["req"];
     Quiet@Check[Export[reqFile, reqData, "RawJSON"], Return[""]];
     bodyBytes = Quiet@Check[ByteArray[BinaryReadList[reqFile]], $Failed];
@@ -2071,6 +2084,10 @@ iSVMDPostLMStudio[url_String, reqData_Association, endpoint_String, model_String
     If[! AssociationQ[json], Return[""]];
     $iSVMDLastPromptTokens = With[{n = Quiet@Check[json["usage"]["prompt_tokens"], Missing[]]},
       If[IntegerQ[n], n, Missing["NotReported"]]];
+    If[endpoint === "completions" && $SourceVaultMailLLMNoThinkPrefill =!= True &&
+        TrueQ[iSVLocalForeignAnswerQ[json, model]],
+      $iSVMDForeignAnswerModel = json["model"];
+      Return[""]];
     content = If[endpoint === "completions",
       Quiet@Check[json["choices"][[1]]["text"], ""],
       Quiet@Check[json["choices"][[1]]["message"]["content"], ""]];
@@ -2080,19 +2097,23 @@ iSVMDPostLMStudio[url_String, reqData_Association, endpoint_String, model_String
         json["choices"][[1]]["message"]["reasoning_content"], ""]];
     If[StringQ[content], content, ""]];
 
-iSVQueryLMStudio[prompt_String, url_String, model_String] :=
-  Module[{built, out},
-    built = iSVMDBuildLMStudioRequest[prompt, model];
+iSVQueryLMStudio[prompt_String, url_String, model0_String, confirmed_: True] :=
+  Module[{built, out, model = model0},
+    built = iSVMDBuildLMStudioRequest[prompt, model, "Confirmed" -> confirmed];
     If[built["Endpoint"] === "completions",
       out = iSVMDPostLMStudio[iSVMDCompletionsURL[url], built["Request"], "completions", model];
       (* fallback: server without /v1/completions, foreign chat template, or an
          answer that does not carry the expected fields -> plain chat endpoint *)
       If[StringQ[out] && StringContainsQ[out, "SUMMARY", IgnoreCase -> True], Return[out]];
+      If[StringQ[$iSVMDForeignAnswerModel], model = $iSVMDForeignAnswerModel];
       built = iSVMDBuildLMStudioRequest[prompt, model, "Endpoint" -> "chat"]];
     iSVMDPostLMStudio[url, built["Request"], "chat", model]];
 
+(* "Model" is the name to put into the request: the model that will answer (iSVLocalWithAnsweringModel, SourceVault.wl);
+   "Confirmed" -> False when the server did not tell which one that is (no list, nothing loaded).
+   2026-12-27: the old look-up for an empty name asked /v1/models without the API key (401 -> the name stayed empty). *)
 iSVResolveLocalLLM[] :=
-  Module[{model = "", url = "http://127.0.0.1:1234/v1/chat/completions", pm, models},
+  Module[{model = "", url = "http://127.0.0.1:1234/v1/chat/completions", pm, llm},
     pm = Quiet@Check[ClaudeCode`$ClaudePrivateModel, $Failed];
     If[ListQ[pm] && Length[pm] >= 2 && StringQ[pm[[2]]], model = pm[[2]]];
     If[ListQ[pm] && Length[pm] >= 3 && StringQ[pm[[3]]],
@@ -2100,14 +2121,9 @@ iSVResolveLocalLLM[] :=
         Which[StringEndsQ[u, "/v1/chat/completions"], u,
           StringEndsQ[u, "/"], u <> "v1/chat/completions",
           True, u <> "/v1/chat/completions"]]];
-    If[model === "",
-      Module[{base = StringReplace[url, "/v1/chat/completions" -> "/v1/models"], r, j},
-        r = Quiet@Check[URLRead[HTTPRequest[base], TimeConstraint -> 10], $Failed];
-        If[MatchQ[r, _HTTPResponse] && r["StatusCode"] === 200,
-          j = Quiet@Check[ImportByteArray[r["BodyByteArray"], "RawJSON"], $Failed];
-          If[AssociationQ[j] && ListQ[j["data"]] && Length[j["data"]] > 0,
-            model = j["data"][[1]]["id"]; If[! StringQ[model], model = ""]]]]];
-    <|"URL" -> url, "Model" -> model, "Provider" -> iSVLocalProviderOf[pm]|>];
+    llm = <|"URL" -> url, "Model" -> model, "Provider" -> iSVLocalProviderOf[pm]|>;
+    If[Length[DownValues[iSVLocalWithAnsweringModel]] > 0,
+      iSVLocalWithAnsweringModel[llm, iSVLMStudioAPIKey], Append[llm, "Confirmed" -> False]]];
 
 (* \:6240\:6709\:8005\:60c5\:5831\:306f SourceVault \:8b58\:5225\:5b50\:5c64 #1 \:304b\:3089\:53d6\:5f97 (identity \:672a\:30ed\:30fc\:30c9\:3067\:3082\:5b89\:5168) *)
 iSVMDOwnerEmails[] := Quiet@Check[
@@ -2435,13 +2451,16 @@ SourceVaultMailDerivedGroundingCheck[snap_Association] :=
     Append[iSVMDGroundingCheck[spec, sm], "RecordId" -> Lookup[snap, "RecordId", Missing[]]]];
 
 iSVMDInferOnce[mailspec_Association] :=
-  Module[{llm, raw, hard = $SourceVaultMailLLMPromptTokenHardMax, n, body, budget0, budget1},
+  Module[{llm, ask, raw, hard = $SourceVaultMailLLMPromptTokenHardMax, n, body, budget0, budget1},
     llm = iSVResolveLocalLLM[];
+    ask[] := If[Lookup[llm, "Confirmed", True] === False,
+      iSVQueryLMStudio[iSVDerivePrompt[mailspec], llm["URL"], llm["Model"], False],
+      iSVQueryLMStudio[iSVDerivePrompt[mailspec], llm["URL"], llm["Model"]]];
     (* rule 107 (2026-11-06): 本文の PL はこの推論で決まるので、未知 = 1.0 として送信先の上限を
        確かめる (Subnet を信用していない同じ LAN の別機は 0.25)。 *)
     If[FailureQ[iSVLocalLLMAccessDenial[llm, 1.0]], Return[Missing["AccessLevelExceeded"]]];
     $iSVMDLastPromptTokens = Missing["NotAvailable"];
-    raw = iSVQueryLMStudio[iSVDerivePrompt[mailspec], llm["URL"], llm["Model"]];
+    raw = ask[];
     If[! StringQ[raw] || raw === "", Return[Missing["LLMUnavailable"]]];
     (* the server's own count is authoritative: over the hard max the answer may be
        another mail's (batch-boundary state leak) -> shrink the estimated budget by the
@@ -2453,7 +2472,7 @@ iSVMDInferOnce[mailspec_Association] :=
         $SourceVaultMailLLMPromptTokenBudget, iSVMDEstimateTokens[iSVDerivePrompt[mailspec]]];
       budget1 = Max[600, Floor[budget0 (hard - 200)/n]];
       Block[{$SourceVaultMailLLMPromptTokenBudget = budget1},
-        raw = iSVQueryLMStudio[iSVDerivePrompt[mailspec], llm["URL"], llm["Model"]]];
+        raw = ask[]];
       If[! StringQ[raw] || raw === "", Return[Missing["LLMUnavailable"]]]];
     iSVParseDerived[raw]];
 

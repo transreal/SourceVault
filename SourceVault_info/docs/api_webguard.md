@@ -123,8 +123,9 @@ sourcevault_web_search の結果は、先頭にあるモデル自身の検索語
 
 ### $SourceVaultWebGuardEgressShadow
 型: Association, 初期値: <|"Enabled" -> True, "Costs" -> <|…|>, "Thresholds" -> {…}|>
-影の計測の設定。検索エンジンでない宛先 (モデルが組み立てた URL の path / query、サイト内検索、照会サイト) に送る語について、機密由来の情報量をビットで見積もって記録に残す。判定には使わない。"Enabled" -> False で計測をやめる。
-Costs (ビット): Request 0 (依頼文の語)、Public 2 (この会話で見た公開材料から選んだ語)、CommonBase 0.5 / CommonPerChar 0.25 / CommonMax 3 (辞書にある一般語。頻度の代わりに長さで近似)、DigitBits 3.32 (出所不明の数字 1 桁)、YearBits 3 / DateBits 15、LatinCharBits 2 (辞書に無い英字語 = 固有名)、JaCharBits 4 (出所不明の漢字・カタカナ 1 字)、KanaCharBits 1、RandomCharBits 4.7 / HexCharBits 4 / OpaqueCharBits 6 (符号化らしい並び)、EmailCharBits 3、KnownHost 1 (実績あるホストを選んだ分)、TokenMax 64。
+影の計測の設定。検索エンジンでない宛先 (モデルが組み立てた URL の path / query、サイト内検索、照会サイト) に送る語について、機密由来の情報量をビットで見積もって記録に残す。判定には使わない。"Enabled" -> False で計測をやめる。代入は承認対象ではない (何も止めないため)。
+Costs (ビット): Request 0 (依頼文の語)、Public 2 (この会話で見た公開材料から選んだ語)、Boilerplate 0、CommonBase 0.5 / CommonPerChar 0.25 / CommonMax 3 (辞書にある一般語。頻度の代わりに長さで近似)、DigitBits 3.32 (出所不明の数字 1 桁)、YearBits 3 / DateBits 15、LatinCharBits 2 (辞書に無い英字語 = 固有名)、JaCharBits 4 (出所不明の漢字・カタカナ 1 字)、KanaCharBits 1、RandomCharBits 4.7 / HexCharBits 4 / OpaqueCharBits 6 (符号化らしい並び)、EmailCharBits 3、KnownHost 1 (実績あるホストを選んだ分)、TokenMax 64。
+語の費用は出所から決まる費用と形から決まる費用の小さい方。短い語 (数字 3 桁以下・英字 2 字以下・日本語 1 字) は出所の割引をしない。
 Thresholds は SourceVaultWebGuardEgressTable の既定の閾値。
 
 ### SourceVaultWebGuardEgressEstimate[url, opts] → Association | Failure
@@ -242,8 +243,9 @@ Options: "Level" -> Automatic (許可する機密度。既定は提案の Sugges
 答えは提案の記録と関所の記録 (OwnerDecided) に残り、提示から決定までの秒数とその日の何件目かも残る。
 例: SourceVaultIntegrityOwnerAction[SourceVaultPolicyProposalResolve[id, "AllowHost", "Level" -> 0.5]]
 
-### SourceVaultPolicyProposalsView[] → 表示
+### SourceVaultPolicyProposalsView[opts] → 表示
 いま所有者に出している提案の表示版 (FE)。対象・回数・会話数・材料・選択肢と変化を並べ、ボタンは答えの式を下のセルに置く (評価すると反映。答えなければ現状のまま)。
+Options: "Answer" -> "Template" (既定。上のとおり) | "Direct" (2026-12-24。ボタンを押すと、対象と何が変わるかを確かめる窓を出し、[この答えに決める] で SourceVaultIntegrityOwnerAction として答える。ConfirmRequired なら理由を見せてもう一度尋ねる。やめれば何も変わらない。SystemDoctor の [確認・回答] が使う)
 
 ### SourceVaultPolicyProposalsProbe[opts] → Association
 SystemDoctor probe "PolicyProposals"。所有者に出している提案があれば Degraded / PolicyProposalsOpen (Message, Open, Deferred, Hosts, Searches。文面は件数のみ)、無ければ OK / PolicyProposalsNone。10 分キャッシュ。

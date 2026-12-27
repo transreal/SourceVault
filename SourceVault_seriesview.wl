@@ -41,7 +41,7 @@ SourceVaultBusinessView[nameOrId, opts] \:306f 1 \:3064\:306e\:696d\:52d9\:306e\
 
 ShowRoutineWorkPalette::usage =
   "ShowRoutineWorkPalette[] \:306f\:3001\:30e1\:30fc\:30eb\:3092\:8d77\:70b9\:306b\:3057\:305f\:5b9a\:578b\:696d\:52d9\:306e\:6a5f\:80fd (\:6587\:66f8 15) \:3092\:4e26\:3079\:305f\:6d6e\:52d5\:30d1\:30ec\:30c3\:30c8\:3092\:958b\:304f (ShowClaudePalette / ShowSystemDoctorPalette \:3068\:540c\:3058\:5f62)\:3002\
-\:4e00\:89a7 (\:63d0\:6848\:30bf\:30b9\:30af\:30fb\:4e88\:5b9a\:30fb\:7cfb\:5217\:306e\:5019\:88dc\:30fb\:4e0a\:4f4d\:306e\:696d\:52d9)\:3001\:30e1\:30fc\:30eb\:306e\:4e00\:89a7 (\:696d\:52d9\:306b\:672a\:53cd\:6620\:30fb\:672a\:51e6\:7406)\:3001\:696d\:52d9\:306e\:6728\:3092\:958b\:304f\:30fb\:696d\:52d9\:3092\:78ba\:5b9a\:3059\:308b\:3001\:3044\:307e\:4f7f\:3063\:3066\:3044\:308b\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306e\:95a2\:9023 (\:4e0a\:4f4d\:306e\:696d\:52d9\:30fb\:95a2\:9023\:30d5\:30a1\:30a4\:30eb) \:306e\:66f8\:304d\:76f4\:3057\:3001\
+\:4e00\:89a7 (\:63d0\:6848\:30bf\:30b9\:30af\:30fb\:4e88\:5b9a\:30fb\:7cfb\:5217\:306e\:5019\:88dc\:30fb\:4e0a\:4f4d\:306e\:696d\:52d9)\:3001\:691c\:7d22 (\:691c\:7d22\:6b04\:306e\:4ed8\:3044\:305f\:4e00\:89a7\:3002\:53d6\:308a\:8fbc\:3093\:3060\:8ad6\:6587\:30fb\:8cc7\:6599)\:3001\:30e1\:30fc\:30eb\:306e\:4e00\:89a7 (\:696d\:52d9\:306b\:672a\:53cd\:6620\:30fb\:672a\:51e6\:7406)\:3001\:696d\:52d9\:306e\:6728\:3092\:958b\:304f\:30fb\:696d\:52d9\:3092\:78ba\:5b9a\:3059\:308b\:3001\:3044\:307e\:4f7f\:3063\:3066\:3044\:308b\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:306e\:95a2\:9023 (\:4e0a\:4f4d\:306e\:696d\:52d9\:30fb\:95a2\:9023\:30d5\:30a1\:30a4\:30eb) \:306e\:66f8\:304d\:76f4\:3057\:3001\
 \:30ed\:30fc\:30ab\:30eb\:306e\:30e2\:30c7\:30eb\:306b\:3088\:308b\:6bd4\:8f03\:3068\:30e9\:30d9\:30eb\:306e\:66f4\:65b0\:3001\:72b6\:614b\:30fb\:53f0\:5e33\:30fb\:4f7f\:3044\:65b9\:306e\:7a93\:3002\:30d1\:30ec\:30c3\:30c8\:81ea\:8eab\:306f\:8a08\:7b97\:3092\:305b\:305a\:3001\:30dc\:30bf\:30f3\:3092\:62bc\:3057\:305f\:3068\:304d\:3060\:3051\:8a08\:7b97\:3059\:308b\:3002\:4e00\:89a7\:306f\:5225\:306e\:7a93\:306b\:958b\:304d\:3001\:540c\:3058\:30dc\:30bf\:30f3\:3092\:3082\:3046\:4e00\:5ea6\:62bc\:3059\:3068\:4f5c\:308a\:76f4\:3059\:3002\
 \:30e1\:30cb\:30e5\:30fc\:306e \:30d1\:30ec\:30c3\:30c8 > Routine Work \:304b\:3089\:3082\:958b\:3051\:308b\:3002";
 
@@ -231,7 +231,7 @@ iSVSVPrevLine[p_Association] := Row[{
   Style[iSVSVClip[p["Subject"], 30], 11], "  ", Style["\:5bfe\:5fdc: " <> iSVSVHandlingText[p["Handling"]], 11, Darker[Green]], "  ",
   With[{rid = p["RecordId"]}, iSVSVBtn["\:2709", iSVSVOpenMail[rid]]],
   If[StringQ[Lookup[p["Handling"], "NotebookPath", Missing[]]],
-    With[{path = p["Handling"]["NotebookPath"]}, iSVSVBtn["\|01f4d3", iSVSVOpenPath[path]]], ""]}];
+    With[{path = p["Handling"]["NotebookPath"]}, iSVSVBtn["\:1f4d3", iSVSVOpenPath[path]]], ""]}];
 
 iSVSVSeriesCell[it_Association, o_List] := Module[{series = Lookup[it, "Series", Missing[]], prev = Lookup[it, "Previous", {}],
     nbs = Lookup[it, "Notebooks", {}], sim = Lookup[it, "Similar", {}], rid = it["RecordId"], head, body = {}, proposed,
@@ -271,7 +271,7 @@ iSVSVSeriesCell[it_Association, o_List] := Module[{series = Lookup[it, "Series",
           iSVSVBtn[lbl, iSVSVDo[r, {"SeriesAddMail", sid}, oo]]] & /@ sim, " "]}]]]];
   If[nbs =!= {},
     AppendTo[body, Row[Flatten[{Style["\:984c\:540d\:306e\:8fd1\:3044\:4f5c\:696d\:30ce\:30fc\:30c8 (\:672a\:78ba\:8a8d): ", 10, Gray],
-      Riffle[With[{path = #["Path"], lbl = "\|01f4d3 " <> iSVSVClip[FileBaseName[#["Path"]], 22]}, iSVSVBtn[lbl, iSVSVOpenPath[path]]] & /@ nbs, " "]}]]]];
+      Riffle[With[{path = #["Path"], lbl = "\:1f4d3 " <> iSVSVClip[FileBaseName[#["Path"]], 22]}, iSVSVBtn[lbl, iSVSVOpenPath[path]]] & /@ nbs, " "]}]]]];
   If[body === {}, head, OpenerView[{head, Column[body, Spacings -> 0.3]}, False]]];
 
 iSVSVPlanCell[it_Association] := Module[{plan = Lookup[it, "Plan", Missing[]], due},
@@ -299,7 +299,7 @@ iSVSVActionsCell[it_Association, o_List] := Module[{rid = it["RecordId"], st = i
       "InProgress", {
         Which[
           Lookup[track, "Kind", None] === "Notebook" && StringQ[Lookup[track, "NotebookPath", Missing[]]],
-            With[{path = track["NotebookPath"]}, iSVSVBtn["\|01f4d3 \:958b\:304f", iSVSVOpenPath[path], True]],
+            With[{path = track["NotebookPath"]}, iSVSVBtn["\:1f4d3 \:958b\:304f", iSVSVOpenPath[path], True]],
           Lookup[track, "Kind", None] === "Todo" && StringQ[Lookup[track, "TodoId", Missing[]]],
             With[{id = track["TodoId"]}, iSVSVBtn["\:2611 \:958b\:304f", iSVSVOpenTodo[id], True]],
           True, iSVSVBtn["\:8fd4\:4fe1", iSVSVDo[r, "Reply", oo], True]],
@@ -587,7 +587,7 @@ iSVSVStepLine[s_Association, bizId_, o_List, showState_ : False] := Row[{
   If[Lookup[s, "Attachments", 0] > 0, Style["  \:6dfb\:4ed8 " <> ToString[s["Attachments"]], 10, Gray], ""],
   If[TrueQ[showState], "", Style["  \:5bfe\:5fdc: " <> iSVSVHandlingText[Lookup[s, "Handling", Missing[]]], 10, Darker[Green]]],
   If[StringQ[Lookup[Lookup[s, "Handling", <||>], "NotebookPath", Missing[]]],
-    With[{path = s["Handling"]["NotebookPath"]}, Row[{" ", iSVSVBtn["\|01f4d3", iSVSVOpenPath[path]]}]], ""],
+    With[{path = s["Handling"]["NotebookPath"]}, Row[{" ", iSVSVBtn["\:1f4d3", iSVSVOpenPath[path]]}]], ""],
   If[StringQ[bizId], With[{rid = s["RecordId"], b = bizId, oo = o},
     Row[{" ", Tooltip[iSVSVBtn["\:5916\:3059", iSVSVDo[rid, {"BusinessRemoveMail", b}, oo]], "\:3053\:306e\:30e1\:30fc\:30eb\:3092\:696d\:52d9\:304b\:3089\:5916\:3059 (\:4ef6\:540d\:306b\:8a9e\:3092\:542b\:3080\:304c\:5225\:306e\:7528\:4ef6)"]}]], ""]}];
 
@@ -605,7 +605,7 @@ iSVSVStepActions[s_Association, o_List, lastKind_ : "None"] := With[{r = s["Reco
         If[MemberQ[{"Notebook", "Todo", "Replied", "MarkedDone", "Dismissed"}, lastKind],
           Style["   \:6628\:5e74\:5ea6\:306f: " <> Lookup[$iSVSVHandling, lastKind, "-"], 10, Gray], ""]}],
     st === "InProgress" && Lookup[track, "Kind", None] === "Notebook" && StringQ[Lookup[track, "NotebookPath", Missing[]]],
-      With[{path = track["NotebookPath"]}, Row[{iSVSVBtn["\|01f4d3 \:958b\:304f", iSVSVOpenPath[path], True], " ", iSVSVBtn["\:6e08", iSVSVDo[r, "Done", oo]]}]],
+      With[{path = track["NotebookPath"]}, Row[{iSVSVBtn["\:1f4d3 \:958b\:304f", iSVSVOpenPath[path], True], " ", iSVSVBtn["\:6e08", iSVSVDo[r, "Done", oo]]}]],
     st === "InProgress", iSVSVBtn["\:6e08", iSVSVDo[r, "Done", oo]],
     st === "NoAction", iSVSVBtn["\:30bf\:30b9\:30af\:306b\:3059\:308b", iSVSVDo[r, "Propose", oo]],
     True, ""]];
@@ -731,6 +731,7 @@ If[! NumberQ[$iSVSPRunSeconds], $iSVSPRunSeconds = 0.];
 If[! ListQ[$iSVSPBurst], $iSVSPBurst = {}];
 $iSVSPBusyNb = None;
 $iSVSPInRun = False;
+$iSVSPBusyMail = True;         (* the notice of a computation says why the first run after new mail is long (not for the search section) *)
 $iSVSPBusyWindow = Automatic;   (* test seam: None = no window; Function[text] is called in place of the window *)
 (* A run that starts sooner than $iSVSPQueuedGap after the last one ended was queued behind it, when a run of that row
    took at least $iSVSPQueuedMin. The front end hands the next queued press over only after it has drawn the window the
@@ -754,8 +755,8 @@ iSVSPBusyWindowOpen[what_String] := With[{nb = Quiet @ CreateDocument[
             Style[what, Bold, 14, RGBColor[0.42, 0.2, 0.55]],
             Style[iSVSPL["\:8a08\:7b97\:3057\:3066\:3044\:307e\:3059\:3002\:7d42\:308f\:308b\:3068\:7d50\:679c\:306e\:7a93\:304c\:958b\:304d\:3001\:3053\:306e\:7a93\:306f\:9589\:3058\:307e\:3059\:3002",
               "Computing. The result opens in a window of its own, and this window closes."], 12],
-            Style[iSVSPL["\:30e1\:30fc\:30eb\:304c\:5c4a\:3044\:305f\:5f8c\:306e\:6700\:521d\:306e 1 \:56de\:306f\:3001\:30e1\:30fc\:30eb\:306e\:7d22\:5f15\:304b\:3089\:69cb\:9020\:3092\:4f5c\:308a\:76f4\:3059\:306e\:3067\:6570\:5341\:79d2\:304b\:304b\:308a\:307e\:3059\:3002\:305d\:306e\:5f8c\:306f\:6570\:79d2\:3067\:3059\:3002\n\:3053\:306e\:7a93\:304c\:51fa\:3066\:3044\:308b\:9593\:306b\:540c\:3058\:30dc\:30bf\:30f3\:3092\:3082\:3046\:4e00\:5ea6\:62bc\:3057\:3066\:3082\:3001\:8a08\:7b97\:306f 1 \:56de\:3060\:3051\:3067\:3059\:3002",
-              "The first run after new mail builds the structure of the mail index again (tens of seconds); later runs take seconds.\nPressing the same button again while this window is shown does not compute a second time."], 10, GrayLevel[0.4]],
+            If[$iSVSPBusyMail, Style[iSVSPL["\:30e1\:30fc\:30eb\:304c\:5c4a\:3044\:305f\:5f8c\:306e\:6700\:521d\:306e 1 \:56de\:306f\:3001\:30e1\:30fc\:30eb\:306e\:7d22\:5f15\:304b\:3089\:69cb\:9020\:3092\:4f5c\:308a\:76f4\:3059\:306e\:3067\:6570\:5341\:79d2\:304b\:304b\:308a\:307e\:3059\:3002\:305d\:306e\:5f8c\:306f\:6570\:79d2\:3067\:3059\:3002\n\:3053\:306e\:7a93\:304c\:51fa\:3066\:3044\:308b\:9593\:306b\:540c\:3058\:30dc\:30bf\:30f3\:3092\:3082\:3046\:4e00\:5ea6\:62bc\:3057\:3066\:3082\:3001\:8a08\:7b97\:306f 1 \:56de\:3060\:3051\:3067\:3059\:3002",
+              "The first run after new mail builds the structure of the mail index again (tens of seconds); later runs take seconds.\nPressing the same button again while this window is shown does not compute a second time."], 10, GrayLevel[0.4]], Nothing],
             Style[iSVSPL["\:958b\:59cb ", "started "] <> DateString[{"Hour24", ":", "Minute", ":", "Second"}], 10, GrayLevel[0.4]]},
           Spacings -> 0.7], "Output"],
         WindowTitle -> iSVSPL["\:5b9a\:578b\:696d\:52d9: \:8a08\:7b97\:4e2d", "Routine Work: computing"], WindowSize -> {540, 200}, WindowFloating -> True,
@@ -853,8 +854,27 @@ iSVSPView["mail-open"] := iSVSPWeakView["SourceVaultMailSearchIndexView", "", "W
 iSVSPView["status"] := iSVSPStatusView[];
 iSVSPView["ledger"] := iSVSPLedgerView[];
 iSVSPView["help"] := iSVSPHelpView[];
-iSVSPOpen[key_String] := With[{t = Lookup[$iSVSPViews, key, {key, key}]},
-  iSVSPBusyShow[iSVSPL @@ t]; iSVSPOpenWindow[key, iSVSPL @@ t, iSVSPView[key]]];
+(* ---- the "search" section of the palette (owner, 2026-12-25; more lists will be added) ----
+   ONE ENTRY HERE IS ONE BUTTON, in this order, across the whole width: nothing else has to be written for it.
+     key -> <|"Label" -> {ja, en},     the button (up to about 9 Japanese characters)
+              "Title" -> {ja, en},     the window
+              "Color" -> RGBColor[..],
+              "View"  -> {name, args..},   a View function of the context SourceVault` that has its own search field, and its
+                                           arguments; called when the button is pressed. Not loaded: the window says so
+              "Tip"   -> {ja, en}|>
+   The name of the function is added to the "how to use" window by itself. *)
+$iSVSPSearch = <|
+  "search:sources" -> <|"Label" -> {"\:8ad6\:6587\:30fb\:8cc7\:6599", "Papers, sources"}, "Title" -> {"\:8ad6\:6587\:30fb\:8cc7\:6599\:306e\:691c\:7d22", "Search: papers and sources"},
+    "Color" -> RGBColor[0.2, 0.45, 0.6], "View" -> {"SourceVaultSourcesView"},
+    "Tip" -> {"\:53d6\:308a\:8fbc\:3093\:3060\:8ad6\:6587\:30fbWeb\:30fb\:30d5\:30a1\:30a4\:30eb\:306e\:4e00\:89a7\:3002\:984c\:540d\:30fb\:8457\:8005\:30fb\:30b5\:30de\:30ea\:30fc\:3067\:691c\:7d22\:3067\:304d\:308b", "The ingested papers, pages and files; search titles, authors and summaries"}|>|>;
+iSVSPView[key_String] /; KeyExistsQ[$iSVSPSearch, key] := iSVSPWeakView @@ $iSVSPSearch[key]["View"];
+iSVSPTitle[key_String] := If[KeyExistsQ[$iSVSPSearch, key], $iSVSPSearch[key]["Title"], Lookup[$iSVSPViews, key, {key, key}]];
+iSVSPSearchButtons[] := KeyValueMap[Function[{k, e}, With[{key = k},
+    iSVSPButton[iSVSPL @@ e["Label"], e["Color"], iSVSPOpen[key], iSVSPL @@ e["Tip"]]]], $iSVSPSearch];
+
+iSVSPOpen[key_String] := With[{t = iSVSPTitle[key]},
+  Block[{$iSVSPBusyMail = ! KeyExistsQ[$iSVSPSearch, key]}, iSVSPBusyShow[iSVSPL @@ t]];
+  iSVSPOpenWindow[key, iSVSPL @@ t, iSVSPView[key]]];
 
 (* ---- new mail (owner, 2026-12-15): what the saved prompt "\:65b0\:7740\:30e1\:30fc\:30eb" does, as a button, in a window of its own ----
    SourceVaultMailFetchNew and SourceVaultMailAddSummaries go to a separate process (ClaudeCode`ClaudeSubmitMailJob; on
@@ -1158,12 +1178,13 @@ $iSVSPHelpNames = {"ShowRoutineWorkPalette", "SourceVaultMailTaskProposalsView",
   "SourceVaultMailDefaultMBox", "SourceVaultMailFetchNew", "SourceVaultMailAddSummaries", "SourceVaultMailView"};
 iSVSPUsage[name_String] := If[Names["SourceVault`" <> name] === {}, Missing["NoSymbol"],
   With[{sym = Symbol[Identity["SourceVault`" <> name]]}, With[{u = MessageName[sym, "usage"]}, If[StringQ[u], u, Missing["NoUsage"]]]]];
+iSVSPHelpAll[] := DeleteDuplicates[Join[$iSVSPHelpNames, First[#["View"]] & /@ Values[$iSVSPSearch]]];
 iSVSPHelpView[] := Column[{
   Style[iSVSPL["\:5b9a\:578b\:696d\:52d9 (\:30e1\:30fc\:30eb\:8d77\:70b9): \:4f7f\:3044\:65b9", "Routine work (from mail): how to use"], Bold, 14],
   Style[iSVSPL["\:30d1\:30ec\:30c3\:30c8\:306e\:30dc\:30bf\:30f3\:306f\:3001\:4e0b\:306e\:95a2\:6570\:3092\:547c\:3073\:307e\:3059\:3002\:3069\:308c\:3082\:30ce\:30fc\:30c8\:30d6\:30c3\:30af\:3067\:305d\:306e\:307e\:307e\:8a55\:4fa1\:3067\:304d\:307e\:3059 (\:4e00\:89a7\:306e\:95a2\:6570\:306f View \:3067\:7d42\:308f\:308a\:307e\:3059)\:3002",
     "The buttons of the palette call the functions below; each can be evaluated in a notebook."], 11, Gray],
   Pane[Grid[({Style[#, Bold, 11, RGBColor[0.1, 0.3, 0.6]], Style[With[{u = iSVSPUsage[#]}, If[StringQ[u], u, iSVSPL["(\:8aad\:307f\:8fbc\:307e\:308c\:3066\:3044\:307e\:305b\:3093)", "(not loaded)"]]], 11]} &) /@
-        $iSVSPHelpNames, Alignment -> {Left, Top}, Spacings -> {1.2, 0.9}, ItemSize -> {{21, 74}},
+        iSVSPHelpAll[], Alignment -> {Left, Top}, Spacings -> {1.2, 0.9}, ItemSize -> {{21, 74}},
       Dividers -> {None, {False, {GrayLevel[0.9]}, False}}],
     ImageSize -> {Full, UpTo[660]}, Scrollbars -> Automatic]}, Spacings -> 0.8];
 
@@ -1198,6 +1219,9 @@ iSVSPPaletteContent[] := Column[{
       iSVSPL["\:540c\:3058\:4ef6\:540d (\:3068\:5185\:5bb9\:306e\:8fd1\:3044\:4ef6\:540d) \:304c\:7e70\:308a\:8fd4\:3057\:5c4a\:304f\:3082\:306e\:306e\:5019\:88dc\:3002[\:7cfb\:5217\:306b\:3059\:308b] \:3067\:78ba\:5b9a", "Recurring title patterns; confirm or reject"]],
     iSVSPButton2[iSVSPL["\:4e0a\:4f4d\:306e\:696d\:52d9", "Businesses"], RGBColor[0.5, 0.25, 0.5], iSVSPOpen["business"],
       iSVSPL["\:4ef6\:540d\:306e\:9055\:3046\:591a\:304f\:306e\:30e1\:30fc\:30eb\:304c 1 \:5e74\:3092\:901a\:3057\:3066\:5c5e\:3059\:308b\:696d\:52d9 (\:78ba\:5b9a\:3057\:305f\:3082\:306e\:3068\:5019\:88dc)\:3002[\:6728\:3092\:958b\:304f] \:3067\:5e74\:5ea6\:3054\:3068\:306e\:6bb5\:968e", "Businesses (confirmed and candidates); their trees"]]],
+
+  iSVSPSection[" \:691c\:7d22", " Search"],
+  Sequence @@ iSVSPSearchButtons[],      (* $iSVSPSearch: one entry, one button *)
 
   iSVSPSection[" \:30e1\:30fc\:30eb", " Mail"],
   iSVSPButtonRow[

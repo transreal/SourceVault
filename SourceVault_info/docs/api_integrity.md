@@ -144,6 +144,8 @@ Options: "Ticket" -> None (Action "ResolveFinding")。
   - Bind "Component" は SecurityProfile の digest。
   - "Role"->"Service" を付けて FE から呼ぶと service の基準 (policy-baseline-service.json) を受け入れる (2026-11-11)。
   - service は Policy の検査のたびに policy-snapshot-service.json (項目ごとの digest だけ、値は含まない) を書く。これを読み、形式・digest と項目の一致・新しさを確かめてから受け入れる。Bind に "Role" の digest が加わる。
+  - 基準と service の要約には内訳 "Detail" も残す (2026-12-24): 名前の一覧の項目 (ApprovalHeads・ApprovalSetSymbols など) は名前、連想の項目 (ApprovalGatedSettings など) はキーごとの digest。値は残さない。表示のためだけに使い、判定は項目の digest で行う。名前の一覧は、項目の digest と合うものだけを使う。service の要約には起動の時刻 "KernelStartedAtUTC" も入る。
+  - 何が増え、何が消えたかは SystemDoctor の Policy の行の [監査・受入] が示す (2026-12-24 より前に受け入れた基準には内訳が無いので、項目と今の一覧だけ)。
   - 失敗: Failure["ServiceSnapshotMissing" | "ServiceSnapshotInvalid" | "ServiceSnapshotStale"]。
 - "ModelManifest" (Inc4): LM Studio のモデル・テンプレート・版の基準 (health/model-manifest-baseline.json)。系列は未実装 (Inc8)。
 

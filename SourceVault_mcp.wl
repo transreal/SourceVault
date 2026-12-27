@@ -1398,6 +1398,8 @@ iSVSearchAdapterSearch[spec_Association, accessRequest_Association] := Module[
     "Metadata" -> <|"EvidenceRef" -> Lookup[r, "EvidenceRef", Missing[]],
       "SourceVaultObjectId" -> Lookup[r, "SourceVaultObjectId", Missing[]],
       "RetrievalKind" -> Lookup[r, "RetrievalKind", Missing[]]|>,
+    (* 2026-12-26: PDFIndex の行が秘匿 (0.5 超) なら値を載せ、下の関所にクラウド宛の行を落とさせる *)
+    If[! StringQ[idx] && ! TrueQ[Lookup[r, "PrivacyLevel", 0.] <= 0.5], "PrivacyLevel" -> With[{p = Lookup[r, "PrivacyLevel"]}, If[NumericQ[p], p, 1.0]], Nothing],
     "PrivacyClass" -> "Mixed",
     "Decision" -> Lookup[r, "ReleaseDecision", "Permit"],
     "RequestTimeGateReevaluated" -> TrueQ[Lookup[r, "RequestTimeGateReevaluated", False]],
@@ -1713,13 +1715,92 @@ iSVAdapterAvailableSearchable[name_String] := Module[{aspec = SourceVaultResolve
   AssociationQ[aspec] && iSVAdapterAvailableQ[aspec] &&
     TrueQ[Lookup[Lookup[aspec, "Capabilities", <||>], "Search", False]]];
 
+(* ---- 重い読み取りを別カーネルで済ませておく継ぎ目 (2026-12-24) ----
+   claudecode のローカル LLM のツールループは、ツールを FE のカーネルの中で実行する。横断検索は冷えていると 1 回で 16〜60 秒かかり
+   (eagle 13 s・llmlog 9 s・packageapi 7 s・mail 6 s。メールのスレッド検索は索引作りに 42 s)、その間 FE が固まった (2026-12-24)。
+   そこで、時間のかかる部分だけを作業用のサブカーネルで先に済ませ (iSVMCPToolPlan → iSVMCPWorkerRun)、FE のカーネルは結果の行を
+   受け取って続きをする。release gate・検索フィルタ・unlisted の除外・来歴と PL の返し口は、今までどおりこのカーネルで行う。
+   - $iSVMCPPrefetched: ツール 1 件の間だけ claudecode が Block で置く <|鍵 -> <|"Rows" -> …|> か <|"Failed" -> 理由|>|>。None = 使わない。
+   - web は会話の状態 (関所) を使うので作業用カーネルに出さない。directive・filesystem などの軽いものも出さない。
+   - 作業用カーネルで動くのは読み取りだけで、行・応答はここの gate を通るまでモデルに渡らない。 *)
+If[! ValueQ[$iSVMCPPrefetched], $iSVMCPPrefetched = None];
+$iSVMCPWorkerAdapters = {"eagle", "mail", "llmlog", "packageapi", "search"};
+(* 本体ごと作業用カーネルで動かすツール: ローカルの索引を読むだけで、会話の状態 (関所) に触れないもの。CloudSafe / KB の gate は本体の中にある *)
+$iSVMCPWorkerBodyTools = {"sourcevault_kb_answer", "sourcevault_mail_status", "sourcevault_mail_search_threads",
+  "sourcevault_mail_thread", "sourcevault_oops_status", "sourcevault_oops_search_threads", "sourcevault_oops_thread"};
+iSVMCPWorkKey[parts__] := Hash[{parts}, "SHA256", "HexString"];
+iSVMCPPrefetchGet[key_String] := If[AssociationQ[$iSVMCPPrefetched],
+  Lookup[$iSVMCPPrefetched, key, Missing["NotPrefetched"]], Missing["NotPrefetched"]];
+(* 時間内に終わらなかった・作業用カーネルが落ちた種類を、0 件と取り違えさせない *)
+iSVMCPPrefetchWarnings[adapters_List, spec_Association] := With[{bad = Select[adapters,
+    With[{p = iSVMCPPrefetchGet[iSVMCPWorkKey["Search", #, spec]]}, AssociationQ[p] && KeyExistsQ[p, "Failed"]] &]},
+  If[bad === {}, {}, {<|"Code" -> "KindsNotSearched (time limit or background failure; this is not a no-match)", "Values" -> bad|>}]];
+(* ツール 1 件のうち、作業用カーネルに出す仕事の並び ({} = このカーネルでそのまま実行してよい) *)
+iSVMCPToolPlan[name_String, args_Association] := Which[
+  iSVMCPDisabledToolQ[name], {},
+  name === "sourcevault_search",
+    Module[{p = iSVMCPSearchPrepare[args, SourceVaultNormalizePrincipal[args], <||>, Automatic]},
+      Function[a, <|"Key" -> iSVMCPWorkKey["Search", a, p["Spec"]], "Kind" -> "Search", "Adapter" -> a, "Limit" -> 120,   (* 冷えた eagle は 13〜60 秒。途中で切ると次も冷えたままになる *)
+          "Spec" -> p["Spec"], "AccessRequest" -> p["AccessRequest"]|>] /@
+        Select[p["Selected"], MemberQ[$iSVMCPWorkerAdapters, #] &]],
+  MemberQ[$iSVMCPWorkerBodyTools, name],
+    {<|"Key" -> iSVMCPWorkKey["Body", name, args], "Kind" -> "Body", "Tool" -> name, "Limit" -> 180, "Args" -> args|>},
+  True, {}];
+iSVMCPToolPlan[___] := {};
+(* 作業用カーネルを起こしたときに先に読ませておくもの (最初の検索を待たせないため) *)
+iSVMCPWarmPlan[] := With[{spec = SourceVaultNormalizeSearchSpec[<|"query" -> "SourceVault"|>]},
+  Function[a, <|"Key" -> "warm-" <> a, "Kind" -> "Search", "Adapter" -> a, "Limit" -> 90, "Spec" -> spec, "AccessRequest" -> <||>|>] /@
+    Select[Complement[$iSVMCPWorkerAdapters, {"search"}], iSVAdapterAvailableSearchable]];
+(* 仕事 1 つを実行する (作業用カーネルの中で。使えないときは claudecode がこのカーネルで 1 つずつ呼ぶ)。
+   ctx = <|"Principal", "SessionKey"|>: 主体と来歴の鍵は呼び出し元のものを使う *)
+iSVMCPWorkerRun[work_Association, ctx_Association] :=
+  Block[{SourceVault`$SourceVaultPrincipal = Lookup[ctx, "Principal", <|"Kind" -> "Model", "Channel" -> "claudecode:toolloop"|>],
+      SourceVault`$SourceVaultProvSessionKey = Lookup[ctx, "SessionKey", None],
+      SourceVault`$SourceVaultWebGuardSession = None, $iSVMCPPrefetched = None},
+    Switch[Lookup[work, "Kind", ""],
+      "Search",
+        Module[{aspec = SourceVaultResolveMCPDataAdapter[work["Adapter"]], fn, rows},
+          fn = If[AssociationQ[aspec], Lookup[aspec, "Search", None], None];
+          If[fn === None, Return[<|"Failed" -> "AdapterMissing"|>, Module]];
+          rows = Quiet @ fn[work["Spec"], work["AccessRequest"]];
+          If[ListQ[rows], <|"Rows" -> rows|>, <|"Rows" -> {}|>]],
+      "Body",
+        If[! MemberQ[$iSVMCPWorkerBodyTools, work["Tool"]], <|"Failed" -> "ToolNotOffloadable"|>,
+          Block[{SourceVault`ProvenancePrivate`$iProvServedCollector = {}, $iSVMCPLastCallId = None, $iSVMCPLastMaxPL = Null,
+              $iSVMCPIntegrityWithheld = 0, $iSVMCPLastOutPL = Null, $iSVMCPLastOutEmpty = False},
+            With[{r = iSVMCPCallToolBody[work["Tool"], work["Args"]]},
+              <|"Result" -> r, "CallId" -> $iSVMCPLastCallId, "MaxPL" -> $iSVMCPLastMaxPL, "OutPL" -> $iSVMCPLastOutPL,
+                "OutEmpty" -> $iSVMCPLastOutEmpty, "Withheld" -> $iSVMCPIntegrityWithheld,
+                "Served" -> SourceVault`ProvenancePrivate`$iProvServedCollector|>]]],
+      (* HTML の本文抽出 (webingest)。割り込めない区間が長いので、これも外で行う *)
+      "Extract",
+        With[{x = SourceVault`WebIngestPrivate`iWebExtractClean[work["Bytes"], work["ContentType"], work["Url"]]},
+          If[AssociationQ[x], <|"Value" -> x|>, <|"Failed" -> "ExtractFailed"|>]],
+      _, <|"Failed" -> "UnknownWork"|>]];
+(* リンクを渡る形 (ByteArray から ByteArray へ)。時間制限と失敗はここで <|"Failed" -> 理由|> にする *)
+iSVMCPWorkerRunBytes[in_ByteArray] := Module[{w, r, t},
+  w = Quiet @ Check[BinaryDeserialize[in], $Failed];
+  If[! MatchQ[w, {_Association, _Association}], Return[BinarySerialize[<|"Failed" -> "BadWork"|>], Module]];
+  {t, r} = AbsoluteTiming[CheckAbort[
+    TimeConstrained[Catch[Quiet @ iSVMCPWorkerRun[w[[1]], w[[2]]], _, Function[{v, tag}, <|"Failed" -> "Throw"|>]],
+      Lookup[w[[1]], "Limit", 60], <|"Failed" -> "Timeout"|>], <|"Failed" -> "Aborted"|>]];
+  If[! AssociationQ[r], r = <|"Failed" -> "NoResult"|>];
+  BinarySerialize[Append[r, "Seconds" -> Round[t, 0.01]]]];
+$iSVMCPLoadedAt = AbsoluteTime[];   (* このカーネルで読み直したら、作業用カーネルも起こし直す目印 *)
+(* 受け渡しの置き場は呼び出しごとの文脈。提案コードが書き換えると検索結果を差し替えられるので、代入は承認の対象にする *)
+If[Length[DownValues[NBAccess`NBRegisterApprovalSetSymbols]] > 0,
+  Quiet @ NBAccess`NBRegisterApprovalSetSymbols[{"$iSVMCPPrefetched"}]];
+
 iSVRunAdapterSearch[name_String, spec_Association, accessRequest_Association] := Module[
   {aspec, fn, rows, ret},
   aspec = SourceVaultResolveMCPDataAdapter[name];
   If[! AssociationQ[aspec], Return[{}]];
   fn = Lookup[aspec, "Search", None];
   If[fn === None, Return[{}]];
-  rows = Quiet @ fn[spec, accessRequest];  (* Check は使わない (message=失敗の誤判定を避ける) *)
+  (* 2026-12-24: 作業用カーネルで済んでいれば、その行を使う (iSVMCPToolPlan の注) *)
+  rows = With[{p = iSVMCPPrefetchGet[iSVMCPWorkKey["Search", name, spec]]},
+    If[AssociationQ[p], Lookup[p, "Rows", {}],
+      Quiet @ fn[spec, accessRequest]]];  (* Check は使わない (message=失敗の誤判定を避ける) *)
   If[! ListQ[rows], Return[{}]];
   (* unlisted (匿名化成果物等) は索引・一覧・検索結果に載せない (anonymize spec §15.1)。
      弱結合: anonymize 未ロードなら no-op。projection より前で落とす *)
@@ -1867,19 +1948,18 @@ SourceVaultMCPReleaseGate[result_Association, accessRequest_Association] := Modu
 
 (* ---- orchestration ---- *)
 Options[SourceVaultMCPSearch] = {"Principal" -> Automatic, "Trusted" -> <||>, "AccessProfile" -> Automatic};
-SourceVaultMCPSearch[specIn_Association, OptionsPattern[]] := Module[
-  {spec, scope, filt, principal, composedScope, accessRequest, kinds, selected,
-   normalized, gated, off, lim, limited, fmt, warnings},
+(* 検索の前半 (条件の正規化とアダプタの選択)。検索の本体と、作業用カーネルに出す仕事の組み立て (iSVMCPToolPlan) が同じものを使う *)
+iSVMCPSearchPrepare[specIn_Association, principal0_, trusted_, accessProfile_] := Module[
+  {spec, scope, filt, principal = principal0, composedScope, accessRequest, kinds, selected},
   spec = SourceVaultNormalizeSearchSpec[specIn];
   scope = Lookup[spec, "scope", <||>]; filt = Lookup[spec, "filters", <||>];
-  principal = OptionValue["Principal"];
   If[! AssociationQ[principal],
     principal = SourceVaultNormalizePrincipal[
       With[{p = Lookup[specIn, "principal", <||>]}, If[AssociationQ[p], p, <||>]],
-      "Trusted" -> OptionValue["Trusted"]]];
+      "Trusted" -> trusted]];
   (* client scope に登録済み AccessProfile の ScopePolicy を合成 (§2.6; Default は非合成=非破壊)。
      raw scope を渡し未指定 Untagged は Allow 既定 (profile が MetadataOnly を入れた時のみ降格)。 *)
-  composedScope = iSVResolveScopeForRequest[specIn, Lookup[specIn, "scope", <||>], OptionValue["AccessProfile"]];
+  composedScope = iSVResolveScopeForRequest[specIn, Lookup[specIn, "scope", <||>], accessProfile];
   accessRequest = SourceVaultNormalizeAccessRequest[<|
     "Action" -> "Search", "Principal" -> principal,
     "Purpose" -> Lookup[spec, "purpose", Missing[]],
@@ -1890,10 +1970,16 @@ SourceVaultMCPSearch[specIn_Association, OptionsPattern[]] := Module[
   kinds = Lookup[spec, "kinds", {"all"}];
   selected = Select[SourceVaultListMCPDataAdapters[],
     iSVAdapterMatchesKinds[#, kinds] && iSVAdapterAvailableSearchable[#] &];
+  <|"Spec" -> spec, "AccessRequest" -> accessRequest, "Selected" -> selected|>];
+SourceVaultMCPSearch[specIn_Association, OptionsPattern[]] := Module[
+  {prep, spec, accessRequest, selected, normalized, gated, off, lim, limited, fmt, warnings},
+  prep = iSVMCPSearchPrepare[specIn, OptionValue["Principal"], OptionValue["Trusted"], OptionValue["AccessProfile"]];
+  spec = prep["Spec"]; accessRequest = prep["AccessRequest"]; selected = prep["Selected"];
   normalized = Flatten[
     Function[aname, iSVRunAdapterSearch[aname, spec, accessRequest]] /@ selected, 1];
-  warnings = Flatten[
-    Function[aname, iSVRunAdapterSearchWarnings[aname, spec]] /@ selected, 1];
+  warnings = Join[Flatten[
+    Function[aname, iSVRunAdapterSearchWarnings[aname, spec]] /@ selected, 1],
+    iSVMCPPrefetchWarnings[selected, spec]];
   (* B3: 返却直前に per-result release gate を再評価。Permit はそのまま、Screen は metadata-only へ
      降格 (§2.6 MetadataOnly: summary/snippet 抜き)、Deny は除外。 *)
   gated = DeleteCases[
@@ -4563,7 +4649,7 @@ If[! ValueQ[$iSVMCPLastMaxPL], $iSVMCPLastMaxPL = Null];
 iSVMCPCallToolRecorded[name_String, args_Association] :=
   Block[{SourceVault`ProvenancePrivate`$iProvServedCollector = {}, $iSVMCPLastCallId = None, $iSVMCPLastMaxPL = Null, $iSVMCPIntegrityWithheld = 0,
          $iSVMCPLastOutPL = Null, $iSVMCPLastOutEmpty = False},
-    Module[{r = iSVMCPCallToolBody[name, args]},
+    Module[{r = iSVMCPCallToolBodyPrefetched[name, args]},
       If[Length[DownValues[SourceVault`SourceVaultProvRecordToolCall]] > 0,
         Quiet @ Check[SourceVault`SourceVaultProvRecordToolCall[name, args, r, "CallId" -> $iSVMCPLastCallId,
           "ServedActivityIds" -> SourceVault`ProvenancePrivate`$iProvServedCollector, "MaxReleasedPrivacy" -> $iSVMCPLastMaxPL], Null]];
@@ -4576,6 +4662,20 @@ iSVMCPCallToolRecorded[name_String, args_Association] :=
         SourceVault`$SourceVaultMCPCallReport = Quiet @ Check[iSVMCPCallReport[name, r],
           <|"Tool" -> name, "ObservedPL" -> 0.5, "Error" -> "ReportFailed"|>]];
       r]];
+(* 2026-12-24: 本体が作業用カーネルで済んでいれば、その応答と、記録に要る値 (呼び出し番号・PL・配った項目) を引き取る *)
+iSVMCPCallToolBodyPrefetched[name_String, args_Association] := Module[
+  {p = If[MemberQ[$iSVMCPWorkerBodyTools, name], iSVMCPPrefetchGet[iSVMCPWorkKey["Body", name, args]], Missing[]]},
+  Which[
+    ! AssociationQ[p], iSVMCPCallToolBody[name, args],
+    KeyExistsQ[p, "Failed"],
+      iMCPError[name <> " did not finish in the background (" <> ToString[p["Failed"]] <>
+        "). This is not a no-match result. Continue without it, or retry once with a narrower request."],
+    True,
+      $iSVMCPLastCallId = Lookup[p, "CallId", None]; $iSVMCPLastMaxPL = Lookup[p, "MaxPL", Null];
+      $iSVMCPLastOutPL = Lookup[p, "OutPL", Null]; $iSVMCPLastOutEmpty = TrueQ[Lookup[p, "OutEmpty", False]];
+      $iSVMCPIntegrityWithheld = Replace[Lookup[p, "Withheld", 0], Except[_Integer] -> 0];
+      SourceVault`ProvenancePrivate`$iProvServedCollector = Replace[Lookup[p, "Served", {}], Except[_List] -> {}];
+      Lookup[p, "Result", iMCPError["empty background result"]]]];
 $iSVMCPSingleItemTools = {"sourcevault_get", "sourcevault_get_document", "sourcevault_fs_read", "sourcevault_directive_body", "sourcevault_directives"};
 
 (* W1 (文書 11 §5.1、2026-11-12): tools/call 1 回が文脈へ渡した中身の PL を呼び出し元 (ツールループ) へ返す。

@@ -542,20 +542,32 @@ iPFlushStale[cell_] :=
       $svPLastStaleFlush = now;
       Quiet @ Check[iPFlushPending[], Null]]];
 
-(* 未処理要求を流す。期限切れの要求は破棄する。 *)
+(* そのセルの評価がまだ終わっていないか (FE 往復 1 回、約 0.2 ミリ秒。順番待ちも True、CellEpilog の時点では False)。
+   複数行のセルでは、最後の行が終わるまで True。セルが無い・読めないときは False *)
+iPCellBusyQ[cell_CellObject] :=
+  TrueQ[Quiet @ Check[Lookup[Developer`CellInformation[cell], "Evaluating", False], False]];
+iPCellBusyQ[___] := False;
+
+(* 未処理要求を流す。期限切れの要求は破棄する。
+   2026-12-27: 評価がまだ終わっていないセルの要求は、印が付いても期限が過ぎても捨てない。評価の途中の流し込み
+   (前のセルの要求が残っているときの iPFlushStale、NBMakeContextPacket のフック、0.4 秒のタスク) が、その時点の Print に
+   印を付けて (または 20 秒を過ぎて) 要求を捨てていたので、評価の終わりに現れる Output に印が付かなかった
+   ("Marked" は、それまでに印を付けた数。評価が終わっていて 1 つでも付いていれば、もう待たない)
+   (再現: test codes/SourceVault_privacy_midflush_fe_test.wls) *)
 iPFlushPending[] :=
   Module[{now = AbsoluteTime[], results = {}, keep = {}},
     If[$svPPending === {}, Return[{}]];
     Scan[
       Function[e,
-        Module[{m = Quiet @ Check[iPFlushEntry[e], 0]},
+        Module[{m = Quiet @ Check[iPFlushEntry[e], 0], done},
           If[IntegerQ[m] && m > 0,
             AppendTo[results,
               <|"Cell" -> Lookup[e, "Cell", Null], "Level" -> Lookup[e, "Level", 0.],
                 "MarkedOutputs" -> m|>]];
           (* 出力セルがまだ無い / 途中なら監視を続ける。期限切れは破棄 *)
-          If[(IntegerQ[m] && m === 0) && (now - Lookup[e, "At", now] < $svPPendingTTL),
-            AppendTo[keep, e]]]],
+          done = Lookup[e, "Marked", 0] + If[IntegerQ[m], m, 1];
+          If[(done === 0 && now - Lookup[e, "At", now] < $svPPendingTTL) || iPCellBusyQ[Lookup[e, "Cell", Null]],
+            AppendTo[keep, Append[e, "Marked" -> done]]]]],
       $svPPending];
     $svPPending = keep;
     results];
@@ -580,8 +592,10 @@ iPFlushTick[] :=
     (If[! iPFETalkingQ[], iPFlushPending[]];
      If[$svPPending === {},
        $svPFlushScheduled = False,
+       (* 2026-12-27: 評価が長引いて要求が期限より長く残っているときは、間隔を空ける (FE との往復を増やさない) *)
        Quiet @ Check[
-         SessionSubmit[ScheduledTask[iPFlushTick[], {0.4}]],
+         With[{t = If[AnyTrue[$svPPending, AbsoluteTime[] - Lookup[#, "At", 0.] < $svPPendingTTL &], 0.4, 2.]},
+           SessionSubmit[ScheduledTask[iPFlushTick[], {t}]]],
          $svPFlushScheduled = False]]),
     $svPFlushScheduled = False];
 

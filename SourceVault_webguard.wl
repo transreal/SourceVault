@@ -303,7 +303,9 @@ SourceVaultPolicyProposalResolve::usage =
 SourceVaultPolicyProposalsView::usage =
   "SourceVaultPolicyProposalsView[] は、いま所有者に出している方針の提案の表示版 (FE)。対象・止まった回数と会話の数・判断の材料・選択肢と、\n" <>
   "選んだときに何が変わるかを並べる。選択肢のボタンは、答えの式 (SourceVaultIntegrityOwnerAction[SourceVaultPolicyProposalResolve[…]]) を\n" <>
-  "下のセルに置く。評価すると反映される。答えなければ現状のまま。";
+  "下のセルに置く。評価すると反映される。答えなければ現状のまま。\n" <>
+  "opts: \"Answer\" -> \"Template\" (既定) | \"Direct\" (ボタンを押すと、何が変わるかを確かめる窓を出して、その場で答える。\n" <>
+  "SystemDoctor の PolicyProposals の行の [確認・回答] が使う)。";
 SourceVaultPolicyProposalsProbe::usage =
   "SourceVaultPolicyProposalsProbe[] は SystemDoctor probe \"PolicyProposals\": 所有者に出している提案があれば Degraded / PolicyProposalsOpen。\n" <>
   "文面には件数だけを書く (対象の名前は書かない)。10 分キャッシュ。";
@@ -4049,7 +4051,12 @@ iWGProposalMaterialRows[p_Association] := Module[
     {If[fetch, "URL の例", "検索語の例"], Column[
       Join[iWGPVText /@ (ToString /@ Replace[Lookup[p, "Examples", {}], Except[_List] -> {}]), {iWGPVSmall["モデルが組み立てたものです"]}],
       Spacings -> 0.2]}}]];
-iWGProposalPanel[p_Association] := Module[{id = ToString @ Lookup[p, "ProposalId", ""], fetch = Lookup[p, "Kind", ""] === "Fetch", opts},
+(* 選択肢のボタン: 既定は答えの式を下のセルに置く。mk を渡すと mk[提案, 選択肢] のボタンになる ("Answer" -> "Direct") *)
+iWGProposalTemplateButton[p_Association, c_String] := With[{i = ToString @ Lookup[p, "ProposalId", ""], ch = c},
+  iWGTemplateButton[iWGProposalChoiceLabel[c],
+    SourceVault`SourceVaultIntegrityOwnerAction[SourceVault`SourceVaultPolicyProposalResolve[i, ch]]]];
+iWGProposalPanel[p_Association] := iWGProposalPanel[p, iWGProposalTemplateButton];
+iWGProposalPanel[p_Association, mk_] := Module[{id = ToString @ Lookup[p, "ProposalId", ""], fetch = Lookup[p, "Kind", ""] === "Fetch", opts},
   opts = ToString /@ Replace[Lookup[p, "Options", {}], Except[_List] -> {}];
   Framed[Column[{
     Row[{Style[If[fetch, ToString @ Lookup[p, "Target", ""], "検索語"], Bold, 13], "   ",
@@ -4060,13 +4067,57 @@ iWGProposalPanel[p_Association] := Module[{id = ToString @ Lookup[p, "ProposalId
       "  (" <> id <> ")"],
     Grid[{iWGPVSmall[#[[1]]], If[StringQ[#[[2]]], iWGPVText[#[[2]]], #[[2]]]} & /@ iWGProposalMaterialRows[p],
       Alignment -> {Left, Top}, Spacings -> {1.5, 0.4}],
-    Grid[Function[c, {With[{i = id, ch = c},
-          iWGTemplateButton[iWGProposalChoiceLabel[c],
-            SourceVault`SourceVaultIntegrityOwnerAction[SourceVault`SourceVaultPolicyProposalResolve[i, ch]]]],
-        iWGPVText[iWGProposalEffectText[c, p]]}] /@ opts,
+    Grid[Function[c, {mk[p, c], iWGPVText[iWGProposalEffectText[c, p]]}] /@ opts,
       Alignment -> {Left, Top}, Spacings -> {1.5, 0.4}, Dividers -> {False, {True, False}}]},
     Spacings -> 0.8], FrameStyle -> GrayLevel[0.8], RoundingRadius -> 4, FrameMargins -> 10]];
-SourceVaultPolicyProposalsView[] := Module[{ps, all, deferred, maxPL},
+(* ---- その場で答える表示 ("Answer" -> "Direct"、2026-12-24) ----
+   ボタンを押すと、対象と「何が変わるか」を確かめる窓を 1 つ出し、[この答えに決める] で所有者の操作 (SourceVaultIntegrityOwnerAction) として答える。
+   確認のしきい値 (iWGConfirmReason) に当たったときは、理由を見せてもう一度尋ねる。やめれば何も変わらない。
+   一覧は DynamicModule の変数に持ち、答えたときだけ読み直す (Dynamic の中では一覧を作らない)。 *)
+iWGProposalConfirmItems[p_Association, choice_String, why_] := Join[
+  {Row[{Style["方針の提案への回答: ", Bold], Style[iWGProposalChoiceLabel[choice], Bold]}],
+   Row[{"対象: ", If[Lookup[p, "Kind", ""] === "Fetch", ToString @ Lookup[p, "Target", ""], "検索語"]}],
+   Row[{iWGProposalEffectText[choice, p]}]},
+  If[StringQ[why], {Row[{Style[why, Bold], " 材料を確かめたうえで続けますか。"}]}, {}]];
+iWGProposalAsk[p_Association, choice_String, why_] := Quiet @ Check[
+  iWGChoose[iWGProposalConfirmItems[p, choice, why], {"この答えに決める" -> "Answer", "やめる" -> "Deny"}, WindowTitle -> "方針の提案"], "Deny"] === "Answer";
+iWGProposalAnswer[p_Association, choice_String] := Module[{id = ToString @ Lookup[p, "ProposalId", ""], r},
+  If[Length[DownValues[SourceVault`SourceVaultIntegrityOwnerAction]] === 0, Return[Failure["IntegrityUnavailable",
+    <|"MessageTemplate" -> "SourceVault_integrity.wl が読み込まれていません。"|>]]];
+  If[! iWGProposalAsk[p, choice, None], Return[<|"Status" -> "Cancelled"|>]];
+  r = With[{i = id, c = choice}, SourceVault`SourceVaultIntegrityOwnerAction[SourceVault`SourceVaultPolicyProposalResolve[i, c]]];
+  If[AssociationQ[r] && Lookup[r, "Status", ""] === "ConfirmRequired",
+    If[! iWGProposalAsk[p, choice, ToString @ Lookup[r, "Reason", ""]], Return[<|"Status" -> "Cancelled"|>]];
+    r = With[{i = id, c = choice}, SourceVault`SourceVaultIntegrityOwnerAction[SourceVault`SourceVaultPolicyProposalResolve[i, c, "Confirm" -> True]]]];
+  r];
+iWGProposalAnswerText[r_, p_Association, choice_String] := Which[
+  AssociationQ[r] && Lookup[r, "Status", ""] === "Resolved",
+    "答えました: " <> ToString @ Lookup[p, "Target", ""] <> " → " <> iWGProposalChoiceLabel[choice] <> "。SystemDoctor の [再診断] で表示が変わります。",
+  AssociationQ[r] && Lookup[r, "Status", ""] === "Cancelled", "やめました。何も変えていません。",
+  FailureQ[r] && r[[1]] === "ProposalClosed", "この提案はもう閉じています。一覧を読み直しました。",
+  True, "答えられませんでした: " <> If[FailureQ[r], ToString[Quiet @ Check[r["Message"], r[[1]]]], ToString[Short[r, 2]]]];
+iWGOpenProposals[] := With[{ps = Quiet @ Check[SourceVaultPolicyProposals["Status" -> "Open"], {}]}, If[ListQ[ps], Select[ps, AssociationQ], {}]];
+(* 窓を出している間、claudecode の共有の tick がフロントエンドに触れないようにする (SystemDoctor のボタンと同じ。claudecode が無ければそのまま) *)
+SetAttributes[iWGHoldFE, HoldAll];
+iWGHoldFE[e_] := If[Names["ClaudeCode`ClaudeHoldFrontEnd"] === {}, e,
+  With[{h = Symbol["ClaudeCode`ClaudeHoldFrontEnd"]}, If[Length[DownValues[h]] > 0, h[e], e]]];
+SetAttributes[iWGProposalsDirectBody, HoldAll];
+iWGProposalsDirectBody[ps_, msg_] := Column[Join[
+  {Style["方針の提案 (" <> ToString[Length[ps]] <> " 件)", Bold, 13],
+   iWGPVSmall[If[ps === {}, "いま答える提案はありません。",
+     "関所が繰り返し止めた対象です。ボタンを押すと、何が変わるかを確かめてから答えられます。答えなければ現状のまま (止めたまま) で、期限が来たら取り下げます。"]]},
+  If[StringQ[msg] && msg =!= "", {Style[msg, "Text", 11, Bold, RGBColor[0.1, 0.35, 0.6]]}, {}],
+  iWGProposalPanel[#, Function[{q, c}, Button[Style[iWGProposalChoiceLabel[c], 11],
+      iWGHoldFE[msg = iWGProposalAnswerText[iWGProposalAnswer[q, c], q, c]; ps = iWGOpenProposals[]], Method -> "Queued", ImageSize -> {130, Automatic}]]] & /@ ps],
+  Spacings -> 1];
+iWGProposalsDirectView[] := With[{ps0 = iWGOpenProposals[]},
+  iWGPrivView[DynamicModule[{ps = ps0, msg = ""},
+      Dynamic[iWGProposalsDirectBody[ps, msg], TrackedSymbols :> {ps, msg}]],
+    Max[0., Select[Lookup[#, "MaxContextPL", 0] & /@ ps0, NumericQ]]]];
+
+Options[SourceVaultPolicyProposalsView] = {"Answer" -> "Template"};
+SourceVaultPolicyProposalsView[OptionsPattern[]] := If[OptionValue["Answer"] === "Direct", iWGProposalsDirectView[], iWGProposalsTemplateView[]];
+iWGProposalsTemplateView[] := Module[{ps, all, deferred, maxPL},
   ps = Quiet @ Check[SourceVaultPolicyProposals["Status" -> "Open"], {}];
   If[! ListQ[ps], ps = {}];
   all = Values[iWGProposalsReadAll[]];

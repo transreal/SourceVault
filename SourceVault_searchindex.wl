@@ -751,12 +751,41 @@ iEnsurePDFIndexLoaded[] := Module[{loader, path},
   iPDFIndexReadyQ[]
 ];
 
-(* legacy 検索 (raw 行のリストを返す)。pdfAskLLM は呼ばない・Notebook も書かない。 *)
+(* 2026-12-26: PDFIndex の文書ごとの秘匿度 (docId -> 値)。search group の AssignPrivacyLevel は collection 全体に
+   一つの値を付けるだけなので、同じ collection に秘匿の PDF が入ると、その本文まで 0.3 としてクラウドの LLM に渡っていた。
+   値が数でない文書は 1.0。 *)
+iPDFIndexObjectData[collection_] := Module[{idx},
+  idx = Quiet @ Check[PDFIndex`pdfLoadIndex[If[StringQ[collection], collection, "default"]], $Failed];
+  If[Head[idx] === PDFIndex`PDFIndexObject && Length[idx] > 0 && AssociationQ[First[idx]], First[idx], <||>]];
+iPDFDocPrivacies[docs_List] := Merge[
+  (ToString @ Lookup[#, "docId", ""] -> With[{p = Lookup[#, "privacy", 1.0]}, If[NumericQ[p], N[p], 1.0]]) & /@
+    Select[docs, AssociationQ], Max];
+iPDFDocPrivacies[_] := <||>;
+
+(* chunk 番号 (collection 全体の位置) の並び -> いちばん高い秘匿度。分からなければ 1.0 *)
+iPDFChunksPrivacy[collection_, ids_List] := Module[{data = iPDFIndexObjectData[collection], priv, chunks},
+  priv = iPDFDocPrivacies[Lookup[data, "docs", {}]];
+  chunks = Lookup[data, "chunks", {}];
+  Max[1.0 * Map[Function[i, If[IntegerQ[i] && ListQ[chunks] && 1 <= i <= Length[chunks],
+    Lookup[priv, ToString @ Lookup[chunks[[i]], "docId", ""], 1.0], 1.0]], ids], 0.]];
+
+(* 2026-12-26: 秘匿の PDF (0.5 超。値が数でないときも) の行を返すとき、評価したセルに機密の印を付ける。
+   印は、呼んだ人に渡る行で決める。PDFIndex は検索しただけで付けるので、そちらは止めて呼ぶ
+   (release gate が落とした行のために、公開の結果のセルまで機密にしない)。SourceVaultSearch の中では、gate の後で付ける *)
+$legacyNote = True;
+iNotePDFRows[rows_List, key_String] := With[{pls = Lookup[Select[rows, AssociationQ], key, 1.0]},
+  If[AnyTrue[pls, ! TrueQ[# <= 0.5] &] && Length[DownValues[SourceVault`SourceVaultNotePrivacy]] > 0,
+    Quiet @ Check[SourceVault`SourceVaultNotePrivacy[If[AllTrue[pls, NumericQ], N[Max[pls]], 1.0]], Null]];];
+iNotePDFRows[___] := Null;
+
+(* legacy 検索 (raw 行のリストを返す)。pdfAskLLM は呼ばない・Notebook も書かない。
+   実 PDFIndex の行には "docPrivacy" (文書自身の秘匿度。不明なら 1.0) を付ける。 *)
 Options[SourceVaultPDFIndexLegacySearch] = {"Collection" -> Automatic, "Limit" -> 20};
 SourceVaultPDFIndexLegacySearch[query_String, OptionsPattern[]] := Module[
-  {fn, n, collection, raw},
+  {fn, n, collection, raw, real, priv},
   n = OptionValue["Limit"]; collection = OptionValue["Collection"];
   fn = SourceVault`$SourceVaultPDFLegacySearchFunction;
+  real = fn === Automatic;
   If[fn === Automatic,
     If[! iPDFIndexReadyQ[], iEnsurePDFIndexLoaded[]];
     If[iPDFIndexReadyQ[],
@@ -764,9 +793,14 @@ SourceVaultPDFIndexLegacySearch[query_String, OptionsPattern[]] := Module[
         PDFIndex`pdfSearch[q, k], PDFIndex`pdfSearch[q, k, PDFIndex`Collection -> col]]],
       Return[Failure["PDFIndexUnavailable", <|
         "MessageTemplate" -> "PDFIndex`pdfSearch が無く自動ロードにも失敗しました ($SourceVaultPDFLegacySearchFunction も未設定)。"|>]]]];
-  raw = fn[query, n, collection];
+  raw = Block[{PDFIndex`Private`$noteResults = False}, fn[query, n, collection]];
   raw = Which[Head[raw] === Dataset, Normal[raw], ListQ[raw], raw, True, {}];
-  Select[raw, AssociationQ]
+  raw = Select[raw, AssociationQ];
+  If[real && raw =!= {},
+    priv = iPDFDocPrivacies[Lookup[iPDFIndexObjectData[collection], "docs", {}]];
+    raw = Append[#, "docPrivacy" -> Lookup[priv, ToString @ Lookup[#, "docId", ""], 1.0]] & /@ raw;
+    If[TrueQ[$legacyNote], iNotePDFRows[raw, "docPrivacy"]]];
+  raw
 ];
 
 (* migration rule (§7.4.1) *)
@@ -970,7 +1004,9 @@ iLegacySourceFromRow[profile_String, row_Association] := Module[{rule, baseTags}
   If[! AssociationQ[rule],
     Return[<|"PrivacyLevel" -> 1.0, "Tags" -> baseTags, "State" -> "Draft",
       "ReleaseContexts" -> {}|>]];
-  <|"PrivacyLevel" -> Lookup[rule, "AssignPrivacyLevel", 1.0],
+  (* 文書自身の秘匿度が、group に付けた値より高ければそちらを使う (2026-12-26) *)
+  <|"PrivacyLevel" -> With[{assigned = Lookup[rule, "AssignPrivacyLevel", 1.0], own = Lookup[row, "docPrivacy", None]},
+      Which[own === None, assigned, NumericQ[own] && NumericQ[assigned], Max[assigned, own], True, 1.0]],
     "Tags" -> Union[baseTags, Lookup[rule, "AssignTags", {}],
       Lookup[rule, "AssignReleaseContexts", {}]],
     "State" -> Lookup[rule, "AssignState", "Draft"],
@@ -1012,8 +1048,8 @@ SourceVaultSearch[query_String, OptionsPattern[]] := Module[
     profile = iResolve["PDFIndexProfile", profileName];
     If[FailureQ[profile], Return[profile]];
     If[collection === Automatic, collection = Lookup[profile, "CollectionRoot", Automatic]]];
-  rawRows = SourceVaultPDFIndexLegacySearch[query,
-    "Collection" -> collection, "Limit" -> OptionValue["Limit"]];
+  rawRows = Block[{$legacyNote = False}, SourceVaultPDFIndexLegacySearch[query,
+    "Collection" -> collection, "Limit" -> OptionValue["Limit"]]];
   If[FailureQ[rawRows], Return[rawRows]];
   results = Map[
     Function[row, Module[{sr, src, gate},
@@ -1032,6 +1068,7 @@ SourceVaultSearch[query_String, OptionsPattern[]] := Module[
   With[{permitted = iSVSearchIntegrity[Select[results, Lookup[#, "ReleaseDecision"] === "Permit" &], ctxSpec, profileName]},
     (* Inc2 (03 v0.4 §6.2 供給点): 文脈へ渡した結果を ServedToContext (Role Context) として記録。失敗しても検索は返す *)
     If[ListQ[permitted], iSVSearchProvServed[permitted, ctxName, profileName]];
+    iNotePDFRows[permitted, "PrivacyLevel"];
     permitted]
 ];
 
