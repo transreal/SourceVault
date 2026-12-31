@@ -8,14 +8,15 @@
 - 閉じたファイルの書き換えは NBAccess`NBFileMapCells だけ。FE に依らない道具は鍵なし・式の評価なしで動く。
 - 開いているノートのセルの書き換えは NBAccess の口 (NBCellReplaceEncrypted / NBCellInsertEncrypted / NBCellDeleteEncrypted / NBCellUnsealEncrypted) だけ。主リンクの評価 (FE の通常の評価・Queued のボタン) からだけ行う。
 - 戻り値の失敗は Failure[tag, <|"MessageTemplate" -> 文|>]。
-- 段 (11.40 節、2026-12-12): PL 0.95 以上は段 1 (鍵の組 nbcell、セキュリティキーで守る)、0 より大きく 0.95 未満で PL が保管先の AccessLevel を超えるものは段 2 (鍵の組 nbcell2、OS の鍵、見出し「秘匿 2 PL x」)、PL が AccessLevel 以下は段 3 (暗号化せず Declared の印だけ)。AccessLevel: LocalState は 0.94、ほかの場所と保存していないノートは 0.5 (11.47 節、2026-12-20。前は、表に無い場所と保存していないノートは 0)。画面の語は「秘匿 1・2・3」。
+- 段 (11.40 節、2026-12-12): PL 0.95 以上は段 1 (鍵の組 nbcell、セキュリティキーで守る)、0 より大きく 0.95 未満で PL が保管先の AccessLevel を超えるものは段 2 (鍵の組 nbcell2、OS の鍵、見出し「秘匿 2 PL x」)、PL が AccessLevel 以下は段 3 (暗号化せず Declared の印だけ)。段の式は SourceVaultAtRestTier[pl, al] の 1 か所だけにあり (端数は丸めない)、置物側はこれを呼ぶだけ。AccessLevel: LocalState は 0.94、ほかの場所と保存していないノートは 0.5 (11.47 節、2026-12-20。前は、表に無い場所と保存していないノートは 0)。画面の語は「秘匿 1・2・3」。
 - 保留の置物・評価の出力の置き換え・新しい機密セル・暗号化し直し・古い版を外すことは段 1 (nbcell) だけ。
 
 ## 置物セルの形
 - 暗号文を持つ置物: Cell[BoxData[TemplateBox[{uuid, 見出し, 手がかり}, "SourceVaultEncryptedCell", DisplayFunction -> …]], 元のスタイル, CellTags -> {"SourceVaultEncrypted"}, Editable -> False, …, TaggingRules -> <|"claudecode" -> <|"privacyLevel", "confidential" -> True, "plOrigin"|>, "SourceVault" -> <|"NBEnc" -> <|"SchemaVersion", "CellUUID", "KeyGroup", "KeyVersion", "KeyFingerprint", "PrivacyLevel", "PLOrigin", "OriginalStyle", "Schema", "Label", "CreatedAt", "ModifiedAt", "PayloadDigest", "Payload"|>|>|>]。
 - Input の置物は TemplateBox に 4 つ目の引数 "\"<uuid>\"" と InterpretationFunction を持ち、評価すると SourceVaultNBEncRun["<uuid>"] になる。
 - 見出しは "PL 0.98"。段 2 の新しい置物は "秘匿 2 PL 0.90" (2026-12-13 以前に作った段 2 の置物は "段 2 PL 0.90" のまま。確かめは見出しの文字を見ない)。表示の関数の頭に、手がかりから作る EncryptedObject 風のアイコン (説明「暗号化セル」) を置く。
-- 宣言したセルの置物は消せない設定 (Editable -> False。V13。評価が作る出力スタイルの置物には付けない)。消すのは SourceVaultNBEncDeleteCell から。
+- 宣言したセルの置物は消せない設定 (Editable -> False。V13。評価が作る出力スタイル (Output・Print・Message・MSG・Echo) の置物には Deletable -> False を付けない。代わりに GeneratedCell -> True, CellAutoOverwrite -> True を付け、同じ入力の再評価で上書きされる形にする)。消すのは SourceVaultNBEncDeleteCell から。
+- 保留の置物の CellTags は {"SourceVaultEncrypted", "SourceVaultPending"} (置物の目印も付ける)。
 - 中身は元の Cell 式から揮発項目 (CellChangeTimes・ExpressionUUID・CellLabel) を外して BinarySerialize したもの。暗号文は SourceVaultAtRestEncodeBytes (鍵の組 nbcell か nbcell2、論理パス "<鍵の組>/<CellUUID>") の SVEF v2 を Base64 にしたもの。論理パスはセルの身元だけでファイルの場所に結ばない。
 - 編集の時刻 (CellChangeTimes) は置物セルのオプションへ引き継ぐ (平文、MAC の外)。復号したセルには時刻を戻す。
 - 平文の側 (TaggingRules) は MAC の外。PL・出どころ・鍵の組・版は SVEF の見出し (MAC の内) にも入り、確かめ・復号時に突き合わせる。平文の側は判定を厳しくする向きにだけ信じる。
@@ -26,14 +27,14 @@
 ### SourceVaultNBEncEncodeCell[cell, opts]
 Cell 式を暗号化して置物セルを返す。セキュリティキー不要 (公開鍵で書く)。対象は出どころが Declared か Derived のセルだけ (D4)。PL 0.95 以上は鍵の組 nbcell (段 1)、0 より大きく 0.95 未満は nbcell2 (段 2)。段 3 (平文のまま) にするかは呼び出し側が決める。見出しのセル・すでに置物のセルは断る。鍵の組の準備ができていなければ Failure (次の手つき)。平文のままの置物にする道は無い。
 → <|"Status" -> "Encoded" | "Unchanged", "Cell" -> 置物, "CellUUID", "PayloadDigest", "KeyVersion", "Schema", "PlaintextLength"|> か Failure
-Options: "PrivacyLevel" -> (必須: 0〜1 の数。0.95 以上が段 1), "PLOrigin" -> "Declared" | "Derived", "Label" -> None (所有者の説明。平文で残る), "Schema" -> None で残さない, "Value" -> 式 (出力の値。スキーマの取り出しに使う), "Replacing" -> 前の置物 (CellUUID・作った時刻・説明を引き継ぐ。保留の置物も可), "PreviousCell" -> 前の中身 (同じなら暗号文を変えず "Unchanged")
+Options: "PrivacyLevel" -> Automatic (実際には 0〜1 の数が必須。0.95 以上が段 1), "PLOrigin" -> Automatic ("Declared" | "Derived" を渡す), "Label" -> Automatic (None か文字列。所有者の説明。平文で残る), "Schema" -> Automatic (None で残さない), "Value" -> None (式。出力の値。スキーマの取り出しに使う), "Replacing" -> None (前の置物。CellUUID・作った時刻・説明を引き継ぐ。保留の置物も可), "PreviousCell" -> None (前の中身。同じなら暗号文を変えず "Unchanged")
 CellChangeTimes は暗号文に入れず置物の CellChangeTimes に引き継ぐ (グループは中のセルの時刻を合わせる)。"Replacing" では前の置物の時刻と合わせ、中身を替えたのに新しい時刻が無ければ今の時刻を足す (中身が同じ・保留からの暗号化では足さない)。
 例: SourceVaultNBEncEncodeCell[cell, "PrivacyLevel" -> 1.0, "PLOrigin" -> "Declared"]
 
 ### SourceVaultNBEncPendingCell[cell, opts]
 暗号化できなかった評価の出力を置き換える保留の置物を返す (D9)。暗号文を持たない。中身はどこにも入らないので呼び出し側がカーネルのメモリに持つ。PL 0.95 以上で出どころが Derived のセルだけ。Declared・見出し・置物・置物を含むセル (グループ) は断る。
 → <|"Status" -> "Pending", "Cell" -> 保留の置物, "CellUUID", "PendingReason", "Schema", "PlaintextLength"|> か Failure
-Options: "PrivacyLevel" -> Automatic, "PLOrigin" -> "Derived", "Reason" -> Automatic (暗号化を断った Failure か種類の名前。英字で始まる英数字 64 字まで。置物には名前だけ残る), "Label" -> None, "Schema" -> Automatic (None で残さない), "Value" -> None
+Options: "PrivacyLevel" -> Automatic (0.95〜1 の数が必須), "PLOrigin" -> "Derived", "Reason" -> Automatic (暗号化を断った Failure か種類の名前。英字で始まる英数字 64 字まで。置物には名前だけ残る), "Label" -> None, "Schema" -> Automatic (None で残さない), "Value" -> None
 
 ### SourceVaultNBEncPendingQ[cell] → True | False
 保留の置物 ("State" -> "Pending" で暗号文を持たない) なら True。SourceVaultNBEncPlaceholderQ とは重ならない。
@@ -41,10 +42,10 @@ Options: "PrivacyLevel" -> Automatic, "PLOrigin" -> "Derived", "Reason" -> Autom
 ### SourceVaultNBEncPlaceholderQ[cell] → True | False
 TaggingRules の {"SourceVault", "NBEnc"} に暗号文を持つ置物なら True。それ以外の引数も False。
 
-### SourceVaultNBEncDecodeCells[{置物..}, opts]
-置物セルをまとめて復号し元の Cell 式を返す。窓 1 回 + PIN + タッチ 1 回 (SourceVaultAtRestDecodeBytes)。尋ねてよいのは FE の通常の評価だけ。形の壊れた置物・平文の側と見出しが食い違う置物は尋ねる前に断る。復号した中身は PL 1.0 扱いで、モデルの提案コードからは承認が要る。編集の時刻は復号した Cell 式に戻す (グループには戻さない)。
+### SourceVaultNBEncDecodeCells[{置物..}, opts] / SourceVaultNBEncDecodeCells[置物, opts]
+置物セルをまとめて復号し元の Cell 式を返す。単一セルを渡すと {cell} として扱う。窓 1 回 + PIN + タッチ 1 回 (SourceVaultAtRestDecodeBytes)。尋ねてよいのは FE の通常の評価だけ。形の壊れた置物・平文の側と見出しが食い違う置物・保留の置物は尋ねる前に断る。復号した中身は PL 1.0 扱いで、モデルの提案コードからは承認が要る。編集の時刻は復号した Cell 式に戻す (グループには戻さない)。
 → <|"Status" -> "Decoded" | "Partial" | "Failed", "Cells" -> {Cell か Failure ..}, "Decoded", "Failed", "Method", "KeyName", "Reasons"|>
-Options: "Purpose" -> "nbcell-read" | "nbcell-edit"
+Options: "Purpose" -> "nbcell-read" ("nbcell-read" | "nbcell-edit"), "Description" -> None (確認の窓に出す説明), "AskAgain" -> False (True でこの評価で 1 度取り消したあともう一度尋ねる)
 例: SourceVaultNBEncDecodeCells[{ph1, ph2}, "Purpose" -> "nbcell-read"]
 
 ### SourceVaultNBEncVerifyCell[置物] → Association | Failure
@@ -82,7 +83,7 @@ nb 指定: <|"State" -> "Locked" | "Unlocked" | "Partial" | "NoEncryptedCells", 
 置物セルの表示 (5.4 節)。置物の箱の DynamicBox が呼ぶ。メモリの表と時刻を見るだけで、復号・FE の読み書き・窓を出すことをしない。解錠の期間中は元のセルの見た目 (復号した中身。PL 1.0 扱いでモデルの提案コードからは承認が要る)、無ければ錠の表示と「開く」ボタン (と中身を開かずに消す [削除])。保留の置物は、メモリに中身があればそれと「保存されていません」の印、無ければ理由と「もう一度評価してください」。手がかりは暗号文ハッシュ先頭 16 桁か "Pending:<理由の名前>"。
 
 ### SourceVaultNBEncInstallBar[nb] → Association | Failure
-置物・保留の置物のあるノートブックの上 (DockedCells) にバーを 1 行置く (無くなっていれば外す)。ほかの DockedCells は触らない。「機密セル n 個・施錠中 [開く]」「表示中 [閉じる]」と保存されていない機密セルの数を出す。バーには [機密セルを作る]・[選んだセルを機密にする]・[もう一度暗号化する] のボタンも出る。変わらないときはノートブックに触れない。
+置物・保留の置物・宣言したが暗号化できていないセルのあるノートブックの上 (DockedCells) にバーを 1 行置く (無くなっていれば外す)。ほかの DockedCells は触らない。「機密セル n 個・施錠中 [開く]」「表示中 [閉じる]」と保存されていない機密セルの数を出す。バーには [機密セルを作る]・[選んだセルを機密にする]・[もう一度暗号化する] のボタンも出る。変わらないときはノートブックに触れない。
 → <|"Status" -> "Installed" | "Present" | "Removed" | "Absent", "Encrypted", "Pending"|>
 
 ### SourceVaultNBEncBarDisplay[nb]
@@ -140,7 +141,7 @@ Options: "Confirm" -> False (True (窓の [破棄]) なら反映していない�
 editNb 形: 編集の窓の元の置物を元のノートから消し、窓を閉じる (5.10 節: 宣言した置物は消せない設定なので消すのはこの口から)。元のノートは変更ありになり、保存するまでファイルは変わらない。
 nb, uuid, 手がかり 形: ノート nb の置物 (CellUUID と手がかりが合う 1 つ) を、中身を開かずに消す (置物の [削除] が呼ぶ。施錠中でも消せる。復号しない・キー不要。そのセルの編集の窓があれば閉じる。主リンクの評価からだけ)。
 → <|"Status" -> "Deleted" | "Kept", "CellUUID"|> か Failure
-Options: "Confirm" -> True (消す前に確認の窓を出す), "Notify"
+Options: "Confirm" -> True (消す前に確認の窓を出す), "Notify" -> False
 
 ### SourceVaultNBEncRun[uuid]
 評価しているノートブックの Input の置物 (CellUUID uuid) の中身の式を評価して最後の式の値を返す (5.8 節)。Input の置物を評価すると FE とカーネルがこの式に読み替える (InterpretationFunction)。中身はメモリの表から読み、施錠中なら解錠を尋ねる (主リンクの評価のときだけ)。評価の前に置物の PL を評価の透かしに記録する (出力は評価の終わりに置物になる)。複数の行・セルは順に評価する。値は段 1 の中身から作られる (Private)。
@@ -167,7 +168,7 @@ Options: "Confirm" -> False, "Notify" -> False
 
 ### SourceVaultNBEncInventory[] / SourceVaultNBEncInventory[パス, opts]
 引数なしは $onWork・$offWork、パス指定はフォルダか .nb のパス (かその一覧) の閉じた .nb を、式にせず (評価せず) 読んで機密の印のあるセルを振り分けの一覧にする (D4)。何も変えない。セルの中身は返さない。印の無いファイルは式にせず "Files" に入れない。
-候補 ("Candidates") は PL 0.95 以上 (数の印か confidential -> True のみなし 1.0) で、構造を担わず (先頭のメタデータ・見出し・todo・ヘッダ)、Input でなく、大きすぎないセル。各候補 <|"CellPath", "Style", "PrivacyLevel", "PLOrigin", "Bytes", "ExpressionUUID"|>。候補でない印のセルは "Excluded" に理由ごとの数で入る。印のある入力セル (D3) は候補にせず "InputCandidates" に同じ形 (と "Mark") で並べる。所有者が View で選んだものだけを宣言として移す (11.39 節)。
+候補 ("Candidates") は PL 0.95 以上 (数の印か confidential -> True のみなし 1.0) で、構造を担わず (先頭のメタデータ・見出し・todo・ヘッダ)、Input でなく、大きすぎないセル。各候補 <|"CellPath", "Style", "PrivacyLevel", "PLOrigin", "Bytes", "ExpressionUUID"|>。候補でない印のセルは "Excluded" に理由ごとの数で入る。印のある入力セル (D3) は候補にせず "InputCandidates" に同じ形 (と "Mark") で並べる (大きすぎるものは入れない)。所有者が View で選んだものだけを宣言として移す (11.39 節)。
 → <|"Status" -> "OK", "Files" -> {<|"Path", "SHA256", "Bytes", "NotebookPrivate", "Candidates", "InputCandidates", "Excluded", "Encrypted", "Pending"|>..}, "Totals", "Skipped"|>
 Options: "MaxFiles"
 この戻り値 (か "Files" を減らしたもの) を SourceVaultNBEncMigrate に渡す。

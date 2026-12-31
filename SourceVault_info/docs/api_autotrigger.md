@@ -124,12 +124,12 @@ spec キー: `"Action"`, `"Subject"`, `"Display"`(text | {text..}、必須), `"B
 ### SourceVaultOwnerTicketAssurance[ticket_Association] → String | None
 KeyId と署名の印から確かさ（`"HardwareVerified"` | `"HardwarePresence"` | `"SoftwareDialog"` | `"Development"`）を返す。署名は検証しない（検証は `SourceVaultOwnerTicketVerify`）。未知の KeyId・非 Association は None。
 
-### SourceVaultOwnerTicketProvisional[] → List
-キー登録後に仮の承認（`SoftwareDialog`）で消費され、未追認の判断の一覧（この機の分のみ）。各要素 `<|"Nonce", "Action", "ConsumedAtUTC", "RatifyByUTC"（消費の 7 日後）, "Overdue"|>`。
+### SourceVaultOwnerTicketProvisional[] → List | Failure
+キー登録後に仮の承認（`SoftwareDialog`）で消費され、未追認の判断の一覧（この機の分のみ）。各要素 `<|"Nonce", "Action", "ConsumedAtUTC", "RatifyByUTC"（消費の 7 日後）, "Overdue"|>`。まだファイルに書けていない項目には `"Unsaved" -> True` が付く。記録ファイルを読めないとき・置き場が決まらないときは `{}` でなく Failure を返す。
 
 ### SourceVaultOwnerTicketRatify[] → Association | Failure
-仮の承認の一覧を窓に表示し、セキュリティキーの署名 1 回（Action `"RatifyProvisional"`）でまとめて追認する。FE 専用。NBAccess の承認対象。
-→ `<|"Status" -> "NothingToRatify", "Count" -> 0|>` | `<|"Status" -> "Ratified", "Count" -> n, "Assurance" -> _|>` | Failure（ダイアログの Failure または `"OwnerTicketRatifyFailed"`）
+仮の承認の一覧を窓に表示し、セキュリティキーの署名 1 回（Action `"RatifyProvisional"`）でまとめて追認する。FE 専用。追認するものが無ければ何もしない。NBAccess の承認対象。
+→ `<|"Status" -> "NothingToRatify", "Count" -> 0|>` | `<|"Status" -> "Ratified", "Count" -> n, "Assurance" -> _|>` | `<|"Status" -> "RatifiedNotSaved", ...|>`（追認記録をファイルに書けなかった。同じカーネルで再評価すると署名を求めずに書き直す）| Failure（ダイアログの Failure、`"OwnerTicketRatifyFailed"`、または一覧を読めないとき）
 
 ## スケジュール照合
 

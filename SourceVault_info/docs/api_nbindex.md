@@ -14,29 +14,30 @@
 - 引く (SourceVaultNotebookSearch): AccessLevel < 0.95 なら I0 だけ。0.95 以上なら用途 nbindex-search で窓 1 回 + PIN + タッチ 1 回で I3 を復号しメモリ内で引く。鍵は atrest が呼び出しの中で捨てる。
 - 復号した索引は、開いた評価の中だけ・使わない 60 秒・最長 10 分、このカーネルのメモリに置く (D7)。尋ねられない評価 (Dynamic・既定の Button・裏のタスク・FE の無いカーネル = MCP や service) では I3 を引けず、メモリの索引も使えない。FE のセルの評価か Method -> "Queued" の Button から呼ぶ。
 - 復号した断片は JSON として読む (式として評価しない)。断片・区画のファイル名は決まった形だけを受ける (Dropbox の競合コピー名は読まない)。
-- 生きているセルは I0 で分かる (CellUUID と暗号文ハッシュがどこかのノートブックにある)。対応する置物が見つからない断片は結果に出さない。Merge は既定で断片を落とさない。落とすのは、この機でフォルダ全体の走査が 24 時間以内に済み "DropAbsent" -> True のときだけ。
+- 生きているセルは I0 で分かる (CellUUID と暗号文ハッシュがどこかのノートブックにある)。対応する置物が見つからない断片は結果に出さない。Merge は既定で断片を落とさない。落とすのは、この機でフォルダ全体の走査が 24 時間以内に済み "DropAbsent" -> True のときだけ。さらに断片を書いてから 7 日未満のもの (書いた時刻が読めないものも) は、置物が無くても落とさない。
 - 横断検索 (SourceVaultSummaries・関連リンク) には provider "notebookcells" として I0 の行だけを出す (種別 notebookcell、URI sv://nbcell/<CellUUID>)。I3 は開かず、セキュリティキーも求めない。セルの中身で引くのは SourceVaultNotebookSearch だけ。
 - 検索語はどこにも記録しない (氏名でありうる)。atrest の記録に残るのは用途・鍵の名前・件数だけ。
 - 検索語の規則: 空白区切りの語の全部を含むセルに当たる。全角と半角・大文字と小文字・語の中の空白の違いは無視 (NFKC 正規化)。語は 8 語まで、1 語 100 文字まで (超えると BadQuery)。
 - 失敗は Failure[tag, <|"MessageTemplate" -> ...|>]。主なタグ: BadArguments, BadQuery, NoRoots, NoLocalState, WriteFailed, AtRestModuleAbsent, NBEncModuleAbsent, NotEncryptedCell, BadPlaceholder, NoVault, ScanNotFresh, IndexUnreadable, ReadFailed, DecodeFailed, VerifyFailed。
-- 承認ヘッドに SourceVaultNotebookSearch, SourceVaultNBIndexMerge, SourceVaultCoursePersonLookup を登録。privacy 契約も登録する (Private ヘッド: SourceVaultCoursePersonLookup ほか。Internal: NoteNotebook, WriteShard, Status, Merge, Close, SearchView, 設定変数)。
+- WriteFailed は保存先 (または一時ファイル) のパスが Windows の上限 (260 字) に近いとき、メッセージに長さを入れ、追加キー "Reason" -> "PathTooLong", "PathLength" -> 字数 を持つ。書き込みは同じフォルダの一時ファイル (<パス>.tmp.<8 桁>。長すぎれば .tmp.<8 桁>) → 読み直して一致確認 → 改名の順で行う。
+- 承認ヘッドに SourceVaultNotebookSearch, SourceVaultNBIndexMerge, SourceVaultCoursePersonLookup を登録。privacy 契約も登録する (Private・Head 出口: SourceVaultCoursePersonLookup, SourceVaultNotebookSearch。Private・Result 出口: Cells, Missing, SchemaSearch, Scan。Internal: NoteNotebook, WriteShard, Status, Merge, Close, SearchView, 設定変数)。Scan は読めなかったファイルのパス ("Failed") を返したときだけ PL 1.0 を記録する。
 - 検索の View (SourceVaultNotebookSearchView) は結果と検索語をこのカーネルのメモリにだけ置いて Dynamic で描く。検索から 10 分か、索引を閉じたときに消す。View を作る評価は何も読まない。
 
 ## I0 (スキーマの段)
 ### SourceVaultNBIndexNoteNotebook[path, opts] → Association | Failure
 閉じた .nb を読み直し、置物セルの平文の情報を I0 に記録する。鍵は要らない。式を評価しない。
-Options: "IfChanged" -> True を渡すと、前回読んだ時から更新時刻と大きさが変わっていなければ読まない (SourceVaultIndexNotebook がこの形で呼ぶ)。
+Options: "IfChanged" -> False (True で、前回読んだ時から更新時刻と大きさが変わっていなければ読まない。SourceVaultIndexNotebook がこの形で呼ぶ)
 → <|"Status" -> "OK"|"Removed"|"Unchanged", "Path", "Key", "Count", "Skipped", "DuplicateUUIDs"|>
 
 ### SourceVaultNBIndexScan[dir | file | {..}, opts] → Association | Failure
 フォルダ (下も) の .nb を回して I0 を更新する。変わっていないファイル (更新時刻と大きさ) は読まない。引数なし SourceVaultNBIndexScan[] は $onWork と $offWork を回す (無ければ Failure "NoRoots")。大きいフォルダの最初の走査は時間がかかるので、FE のセル評価に長い予算で入れない。
-Options: "TimeBudget" -> 20 (秒。超えると途中で止まり "Complete" -> False。再呼び出しで続きから), "Force" -> False (True で全部読み直す), "Exclude" -> {} (ファイル名 StringMatchQ パターンの一覧。大文字小文字無視で除外)
+Options: "TimeBudget" -> 20 (秒。正の数。超えると途中で止まり "Complete" -> False。再呼び出しで続きから), "Force" -> False (True で全部読み直す), "Exclude" -> {} (ファイル名 StringMatchQ パターンの一覧。大文字小文字無視で除外)
 → <|"Status" -> "OK", "Complete", "Files", "Scanned", "Unchanged", "Remaining", "Notebooks", "EncryptedCells", "Removed", "Failed" -> {<|"Path","Reason"|>..}, "Seconds", "Next"|>
 フォルダ全体を読み終え、読めないファイルが無いとき、そのフォルダの FullScans 時刻を記録する。無くなったファイルの記録は外す。
 
 ### SourceVaultNBIndexCells[opts] → {行..} | Failure
 I0 の行 (ノートブック・CellUUID・PL・スキーマ・ラベル・I3 にあるか) の一覧。PL が AccessLevel より高い行は返さない。
-Options: "AccessLevel" -> 0.5, "Notebook" -> path (そのノートブックの分だけ)
+Options: "AccessLevel" -> 0.5 (0〜1), "Notebook" -> All (path でそのノートブックの分だけ)
 
 ### SourceVaultNBIndexSchemaSearch[検索語, opts] → Association | Failure
 I0 だけを引く。キーに触れず何も尋ねない。当てる先はノートブック名・種類・列名・代入する記号・ラベル。
@@ -61,8 +62,8 @@ Options: "Value" -> None (値を渡すと、箱でなく値から文を作る), 
 
 ### SourceVaultNBIndexMerge[opts] → Association | Failure
 I3 の断片を区画にまとめる。用途 nbindex-merge で窓 1 回 + PIN + タッチ 1 回 (検索で開いている間なら尋ねない)。新しい区画を書いて確かめてから、まとめた断片と古い区画を消す。物が無ければキーに触れず "NothingToDo"。読めない・復号できないファイルがあれば IndexUnreadable で何も消さない。
-Options: "DropAbsent" -> False (True でどのノートブックにも置物の無い断片を落とす。この機でフォルダ全体の走査が 24 時間以内に済んでいるときだけ。さもなくば ScanNotFresh), "AskAgain" -> False, "Rekey" -> False (True で区画が 1 つしか無くても全部を書き直す。鍵の組 nbindex の鍵を新しい版に替えたあと、古い版の区画と断片を今の版で書き直すのに使う。結果に "KeyVersion" が付く)
-→ <|"Status" -> "Merged", ..|> | <|"Status" -> "NothingToDo", "Shards", "Segments"|>
+Options: "DropAbsent" -> False (True でどのノートブックにも置物の無い断片を落とす。この機でフォルダ全体の走査が 24 時間以内に済んでいるときだけ。さもなくば ScanNotFresh。書いてから 7 日未満の断片は落とさない), "AskAgain" -> False, "Rekey" -> False (True で区画が 1 つしか無くても全部を書き直す。鍵の組 nbindex の鍵を新しい版に替えたあと、古い版の区画と断片を今の版で書き直すのに使う。結果に "KeyVersion" が付く)
+→ <|"Status" -> "Merged", "Segments", "Docs", "Dropped", "RemovedFiles"|> | <|"Status" -> "NothingToDo", "Shards", "Segments"|>
 
 ### SourceVaultNBIndexClose[] → <|"Status" -> "Closed"|"NotOpen"|>
 メモリに開いている I3 (復号した文) を捨てる。検索 View の結果と検索語も消す。
@@ -70,9 +71,9 @@ Options: "DropAbsent" -> False (True でどのノートブックにも置物の�
 ## 検索
 ### SourceVaultNotebookSearch[検索語, opts] → Association | Failure
 ノートブックの暗号化セルを引く。
-- AccessLevel < 0.95 (または検索語が空): I0 だけ。"Secure" に上の段に引いていない索引があることを返す。
-- AccessLevel >= 0.95: セキュリティキーで I3 を復号し (窓 1 回 + PIN + タッチ 1 回) セルの文を引く。復号できなければ I0 の結果だけ返し "Secure" -> <|"Status" -> "Locked"|"Declined"|"NotReady"|"Failed", "Reason", "Hint"..|>。
-Options: "AccessLevel" -> 0.5, "Limit" -> 50, "AskAgain" -> False, "Merge" -> Automatic (検索で I3 を開いたとき断片数が $SourceVaultNBIndexMergeThreshold 以上なら自動でまとめる)
+- AccessLevel < 0.95 (または検索語が空): I0 だけ。"Secure" に上の段に引いていない索引があることを返す (Status は "NotRequested" | "EmptyQuery")。
+- AccessLevel >= 0.95: セキュリティキーで I3 を復号し (窓 1 回 + PIN + タッチ 1 回) セルの文を引く。復号できなければ I0 の結果だけ返し "Secure" -> <|"Status" -> "Locked"|"Declined"|"NotReady"|"Failed", "Reason", "Hint"..|>。引けたときの "Secure" の Status は "Searched"。
+Options: "AccessLevel" -> 0.5, "Limit" -> 50, "AskAgain" -> False, "Merge" -> Automatic (検索で I3 を開いたとき断片数が $SourceVaultNBIndexMergeThreshold 以上なら自動でまとめる。False で無効)
 → <|"Status", "AccessLevel", "Tiers" -> {"I0"} | {"I0","I3"}, "Results" -> {<|"Tier", "Notebook", "CellUUID", "PrivacyLevel", "Line", "Snippet", "Hits", ..|>..}, "Counts" -> <|"I0", "I3"|>, "Secure", "PrivacyLevel"|>
 例: SourceVaultNotebookSearch["山田 太郎", "AccessLevel" -> 0.98]  (* FE のセルの評価から *)
 
@@ -101,5 +102,5 @@ I3 の断片 1 個に入れるセルの文の上限の文字数。
 検索で I3 を開いたときに自動でまとめる断片の数 (これ以上あればまとめる)。
 
 ## 横断検索の連携 (内部登録)
-- $SourceVaultSummaryProviders["notebookcells"] に I0 の行を返す関数を登録する。行は <|"Kind" -> "notebookcell", "Id", "URI" -> "sv://nbcell/<CellUUID>", "Title", "Summary", "File", "Date", "PrivacyLevel", ..|>。セルの中身は入らない。URI は CellUUID だけ (クリック記録にパスを残さない)。
+- $SourceVaultSummaryProviders["notebookcells"] に I0 の行を返す関数を登録する。行は <|"Kind" -> "notebookcell", "Id", "URI" -> "sv://nbcell/<CellUUID>", "Title", "Summary", "File", "Date", "PrivacyLevel", ..|>。セルの中身は入らない。URI は CellUUID だけ (クリック記録にパスを残さない)。検索語が空なら全行、語が多すぎる・長すぎるときは空を返す。
 - 行のタイトル操作 (セル情報ダイアログ) と開く操作 (ノートブックを SystemOpen) を種別 notebookcell に登録する。同じ CellUUID が複数ノートブックにあれば PL の低い方を使う。

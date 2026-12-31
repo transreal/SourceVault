@@ -369,12 +369,19 @@ iSVIJSONSafe[x : (_String | _Integer | _Real | True | False | Null)] := x;
 iSVIJSONSafe[x_Missing] := Null;
 iSVIJSONSafe[None] := Null;
 iSVIJSONSafe[x_] := ToString[x, InputForm];
+(* 一時ファイルのパス (2026-12-29): ふだんは <パス>.tmp-<番号>-<8 桁>。それが Windows のパスの上限 (259 字) に近いときは、
+   同じフォルダの短い名前 .tmp-<8 桁> にする (SourceVault_provenance.wl の iProvTmpPathFor と同じ考え。同じフォルダなので改名は効く)。
+   短い名前は ".json" で終わらないので、TurnWiki の書き込み記録の一覧に入らない *)
+$iSVIMaxTmpPathLength = 255;
+iSVITmpPathFor[p_String] := With[{r = StringTake[CreateUUID[], 8]},
+  With[{t = p <> ".tmp-" <> ToString[$ProcessID] <> "-" <> r},
+    If[StringLength[t] <= $iSVIMaxTmpPathLength, t, FileNameJoin[{DirectoryName[p], ".tmp-" <> r}]]]];
 iSVIWriteJSON[p_, x_] := Module[{ba, tmp, strm, ok},
   If[! StringQ[p], Return[$Failed]];
   ba = Quiet @ Check[ExportByteArray[iSVIJSONSafe[x], "RawJSON", "Compact" -> True], $Failed];
   If[! ByteArrayQ[ba], Return[$Failed]];
   If[iSVIEnsureDir[DirectoryName[p]] === $Failed, Return[$Failed]];
-  tmp = p <> ".tmp-" <> ToString[$ProcessID] <> "-" <> StringTake[CreateUUID[], 8];
+  tmp = iSVITmpPathFor[p];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   ok = Quiet @ Check[(BinaryWrite[strm, ba]; Close[strm]; True), (Quiet @ Close[strm]; False)];

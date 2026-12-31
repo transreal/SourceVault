@@ -296,10 +296,11 @@ iSVTDAtomicExportJSON[path_String, expr_] :=
   Module[{tmp = path <> ".svtmp", r},
     r = Quiet@Check[Export[tmp, expr, "RawJSON", "Compact" -> True], $Failed];
     If[r === $Failed, Quiet@DeleteFile[tmp]; Return[$Failed]];
-    Quiet@Check[
-      RenameFile[tmp, path, OverwriteTarget -> True],
-      Quiet@Check[DeleteFile[path]; RenameFile[tmp, path], $Failed]];
-    If[FileExistsQ[path] && ! FileExistsQ[tmp], path, $Failed]];
+    (* 2026-12-29: the existing file is no longer deleted first; one overwriting rename
+       replaces it, so a rename that fails leaves the old content. *)
+    If[StringQ[Quiet@RenameFile[tmp, path, OverwriteTarget -> True]],
+      path,
+      Quiet@DeleteFile[tmp]; $Failed]];
 
 iSVTDIsoNow[] :=
   DateString[DateObject[TimeZone -> 0], "ISODateTime"] <> "Z";

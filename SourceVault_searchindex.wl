@@ -1157,6 +1157,19 @@ iSnippet[text_String, q_String, maxLen_: 160] := Module[{toks = iTokenize[q], po
     start = Max[1, pos[[1, 1]] - 40];
     StringTake[text, {start, Min[StringLength[text], start + maxLen]}]]];
 
+(* 2026-12-30: 作り直し・やり直しのための比較。作成時刻も digest に入るので、内容が同じでも秒が変われば別の記録になり、
+   create-only の alias では NameCollision になる。同じ alias の先にある記録と時刻 (key) だけが違うなら、その時刻を引き継いだ記録を返す
+   (保存は同じ Ref の「既にある」になる)。違う・読めないときは rec のまま。比べるのは digest (読み戻した連想は JSON を通って形が変わる)。 *)
+iSameAsAliased[class_String, alias_String, rec_Association, key_String] := Module[{old, again},
+  old = Quiet @ SourceVault`SourceVaultLoadImmutableSnapshot[class <> "/" <> alias];
+  If[! AssociationQ[old] || ! StringQ[Lookup[old, key, None]], Return[rec]];
+  again = Join[rec, <|key -> old[key]|>];
+  If[Quiet[SourceVault`SourceVaultSnapshotDigest[again]] === Lookup[old, "Digest", None], again, rec]];
+iSameAsAliased[_, _, rec_, _] := rec;   (* alias が文字列でない (alias なしで保存される) とき *)
+
+(* 2026-12-30: SourceVaultBuildPurposeIndex だけが Block で True にする。既定では projection の build は毎回新しい記録になる。 *)
+$iProjReuseIdentical = False;
+
 Options[SourceVaultBuildProjectionIndex] = {"Chunks" -> None, "IndexId" -> Automatic,
   "IndexKind" -> "KeywordBigram", "EntityDictionary" -> None, "Overwrite" -> False};
 SourceVaultBuildProjectionIndex[contextName_String, OptionsPattern[]] := Module[
@@ -1192,6 +1205,9 @@ SourceVaultBuildProjectionIndex[contextName_String, OptionsPattern[]] := Module[
       rec = Join[rec, <|"DenseVectors" -> (iSVCenterNormalize[#, mean] & /@ vecs),
         "DenseMean" -> mean, "DenseDim" -> If[vecs === {}, 0, Length[First[vecs]]],
         "EmbeddingProvider" -> $svEmbeddingProvider|>]]];
+  (* 2026-12-30: 目的別索引からの build だけ、同じ id・同じ内容なら前の記録をそのまま使う *)
+  If[TrueQ[$iProjReuseIdentical] && ! TrueQ[OptionValue["Overwrite"]],
+    rec = iSameAsAliased["SourceVaultProjectionIndex", indexId, rec, "BuiltAtUTC"]];
   saved = SourceVault`SourceVaultSaveImmutableSnapshot["SourceVaultProjectionIndex", rec,
     "Alias" -> indexId, "AliasOverwrite" -> TrueQ[OptionValue["Overwrite"]]];
   If[FailureQ[saved], Return[saved]];
@@ -1649,7 +1665,9 @@ SourceVaultBuildPurposeIndex[indexId_String, tpoId_String, OptionsPattern[]] := 
   If[! StringQ[rc], Return[Failure["NoReleaseContextForTPO", <|"TPOId" -> tpoId|>]]];
   (* allowed topic tags と交わる chunk のみ (build-time gate は BuildProjectionIndex が行う) *)
   filtered = Select[chunks, Intersection[Lookup[#, "Tags", {}], allowed] =!= {} &];
-  SourceVaultBuildProjectionIndex[rc, "Chunks" -> filtered, "IndexId" -> indexId]];
+  (* 2026-12-30: 同じ内容のやり直しは 1 回目の結果を返す。内容が違えば NameCollision のまま *)
+  Block[{$iProjReuseIdentical = True},
+    SourceVaultBuildProjectionIndex[rc, "Chunks" -> filtered, "IndexId" -> indexId]]];
 
 (* 回答長制約 (§16.2 ChannelProfile) を適用 *)
 iEnforceAnswerLength[text_String, tpo_Association] := Module[{maxC},
@@ -1880,6 +1898,10 @@ SourceVault`SourceVaultFreezeSurveyCorpus[corpusId_String, OptionsPattern[]] := 
   rec = <|"ObjectClass" -> "SourceVaultSurveyCorpus", "SurveyCorpusId" -> corpusId, "SurveyCorpusVersion" -> ver,
     "SurveyIngestPlanRef" -> OptionValue["PlanRef"], "Items" -> items, "ItemCount" -> Length[items],
     "FrozenAtUTC" -> iSurveyUTCNow[], "Immutable" -> True|>;
+  (* 2026-12-29: 同じ id・同じ版・同じ内容のやり直しは、最初の凍結をそのまま返す。凍結の時刻も digest に入るので、
+     同じ alias の先にある記録の時刻を入れて digest が一致すれば、その時刻を引き継ぐ (保存は同じ Ref の「既にある」になる)。
+     内容が違う・alias の先が読めないときは今の時刻のまま保存へ進み、alias が既にあれば NameCollision になる。 *)
+  rec = iSameAsAliased["SourceVaultSurveyCorpus", iSurveyCorpusAlias[corpusId, ver], rec, "FrozenAtUTC"];
   saved = SourceVault`SourceVaultSaveImmutableSnapshot["SourceVaultSurveyCorpus", rec,
     "Alias" -> iSurveyCorpusAlias[corpusId, ver]];
   If[FailureQ[saved], Return[saved]];
@@ -1911,6 +1933,13 @@ iPIStagedPointer[indexId_] := "staged-purpose-index-" <> iPISafe[indexId];
 (* PointerReplay は未設定でも assoc(Value->Missing) を返すので文字列のみ採用 *)
 iPIPointerValue[r_] := Module[{v = If[AssociationQ[r], Lookup[r, "Value"], None]},
   If[StringQ[v], v, None]];
+(* 2026-12-30: purpose index の記録 (ref) が指す projection の id。記録が読めない・別の index の記録・id が無いときは None。
+   projection の id は版ごとに違うので、使う側は indexId から組み立てず、pointer の先の記録から引く。 *)
+iPIProjectionId[indexId_, ref_] := Module[{r},
+  If[! StringQ[ref], Return[None]];
+  r = Quiet @ SourceVault`SourceVaultLoadImmutableSnapshot[ref];
+  If[AssociationQ[r] && Lookup[r, "PurposeIndexId", None] === indexId && StringQ[Lookup[r, "ProjectionIndexId", None]],
+    r["ProjectionIndexId"], None]];
 
 SourceVault`SourceVaultCreatePurposeIndexSpec[indexId_String, spec_Association, opts___] := Module[{rec, saved, ver},
   If[! StringQ[Lookup[spec, "TPOProfileRef", Missing[]]],
@@ -1954,7 +1983,7 @@ iItemsToChunks[items_List] := MapIndexed[Function[{it, i},
     "SourceRef" -> <|"Title" -> Lookup[it, "Title", "survey-item"]|>|>], items];
 
 SourceVault`SourceVaultBuildPurposeIndex[indexId_String, OptionsPattern[]] := Module[
-  {spec, corpusRef, corpus, items, sel, selected, chunks, rc, projId, proj, ver, rec, saved},
+  {spec, corpusRef, corpus, items, sel, selected, chunks, rc, projId, proj, ver, alias, rec, saved},
   spec = Lookup[$purposeIndexSpecs, indexId, Missing[]];
   If[! AssociationQ[spec],
     Return[Failure["PurposeIndexSpecNotFound", <|
@@ -1969,11 +1998,14 @@ SourceVault`SourceVaultBuildPurposeIndex[indexId_String, OptionsPattern[]] := Mo
   chunks = iItemsToChunks[selected];
   rc = FirstCase[Lookup[spec, "ReleaseContextRefs", {}], _String, None];
   If[! StringQ[rc], Return[Failure["NoReleaseContextForPurposeIndex", <|"IndexId" -> indexId|>]]];
-  projId = indexId <> "-proj";
-  proj = SourceVaultBuildProjectionIndex[rc, "Chunks" -> chunks, "IndexId" -> projId];
+  (* 2026-12-30: projection の id に版を入れる。版を上げれば別の projection になり、promote / rollback で検索の内容が切り替わる。
+     同じ版・同じ内容のやり直しは 1 回目と同じ結果を返し、同じ版で内容が違えば NameCollision (§8.2a: 版は alias で create-only)。 *)
+  ver = Lookup[spec, "PurposeIndexVersion", "auto"];
+  projId = indexId <> "-proj-" <> ToString[ver];
+  proj = Block[{$iProjReuseIdentical = True},
+    SourceVaultBuildProjectionIndex[rc, "Chunks" -> chunks, "IndexId" -> projId]];
   If[FailureQ[proj], Return[proj]];
   SourceVaultLoadSearchIndex[projId];
-  ver = Lookup[spec, "PurposeIndexVersion", "auto"];
   rec = <|"ObjectClass" -> "SourceVaultPurposeIndexSnapshot", "PurposeIndexId" -> indexId,
     "PurposeIndexVersion" -> ver, "PurposeIndexSpecRef" -> Lookup[spec, "SpecRef"],
     "TPOProfileRef" -> Lookup[spec, "TPOProfileRef"], "SurveyCorpusRef" -> corpusRef,
@@ -1981,8 +2013,9 @@ SourceVault`SourceVaultBuildPurposeIndex[indexId_String, OptionsPattern[]] := Mo
     "IndexSnapshotRefs" -> {Lookup[proj, "Ref", Lookup[proj, "SnapshotRef", projId]]},
     "ItemsSelected" -> Length[selected], "PromotionState" -> "Staged",
     "BuiltAtUTC" -> iSurveyUTCNow[], "Immutable" -> True|>;
-  saved = SourceVault`SourceVaultSaveImmutableSnapshot["SourceVaultPurposeIndexSnapshot", rec,
-    "Alias" -> "svpurposeindex:" <> indexId <> ":" <> ver];
+  alias = "svpurposeindex:" <> indexId <> ":" <> ver;
+  rec = iSameAsAliased["SourceVaultPurposeIndexSnapshot", alias, rec, "BuiltAtUTC"];
+  saved = SourceVault`SourceVaultSaveImmutableSnapshot["SourceVaultPurposeIndexSnapshot", rec, "Alias" -> alias];
   If[FailureQ[saved], Return[saved]];
   SourceVault`SourceVaultAtomicUpdatePointer[iPIStagedPointer[indexId], Lookup[saved, "Ref"]];
   <|"Status" -> "OK", "SnapshotRef" -> Lookup[saved, "Ref"], "Digest" -> Lookup[saved, "Digest"],
@@ -1992,11 +2025,13 @@ SourceVault`SourceVaultBuildPurposeIndex[indexId_String, OptionsPattern[]] := Mo
 SourceVault`SourceVaultPurposeIndexStatus[indexId_String, opts___] := Module[{spec, staged, active},
   spec = Lookup[$purposeIndexSpecs, indexId, Missing[]];
   If[! AssociationQ[spec], Return[<|"Status" -> "NotFound", "IndexId" -> indexId|>]];
-  staged = SourceVault`SourceVaultPointerReplay[iPIStagedPointer[indexId]];
-  active = SourceVault`SourceVaultPointerReplay[iPIActivePointer[indexId]];
+  staged = iPIPointerValue[SourceVault`SourceVaultPointerReplay[iPIStagedPointer[indexId]]];
+  active = iPIPointerValue[SourceVault`SourceVaultPointerReplay[iPIActivePointer[indexId]]];
+  (* 2026-12-30: ProjectionIndexId は active の記録の projection (promote 前は None)。staged のものは StagedProjectionIndexId *)
   <|"Status" -> "OK", "IndexId" -> indexId, "TPOProfileRef" -> Lookup[spec, "TPOProfileRef"],
-    "SurveyCorpusRef" -> Lookup[spec, "SurveyCorpusRef"], "ProjectionIndexId" -> indexId <> "-proj",
-    "StagedRef" -> iPIPointerValue[staged], "ActiveRef" -> iPIPointerValue[active]|>];
+    "SurveyCorpusRef" -> Lookup[spec, "SurveyCorpusRef"], "ProjectionIndexId" -> iPIProjectionId[indexId, active],
+    "StagedRef" -> staged, "ActiveRef" -> active,
+    "StagedProjectionIndexId" -> iPIProjectionId[indexId, staged]|>];
 
 SourceVault`SourceVaultPromotePurposeIndex[indexId_String, opts___] := Module[{staged, ref},
   staged = SourceVault`SourceVaultPointerReplay[iPIStagedPointer[indexId]];
@@ -2016,10 +2051,15 @@ SourceVault`SourceVaultRollbackPurposeIndex[indexId_String, opts___] := Module[{
 
 Options[SourceVault`SourceVaultEvaluatePurposeIndex] = {"ReleaseContext" -> Automatic};
 SourceVault`SourceVaultEvaluatePurposeIndex[indexId_String, evalSet_List, OptionsPattern[]] := Module[
-  {spec, projId, rc, results, hits, qof},
+  {spec, ref, projId, rc, results, hits, qof},
   spec = Lookup[$purposeIndexSpecs, indexId, Missing[]];
   If[! AssociationQ[spec], Return[Failure["PurposeIndexSpecNotFound", <|"IndexId" -> indexId|>]]];
-  projId = indexId <> "-proj";
+  (* 2026-12-30: 評価するのは staged の記録 (直近の build)。staged が無ければ active。projection が分からなければ評価しない
+     (Index が文字列でないと SourceVaultSearch は PDFIndex の検索に落ちる)。 *)
+  ref = iPIPointerValue[SourceVault`SourceVaultPointerReplay[iPIStagedPointer[indexId]]];
+  If[! StringQ[ref], ref = iPIPointerValue[SourceVault`SourceVaultPointerReplay[iPIActivePointer[indexId]]]];
+  projId = iPIProjectionId[indexId, ref];
+  If[! StringQ[projId], Return[Failure["NoPurposeIndexBuilt", <|"IndexId" -> indexId|>]]];
   rc = OptionValue["ReleaseContext"] /. Automatic ->
     FirstCase[Lookup[spec, "ReleaseContextRefs", {}], _String, None];
   qof[q_] := If[AssociationQ[q], Lookup[q, "Question", ""], ToString[q]];
@@ -2028,18 +2068,22 @@ SourceVault`SourceVaultEvaluatePurposeIndex[indexId_String, evalSet_List, Option
     <|"Question" -> qof[q], "HitCount" -> If[ListQ[r], Length[r], 0]|>]], evalSet];
   hits = Count[results, _?(Lookup[#, "HitCount"] > 0 &)];
   <|"Status" -> "OK", "IndexId" -> indexId, "Total" -> Length[evalSet], "Hit" -> hits,
-    "PassRate" -> If[evalSet === {}, 0., N[hits/Length[evalSet]]], "Results" -> results|>];
+    "PassRate" -> If[evalSet === {}, 0., N[hits/Length[evalSet]]], "Results" -> results,
+    "SnapshotRef" -> ref, "ProjectionIndexId" -> projId|>];
 
 (* §16.7 TPO gate 補助 *)
-SourceVault`SourceVaultSelectPurposeIndex[tpoRef_String, question_String, opts___] := Module[{cands, active},
+(* 2026-12-30: active の記録が読めて projection が分かる最初の候補を返す。ProjectionIndexId は active の記録のもの *)
+SourceVault`SourceVaultSelectPurposeIndex[tpoRef_String, question_String, opts___] := Module[{cands, active, projId, found = None},
   cands = Select[Keys[$purposeIndexSpecs],
     Lookup[$purposeIndexSpecs[#], "TPOProfileRef"] === tpoRef &];
-  cands = Select[cands, Module[{a = SourceVault`SourceVaultPointerReplay[iPIActivePointer[#]]},
-    AssociationQ[a] && StringQ[Lookup[a, "Value"]]] &];
-  If[cands === {}, <|"Status" -> "NoActivePurposeIndex", "TPOProfileRef" -> tpoRef|>,
-    active = SourceVault`SourceVaultPointerReplay[iPIActivePointer[First[cands]]];
-    <|"Status" -> "OK", "PurposeIndexId" -> First[cands],
-      "ProjectionIndexId" -> First[cands] <> "-proj", "ActiveRef" -> Lookup[active, "Value"]|>]];
+  Do[
+    active = iPIPointerValue[SourceVault`SourceVaultPointerReplay[iPIActivePointer[id]]];
+    projId = iPIProjectionId[id, active];
+    If[StringQ[projId],
+      found = <|"Status" -> "OK", "PurposeIndexId" -> id, "ProjectionIndexId" -> projId, "ActiveRef" -> active|>;
+      Break[]],
+    {id, cands}];
+  If[AssociationQ[found], found, <|"Status" -> "NoActivePurposeIndex", "TPOProfileRef" -> tpoRef|>]];
 
 SourceVault`SourceVaultExplainTPOGateDecision[decision_Association, opts___] := StringJoin[
   "Decision: ", ToString[Lookup[decision, "Decision", "?"]], "\n",
@@ -2196,6 +2240,8 @@ SourceVault`SourceVaultRegisterEvaluationSet[evalId_String, spec_Association, op
       "MessageTemplate" -> "EvaluationSet には Items (リスト) が必須です。", "EvalId" -> evalId|>]]];
   rec = Join[<|"ObjectClass" -> "SourceVaultEvaluationSet", "EvalId" -> evalId|>, spec];
   saved = SourceVault`SourceVaultSaveImmutableSnapshot["SourceVaultEvaluationSet", rec, "Alias" -> "sveval:" <> evalId];
+  (* 2026-12-29: 保存の失敗 (同じ id に別の内容なら NameCollision) をそのまま返し、登録しない *)
+  If[FailureQ[saved], Return[saved]];
   $evaluationSets[evalId] = rec;
   <|"Status" -> "OK", "ObjectRef" -> Lookup[saved, "Ref"], "Digest" -> Lookup[saved, "Digest"],
     "ItemCount" -> Length[items]|>];

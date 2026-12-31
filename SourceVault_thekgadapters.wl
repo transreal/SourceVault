@@ -19,9 +19,10 @@
      - Stamp gives {"Unavailable", reason} when the store cannot be read, and Read then answers "Unavailable" with that reason.
        (A Missing[...] from Stamp would end the reading before the options of the caller are looked at.)
      - every function of an adapter works only inside the core (SourceVault`TheKGPrivate`$iTKGInCore); elsewhere it reads nothing and says "Refused".
+       Two functions are for the view and answer outside the core: iTKAOOPSState (what is in memory) and iTKAKGNodeNow (one node of a graph).
      - when the options of an adapter (ctx["Options"]) hold any input, NO store is read: what is not given counts as empty.
        kg "Graphs", "Background" | slideproject "Rows" | registries "Paper", "Compute", "Decks" | sources "Rows", "EagleRows", "Online" |
-       onwork "Tasks", "TasksLow" | mail "IndexRows", "WorkItems", "SeriesRows", "SeriesDecisions" | oops "OOPSState" | all: "SourceRows" (URI of a snapshot -> source), "Roots" (<|"$onWork" -> dir|>) *)
+       onwork "Tasks", "TasksLow", "FileLevels" (<|path -> level of the file|>; not given: the levels of the rows stand) | mail "IndexRows", "WorkItems", "SeriesRows", "SeriesDecisions" | oops "OOPSState" | all: "SourceRows" (URI of a snapshot -> source), "Roots" (<|"$onWork" -> dir|>) *)
 
 BeginPackage["SourceVault`"];
 
@@ -34,7 +35,7 @@ If[! ValueQ[SourceVault`$SourceVaultTheKGNotebookLinks], SourceVault`$SourceVaul
 If[! ValueQ[SourceVault`$SourceVaultTheKGGraphDefaultPL], SourceVault`$SourceVaultTheKGGraphDefaultPL = Automatic];
 
 (* part of every stamp: raise it when the rows of an adapter change their content *)
-$iTKAVersion = 2;
+$iTKAVersion = 5;
 
 (* ---------------- 1. helpers ---------------- *)
 iTKADef[f_] := Length[DownValues[f]] > 0;
@@ -171,6 +172,22 @@ iTKAKGText[r_, k_] := With[{v = Lookup[r, k, ""]}, Which[
   AssociationQ[v] && iTKADef[SourceVault`SourceVaultKGText], iTKAStr[SourceVault`SourceVaultKGText[r, k]],
   AssociationQ[v], iTKAStr[Lookup[v, "ja", First[Values[v], ""]]],
   True, ""]];
+(* the strings of any field, whatever its form: a string, a list, or one of these per language. What is no string is left out. *)
+iTKAKGPieces[r_, k_] := Module[{v = Lookup[r, k, ""], t = "", some},
+  some[x_] := iTKAStrings[If[StringQ[x], {x}, iTKAList[x]]];
+  If[AssociationQ[v],
+    v = Select[If[StringQ[#], #, some[#]] & /@ v, some[#] =!= {} &];
+    If[iTKADef[SourceVault`SourceVaultKGText], t = SourceVault`SourceVaultKGText[Append[r, k -> v], k]];
+    v = If[some[t] =!= {}, t, SelectFirst[Join[Lookup[v, {"ja", iTKAGet[r, "PrimaryLanguage"]}, None], Values[v]], # =!= None &, ""]]];
+  StringTrim /@ some[v]];
+(* The text of a node or a background record in its row: the fields that say what it is about, each string once. A graph made from slides has no
+   "Summary" but at its root. "Talk" (what is spoken) and "Text" (the whole paragraph) are not in the list. The core keeps 400 characters of a text,
+   and the lexical index 400 of title, text, tags and aliases together: 300 leave room for the tags and the aliases. *)
+$iTKAKGBodyKeys = {"Summary", "Gist", "Lead", "Points", "Details"};
+$iTKAKGBodyMax = 300;
+iTKAKGBody[r_] := Module[{seen = {}, new, parts},
+  parts = Map[Function[k, new = Select[DeleteDuplicates[iTKAKGPieces[r, k]], ! MemberQ[seen, #] &]; seen = Join[seen, new]; StringRiffle[new, " / "]], $iTKAKGBodyKeys];
+  StringTake[StringRiffle[DeleteCases[parts, ""], "\n"], UpTo[$iTKAKGBodyMax]]];
 iTKASubgraphQ[g_] := iTKAGet[g, "Kind"] === "Subgraph" && iTKAGet[g, "Parent"] =!= "";
 
 (* the graphs of the store: {{graph, True when its file declares no level}, ...} and warnings *)
@@ -180,11 +197,13 @@ iTKAKGLoadAll[] := Module[{list, hash, rows, bad = 0},
   list = Select[iTKARows[list], iTKAGet[#, "GraphId"] =!= "" &];
   hash = Count[list, _?(StringContainsQ[#["GraphId"], "#"] &)];
   list = Select[list, ! StringContainsQ[#["GraphId"], "#"] &];
-  rows = Map[Function[r, With[{g = iTKACall[SourceVault`SourceVaultKGLoad, r["GraphId"]]},
-    (* the name of the file is a short form of the GraphId: two graphs may meet in one file *)
-    (* the loading writes the time of the loading into "UpdatedAtUTC": the time of the file is that of the row *)
-    If[AssociationQ[g] && iTKAGet[g, "GraphId"] === r["GraphId"], {Append[g, "UpdatedAtUTC" -> iTKAGet[r, "UpdatedAtUTC"]], iTKANoLevelQ[iTKAGet[r, "File"]]}, bad++; Nothing]]], list];
+  rows = Map[With[{t = iTKAKGLoadRow[#]}, If[ListQ[t], t, bad++; Nothing]] &, list];
   {rows, Join[iTKAWarn["GraphIdWithHash", hash], iTKAWarn["GraphNotRead", bad]]}];
+(* the graph of one row of the list: {graph, True when its file declares no level} | None *)
+iTKAKGLoadRow[r_] := With[{g = iTKACall[SourceVault`SourceVaultKGLoad, r["GraphId"]]},
+  (* the name of the file is a short form of the GraphId: two graphs may meet in one file *)
+  (* the loading writes the time of the loading into "UpdatedAtUTC": the time of the file is that of the row *)
+  If[AssociationQ[g] && iTKAGet[g, "GraphId"] === r["GraphId"], {Append[g, "UpdatedAtUTC" -> iTKAGet[r, "UpdatedAtUTC"]], iTKANoLevelQ[iTKAGet[r, "File"]]}, None]];
 (* looked at only when the owner has set a level for such graphs *)
 iTKANoLevelQ[file_String] := NumericQ[SourceVault`$SourceVaultTheKGGraphDefaultPL] &&
   With[{j = If[file === "", $Failed, SourceVault`TheKGPrivate`iTKGReadJSON[file]]}, ! AssociationQ[j] || ! NumericQ[Lookup[j, "PrivacyLevel", None]]];
@@ -205,44 +224,114 @@ iTKAKGRead[ctx_] := Module[{o = iTKAOptions[ctx], got, warn = {}, gs, bgs, statu
   With[{r = iTKAKGRows[gs, iTKARows[bgs], ctx]},
     iTKAResult[ctx, status, reason, r["Nodes"], r["Edges"], Join[warn, r["Warnings"]]]]];
 
-(* pure: the graphs and the background records -> rows *)
-iTKAKGRows[gs_List, bgs_List, ctx_] := Module[{default = SourceVault`$SourceVaultTheKGGraphDefaultPL, byId, sel, own, gpl, owner, nid, nodes, npl, refs, bgId, bgNodes, edges, unknown = 0},
-  byId = Association[#[[1]]["GraphId"] -> #[[1]] & /@ gs];
+(* pure: {{graph, True when its file declares no level}, ...} -> <|GraphId -> level|> *)
+iTKAKGLevels[gs_List] := Module[{default = SourceVault`$SourceVaultTheKGGraphDefaultPL, byId, own, gpl},
+  byId = iTKAKGById[gs];
   own = Association[#[[1]]["GraphId"] -> If[#[[2]], If[NumericQ[default], iTKAPL[default], 0.], iTKAPL[Lookup[#[[1]], "PrivacyLevel", 1.]]] & /@ gs];
-  (* a part of a graph is at least at the level of its mother *)
-  gpl[g_, depth_ : 0] := Which[! KeyExistsQ[own, g], 1., ! iTKASubgraphQ[byId[g]] || depth > 8, own[g], True, Max[own[g], gpl[byId[g]["Parent"], depth + 1]]];
-  own = Association[# -> gpl[#] & /@ Keys[own]];
-  sel = Map[If[iTKASubgraphQ[#], AssociationThread[iTKAStrings[Lookup[#, "Selection", {}]], True], <||>] &, byId];
+  (* a part of a graph is at least at the level of its mother, over any number of steps; a mother that is not there, or a ring of parts, gives 1 *)
+  gpl[g_] := Module[{x = g, seen = {}, m = 0.}, While[KeyExistsQ[own, x] && ! MemberQ[seen, x],
+      m = Max[m, own[x]]; If[! iTKASubgraphQ[byId[x]], Return[m, Module]]; AppendTo[seen, x]; x = byId[x]["Parent"]]; 1.];
+  Association[# -> gpl[#] & /@ Keys[own]]];
+iTKAKGById[gs_List] := Association[#[[1]]["GraphId"] -> #[[1]] & /@ gs];
+(* The knowledge graph layer writes texts of a node from the nodes under it: those of the nodes that it makes to stand for others (a cluster of
+   SourceVaultKGBalance, a section of SourceVaultKGSetToc), which have no level of their own, and the "Gist" of any section.
+   So a made node is not below the level of any node under it. Any other node keeps its level.
+   From which nodes a Gist was written is not in the file, and those nodes may be under another section by now, or under this one in a part only.
+   So a Gist is shown only where no node of the graph and of its mothers has a level of its own above the level at which the Gist would be shown.
+   A copy (iTKAKGOrigin) is shown without its Gist: that was written in another graph.
+   -> {level, the node as it may be shown at that level}. "under" is the value of iTKAKGBelow for the node, "top" that of iTKAKGTop for its graph,
+   "carry" what iTKAKGCarry gives. *)
+iTKAKGGistQ[pl_, top_] := top <= pl;
+iTKAKGAsOf[graphPL_, x_, under_, top_, carry_] := With[{pl = Max[graphPL, iTKAKGOwnPL[x, carry], If[TrueQ[Lookup[x, "Cluster", False]] || TrueQ[Lookup[x, "Toc", False]], under, 0.]]},
+  {pl, If[iTKAKGGistQ[pl, top] && iTKAKGOrigin[x] === None, x, KeyDrop[x, "Gist"]]}];
+(* ---- copies ----
+   SourceVaultKGImportNodes copies nodes into another graph and names the source of each in "Origin". The copy has the texts of its source, so it is
+   not below the level of the graph it came from, nor below what the source has of its own: its level, and, when it is a copy itself, what its own
+   source has. What the source has from the nodes under it does not count. A graph that is not there (or cannot be read) counts for nothing.
+   Any other form of "Origin" is no copy. -> {GraphId, NodeId} | None *)
+iTKAKGOrigin[x_] := With[{o = Lookup[x, "Origin", None]}, If[AssociationQ[o], With[{p = {iTKAGet[o, "Graph"], iTKAGet[o, "Id"]}}, If[MemberQ[p, ""], None, p]], None]];
+iTKAKGOwnPL[x_, carry_] := Max[iTKAPL[Lookup[x, "PrivacyLevel", 0.]], Lookup[carry, Key[iTKAKGOrigin[x]], 0.]];
+iTKAKGSel[g_] := If[iTKASubgraphQ[g], AssociationThread[iTKAStrings[Lookup[g, "Selection", {}]], True], <||>];
+(* some graphs and a function GraphId -> graph (or anything else when it is not there) -> <|{GraphId, NodeId} -> the nodes there, None when the graph
+   is not there|> for every origin that the copies of the graphs lead to, over any number of copies. Each is looked at once, so a ring ends. A node
+   that a part selects from its mother is the node of the mother. The rows give the graphs of the store, iTKAKGNodeNow loads what is asked for. *)
+iTKAKGFollow[gs_List, graphOf_] := Module[{seen = <||>, known = <||>, info, place, from, todo},
+  info[g_] := If[KeyExistsQ[known, g], known[g], known[g] = With[{x = graphOf[g]}, If[AssociationQ[x], {iTKAKGSel[x], GroupBy[iTKARows[Lookup[x, "Nodes", {}]], iTKAGet[#, "Id"] &], iTKAGet[x, "Parent"]}, None]]];
+  place[g_, n_] := Module[{x = g, past = {}, t}, While[t = info[x]; t =!= None && ! MemberQ[past, x] && KeyExistsQ[t[[1]], n], AppendTo[past, x]; x = t[[3]]]; If[t === None, {}, Lookup[t[[2]], n, {}]]];
+  from[ns_] := DeleteCases[DeleteDuplicates[iTKAKGOrigin /@ ns], None];
+  todo = from[Join @@ (iTKARows[Lookup[#, "Nodes", {}]] & /@ gs)];
+  While[todo =!= {},
+    Scan[Function[o, seen[o] = If[info[First[o]] === None, None, place @@ o]], todo];
+    todo = Select[from[Join @@ Select[seen[#] & /@ todo, ListQ]], ! KeyExistsQ[seen, #] &]];
+  seen];
+(* pure: what iTKAKGFollow gives and <|GraphId -> level|> -> <|{GraphId, NodeId} -> the level that a copy of the node takes from there|> *)
+iTKAKGCarry[seen_, own_] := If[seen === <||>, <||>, Module[{there = Select[seen, ListQ], users},
+  users = GroupBy[Join @@ KeyValueMap[Function[{o, ns}, {iTKAKGOrigin[#], o} & /@ ns], there], First -> Last];
+  iTKAKGSpread[KeyValueMap[Function[{o, ns}, o -> Max[Lookup[own, First[o], 1.], iTKAPL[Lookup[#, "PrivacyLevel", 0.]] & /@ ns]], there], Lookup[users, Key[#], {}] &]]];
+(* pure: {place -> level, ...} and a function place -> the places that take its level -> <|place -> the highest level that comes to it|>.
+   The highest level first: every place is met once, so a ring ends *)
+iTKAKGSpread[from_List, above_] := Module[{best = <||>, new, next},
+  new[l_] := Select[DeleteDuplicates[l], ! KeyExistsQ[best, #] &];
+  KeyValueMap[Function[{pl, l}, next = new[l]; While[next =!= {}, Scan[(best[#] = pl) &, next]; next = new[Join @@ (above /@ next)]]], Reverse[KeySort[GroupBy[from, Last -> First]]]];
+  best];
+(* pure: <|GraphId -> graph|>, <|GraphId -> level|> and the levels of the origins -> {{GraphId, NodeId} -> level, ...} of the nodes with a level of their own above their graph *)
+iTKAKGHigh[byId_, own_, carry_] := Join @@ KeyValueMap[Function[{gid, g}, Map[With[{p = iTKAKGOwnPL[#, carry]}, If[p > own[gid], {gid, iTKAGet[#, "Id"]} -> p, Nothing]] &, iTKARows[Lookup[g, "Nodes", {}]]]], byId];
+(* pure: the graphs and the high nodes -> <|GraphId -> the highest of the levels of the high nodes of the graph and of its mothers|>; nothing without high nodes *)
+iTKAKGTop[_, {}] := <||>;
+iTKAKGTop[byId_, high_List] := Module[{own = GroupBy[high, (#[[1, 1]] &) -> Last, Max], up},
+  up[g_] := Module[{x = g, seen = {}, m = 0.}, While[KeyExistsQ[byId, x] && ! MemberQ[seen, x], m = Max[m, Lookup[own, x, 0.]]; AppendTo[seen, x]; x = If[iTKASubgraphQ[byId[x]], byId[x]["Parent"], ""]]; m];
+  Association[# -> up[#] & /@ Keys[byId]]];
+(* pure: the graphs and the high nodes -> <|{GraphId, NodeId} -> the highest of their levels at or under the node|>, without the nodes that have none.
+   Under a node is what the edges "Contains" and the "Children" of the Toc lead to, over any number of steps; a node that a part selects from its
+   mother goes on in the mother, too. One walk upwards from the high nodes. *)
+iTKAKGBelow[_, {}] := <||>;
+iTKAKGBelow[byId_, high_List] := Module[{parents, parts, above, toc},
+  toc[g_] := With[{t = Lookup[g, "Toc", None]}, If[AssociationQ[t], Replace[Lookup[t, "Children", None], Except[_Association] -> <||>], <||>]];
+  parents[gid_] := parents[gid] = GroupBy[Join[{iTKAGet[#, "To"], iTKAGet[#, "From"]} & /@ Select[iTKARows[Lookup[byId[gid], "Edges", {}]], iTKAGet[#, "EdgeKind"] === "Contains" &],
+    Join @@ KeyValueMap[Function[{p, c}, {#, p} & /@ iTKAStrings[iTKAList[c]]], toc[byId[gid]]]], First -> Last];
+  parts = Map[AssociationThread[iTKAStrings[Lookup[#, "Selection", {}]], True] &, #] & /@ GroupBy[Select[byId, iTKASubgraphQ], #["Parent"] &];
+  above[{g_, n_}] := Join[{g, #} & /@ Lookup[parents[g], n, {}], {#, n} & /@ Keys[Select[Lookup[parts, g, <||>], KeyExistsQ[#, n] &]]];
+  iTKAKGSpread[high, above]];
+
+(* pure: the graphs and the background records -> rows *)
+iTKAKGRows[gs_List, bgs_List, ctx_] := Module[{byId, sel, own = iTKAKGLevels[gs], owner, nid, nodes, npl, refs, carry, high, below, top, texts, bgId, bgNodes, edges, unknown = 0},
+  byId = iTKAKGById[gs];
+  sel = Map[iTKAKGSel, byId];
   (* the nodes that a part selects from its mother are the nodes of the mother *)
-  owner[g_, n_] := Module[{x = g, k = 0}, While[k++ < 9 && KeyExistsQ[sel, x] && KeyExistsQ[sel[x], n], x = byId[x]["Parent"]]; x];
+  owner[g_, n_] := Module[{x = g, seen = {}}, While[! MemberQ[seen, x] && KeyExistsQ[sel, x] && KeyExistsQ[sel[x], n], AppendTo[seen, x]; x = byId[x]["Parent"]]; x];
   nid[g_, n_] := nid[g, n] = iTKAId["KGNode", owner[g, n], n];
   (* {graph, Id, node} of every node that is the graph's own *)
   refs = Join @@ KeyValueMap[Function[{gid, g}, Map[Function[x, With[{n = iTKAGet[x, "Id"]},
       With[{id = If[n === "" || KeyExistsQ[sel[gid], n], None, iTKAId["KGNode", gid, n]]}, If[StringQ[id], {gid, id, x}, Nothing]]]], iTKARows[Lookup[g, "Nodes", {}]]]], byId];
-  nodes = Association[Map[Function[t, With[{gid = t[[1]], x = t[[3]]}, t[[2]] -> <|"Label" -> iTKAKGText[x, "Label"], "Text" -> iTKAKGText[x, "Summary"], "Surface" -> iTKAStrings[iTKAList[Lookup[x, "Aliases", {}]]],
-    "Date" -> iTKAGet[byId[gid], "UpdatedAtUTC"], "PrivacyLevel" -> Max[own[gid], iTKAPL[Lookup[x, "PrivacyLevel", 0.]]], "Tags" -> iTKAStrings[iTKAList[Lookup[x, "Domains", {}]]],
-    "Ref" -> <|"GraphId" -> gid, "NodeId" -> x["Id"]|>|>]], refs]];
-  npl = #["PrivacyLevel"] & /@ nodes;
+  carry = iTKAKGCarry[iTKAKGFollow[Values[byId], Lookup[byId, #, None] &], own];
+  high = iTKAKGHigh[byId, own, carry]; below = iTKAKGBelow[byId, high]; top = iTKAKGTop[byId, high];
+  nodes = Association[Map[Function[t, With[{gid = t[[1]], v = iTKAKGAsOf[own[t[[1]]], t[[3]], Lookup[below, Key[{t[[1]], iTKAGet[t[[3]], "Id"]}], 0.], Lookup[top, t[[1]], 0.], carry]}, With[{x = Last[v]}, t[[2]] -> <|"Label" -> iTKAKGText[x, "Label"], "Text" -> iTKAKGBody[x], "Surface" -> iTKAStrings[iTKAList[Lookup[x, "Aliases", {}]]],
+    "Date" -> iTKAGet[byId[gid], "UpdatedAtUTC"], "PrivacyLevel" -> First[v], "Tags" -> iTKAStrings[iTKAList[Lookup[x, "Domains", {}]]],
+    "Ref" -> <|"GraphId" -> gid, "NodeId" -> x["Id"]|>|>]]], refs]];
+  npl = #["PrivacyLevel"] & /@ nodes; texts = #["Text"] & /@ nodes;
 
-  (* the shared background: a record collects the labels of the nodes that were joined to it, so it is as private as the highest of them *)
+  (* the shared background: a record collects the labels of the nodes that were joined to it, so it is as private as the highest of them. It was made
+     from the fields of a node, and nothing says from which nodes its Gist was written: the Gist is not shown *)
   bgId[b_] := If[StringQ[b] && StringStartsQ[b, "bg:" | "bg-"], iTKAId["KGBackground", b], Missing["None"]];
   With[{users = GroupBy[Select[{bgId[Lookup[Last[#], "BackgroundRef", None]], npl[#[[2]]]} & /@ refs, StringQ[First[#]] &], First -> Last, Max]},
     bgNodes = Map[Function[b, With[{id = bgId[Lookup[b, "Id", None]], in = iTKAStrings[Lookup[b, "Graphs", {}]]},
       If[! SubsetQ[Keys[own], in], unknown++];
-      iTKANode[id, "KGBackground", <|"Label" -> iTKAKGText[b, "Label"], "Text" -> iTKAKGText[b, "Summary"], "Surface" -> iTKAStrings[Lookup[b, "Aliases", {}]],
+      iTKANode[id, "KGBackground", <|"Label" -> iTKAKGText[b, "Label"], "Text" -> iTKAKGBody[KeyDrop[b, "Gist"]], "Surface" -> iTKAStrings[Lookup[b, "Aliases", {}]],
         "Date" -> iTKAGet[b, "CreatedAtUTC"], "PrivacyLevel" -> Max[iTKAPL[Lookup[b, "PrivacyLevel", 0.]], Lookup[users, id, 0.], Lookup[own, in, 1.]],
         "Ref" -> <|"BackgroundId" -> iTKAGet[b, "Id"]|>|>]]], bgs]];
   npl = Join[npl, Association[#["Id"] -> #["PrivacyLevel"] & /@ bgNodes]];
   edges = Join[
-    Flatten[Map[iTKAKGGraphEdges[#, own[#["GraphId"]], sel[#["GraphId"]], nid, npl, ctx] &, Values[byId]]],
+    Flatten[Map[iTKAKGGraphEdges[#, own[#["GraphId"]], sel[#["GraphId"]], nid, npl, texts, below, Lookup[top, #["GraphId"], 0.], ctx] &, Values[byId]]],
     Flatten[Map[iTKAKGNodeEdges[Sequence @@ #, nid, npl, bgId] &, refs]]];
   <|"Nodes" -> Join[KeyValueMap[iTKANode[#1, "KGNode", #2] &, nodes], bgNodes], "Edges" -> edges, "Warnings" -> iTKAWarn["BackgroundOfUnknownGraph", unknown]|>];
 
 iTKAMax[npl_, pl_, ids_List] := Max[pl, Lookup[npl, Select[ids, StringQ], 0.]];
 (* the hyperedges of one graph *)
-iTKAKGGraphEdges[g_, pl_, sel_, nid_, npl_, ctx_] := Module[{gid = g["GraphId"], sub = iTKASubgraphQ[g], ids, root, rootId, set, setId, parts, links, origins, date = iTKAGet[g, "UpdatedAtUTC"], title = iTKALabel[iTKAGet[g, "Title"]]},
+iTKAKGGraphEdges[g_, pl_, sel_, nid_, npl_, texts_, below_, top_, ctx_] := Module[{gid = g["GraphId"], sub = iTKASubgraphQ[g], ids, root, rootId, about, set, setId, parts, links, origins, date = iTKAGet[g, "UpdatedAtUTC"], title = iTKALabel[iTKAGet[g, "Title"]]},
   root = Lookup[g, "Root", None]; ids = Select[iTKAGet[#, "Id"] & /@ iTKARows[Lookup[g, "Nodes", {}]], # =!= "" &];
   rootId = If[StringQ[root] && MemberQ[ids, root], nid[gid, root], None];
+  (* what the graph is about: the text in the row of its root. The root is a member, so the set is never below its level *)
+  about = If[StringQ[rootId], Lookup[texts, rootId, ""], ""];
   setId = iTKAId["Graph", gid];
   set = If[sub,
     With[{ms = DeleteDuplicates[Select[nid[gid, #] & /@ Keys[sel], StringQ]]},
@@ -251,12 +340,14 @@ iTKAKGGraphEdges[g_, pl_, sel_, nid_, npl_, ctx_] := Module[{gid = g["GraphId"],
         <|"Id" -> iTKAId["Subgraph", gid], "Label" -> title, "Summary" -> iTKAGet[g, "Description"], "T1" -> date, "Aliases" -> {setId}, "Provenance" -> <|"GraphId" -> gid, "Parent" -> g["Parent"]|>|>]],
     With[{ms = DeleteDuplicates[Select[nid[gid, #] & /@ ids, StringQ]]},
       iTKAEdge["Graph", Map[<|"Id" -> #, "Role" -> If[# === rootId, "root", "member"]|> &, ms], iTKAMax[npl, pl, ms], "KnowledgeGraph",
-        <|"Id" -> setId, "Label" -> title, "T1" -> date, "Provenance" -> <|"GraphId" -> gid, "GraphKind" -> iTKAGet[g, "Kind"]|>|>]]];
+        Join[<|"Id" -> setId, "Label" -> title, "T1" -> date, "Provenance" -> <|"GraphId" -> gid, "GraphKind" -> iTKAGet[g, "Kind"]|>|>, If[about === "", <||>, <|"Summary" -> about|>]]]]];
+  (* The title and the Gist of a part are those of its section, a made node with the Id of the part: the set is not below that node, either.
+     The section may be gone while the part is still there: the set is not below any node under its members, whether the section is there or not *)
   parts = Map[With[{ms = DeleteDuplicates[Select[nid[gid, #] & /@ iTKAStrings[Lookup[#, "Members", {}]], StringQ]]},
-      If[iTKAGet[#, "Id"] === "" || ms === {}, Nothing,
-        iTKAEdge["Section", <|"Id" -> #, "Role" -> "part"|> & /@ ms, iTKAMax[npl, pl, ms], "KnowledgeGraph",
-          <|"Id" -> iTKAId["Section", gid, #["Id"]], "Label" -> iTKAKGText[#, "Label"], "Summary" -> iTKAKGText[#, "Gist"], "T1" -> date,
-            "Provenance" -> <|"GraphId" -> gid, "PartId" -> #["Id"], "PartRole" -> iTKAGet[#, "Role"]|>|>]]] &, iTKARows[Lookup[g, "Parts", {}]]];
+      If[iTKAGet[#, "Id"] === "" || ms === {}, Nothing, With[{ppl = Max[iTKAMax[npl, pl, Append[ms, nid[gid, #["Id"]]]], Lookup[below, Key[{gid, #}], 0.] & /@ iTKAStrings[#["Members"]]]},
+        iTKAEdge["Section", <|"Id" -> #, "Role" -> "part"|> & /@ ms, ppl, "KnowledgeGraph",
+          Join[<|"Id" -> iTKAId["Section", gid, #["Id"]], "Label" -> iTKAKGText[#, "Label"]|>, If[iTKAKGGistQ[ppl, top], <|"Summary" -> iTKAKGText[#, "Gist"]|>, <||>], <|"T1" -> date,
+            "Provenance" -> <|"GraphId" -> gid, "PartId" -> #["Id"], "PartRole" -> iTKAGet[#, "Role"]|>|>]]]]] &, iTKARows[Lookup[g, "Parts", {}]]];
   links = Map[With[{a = nid[gid, iTKAGet[#, "From"]], b = nid[gid, iTKAGet[#, "To"]], kind = iTKAGet[#, "EdgeKind"]},
       (* between two nodes of the mother the hyperedge is the one of the mother *)
       If[kind === "" || (KeyExistsQ[sel, iTKAGet[#, "From"]] && KeyExistsQ[sel, iTKAGet[#, "To"]]), Nothing,
@@ -281,6 +372,44 @@ iTKAKGNodeEdges[gid_, id_, n_, nid_, npl_, bgId_] := Module[{o = Lookup[n, "Orig
     <|"Layer" -> "S", "Basis" -> "Similarity", "Status" -> "Proposed", "Weight" -> 0.3, "Provenance" -> <|"GraphId" -> gid, "OriginalBasis" -> "Similarity"|>|>], {}]}];
 iTKAKGResolve[id_, _] := If[! iTKAInCoreQ[], $iTKARefused, iTKAOpen["Set", <|"Id" -> id|>, 0.]];
 
+(* ---- what a node holds now: for the view, which calls it when the owner presses a button ----
+   ref: the "Ref" of the row of a KGNode. Answers <|"PrivacyLevel", "Graph", "Label", "Parts" -> {{name of the field, text}, ...}, "Slides"|>, or
+   {status, reason} as the functions of the view that open a thing. Reads by the public functions of the knowledge graph layer, which record the
+   level of what they read; writes nothing, uses no front end and no model. The level is made by the rule of the rows, so the graphs that the copies
+   in the graph and in its mothers come from are read, too, with their mothers. *)
+$iTKAKGNodeKeys = {"Lead", "Points", "Details", "Summary", "Gist", "Talk", "Cite", "Text"};
+$iTKAKGPartMax = 4000;
+(* a graph of the store, read once in a call of iTKAKGNodeNow: {graph, no level declared} | None. $iTKAKGLoaded and $iTKAKGFiles are local to the call *)
+iTKAKGLoadOnce[id_] := If[KeyExistsQ[$iTKAKGLoaded, id], $iTKAKGLoaded[id], $iTKAKGLoaded[id] = If[id === "" || StringContainsQ[id, "#"], None, Module[{row},
+  (* the file of a graph is asked for only when the owner has set a level for the graphs that declare none *)
+  If[NumericQ[SourceVault`$SourceVaultTheKGGraphDefaultPL] && $iTKAKGFiles === None, $iTKAKGFiles = iTKARows[If[iTKADef[SourceVault`SourceVaultKGList], iTKACall[SourceVault`SourceVaultKGList], {}]]];
+  row = If[$iTKAKGFiles === None, <|"GraphId" -> id|>, SelectFirst[$iTKAKGFiles, iTKAGet[#, "GraphId"] === id &, None]];
+  If[AssociationQ[row], iTKAKGLoadRow[row], None]]]];
+(* the graph and the graphs it is a part of, the graph first: {{graph, no level declared}, ...}; {} when the graph is not there. One that is not there,
+   or a ring, ends the list, and iTKAKGLevels then gives 1. *)
+iTKAKGChain[gid_String] := Module[{id = gid, out = {}, t},
+  While[id =!= "" && FreeQ[#[[1]]["GraphId"] & /@ out, id],
+    t = iTKAKGLoadOnce[id];
+    If[! ListQ[t], Break[]];
+    AppendTo[out, t]; id = If[iTKASubgraphQ[t[[1]]], iTKAGet[t[[1]], "Parent"], ""]];
+  out];
+iTKAKGNodeNow[ref_Association] := Block[{$iTKANoisy = 0, $iTKAKGLoaded = <||>, $iTKAKGFiles = None}, Quiet[Module[{gid = iTKAGet[ref, "GraphId"], nid = iTKAGet[ref, "NodeId"], chain, g, x, src, byId, seen, own, carry, high, pl},
+  If[gid === "" || nid === "", Return[{"Failed", "BadArguments"}, Module]];
+  If[! iTKADef[SourceVault`SourceVaultKGLoad], Return[{"Unavailable", "ModuleNotLoaded"}, Module]];
+  chain = iTKAKGChain[gid];
+  If[chain === {}, Return[{"NotFound", "FileNotFound"}, Module]];
+  g = chain[[1, 1]]; x = SelectFirst[iTKARows[Lookup[g, "Nodes", {}]], iTKAGet[#, "Id"] === nid &, None];
+  If[x === None, Return[{"NotFound", "FileNotFound"}, Module]];
+  byId = iTKAKGById[chain]; seen = iTKAKGFollow[Values[byId], Replace[iTKAKGLoadOnce[#], {t_, _} :> t] &];
+  own = iTKAKGLevels[DeleteDuplicates[Join[chain, Join @@ (iTKAKGChain /@ DeleteDuplicates[First /@ Keys[seen]])]]];
+  carry = iTKAKGCarry[seen, own]; high = iTKAKGHigh[byId, own, carry];
+  {pl, x} = iTKAKGAsOf[own[gid], x, Lookup[iTKAKGBelow[byId, high], Key[{gid, nid}], 0.], Lookup[iTKAKGTop[byId, high], gid, 0.], carry];
+  src = Lookup[x, "Source", <||>];
+  <|"PrivacyLevel" -> pl, "Graph" -> iTKALabel[iTKAGet[g, "Title"]], "Label" -> iTKALabel[iTKAKGText[x, "Label"]],
+    "Parts" -> Select[{#, StringTake[StringRiffle[iTKAKGPieces[x, #], "\n"], UpTo[$iTKAKGPartMax]]} & /@ $iTKAKGNodeKeys, Last[#] =!= "" &],
+    "Slides" -> If[AssociationQ[src], Select[iTKAList[Lookup[src, "Slides", {}]], IntegerQ], {}]|>]]];
+iTKAKGNodeNow[___] := {"Failed", "BadArguments"};
+
 (* ---------------- 3. slideproject: the slide notebooks ---------------- *)
 (* the index is never made here ("Rescan" -> False) *)
 iTKASlideRows[] := If[iTKADef[SourceVault`SourceVaultSlideNotebooks],
@@ -289,15 +418,20 @@ iTKASlideWhy[rows_] := Which[MatchQ[rows, Missing["ModuleNotLoaded"]], "ModuleNo
 (* The level, the title and the keywords of a row are those of the last scan, its summary is read now; and the row has the day of its file only.
    So the head of every file is read here for its level now: the row takes the higher one. A row whose file is not there or cannot be read is
    not given ("StaleIndexRow"). -> {rows, how many were left out, why there are none} *)
-iTKASlideLevel[file_String] := With[{p = If[file === "", None, iTKACall[Function[NBAccess`NBFileHeaderPeek[file,
-    (* :PolicyWaiver: ACC-ELEVATED constant; only the level of the notebook is taken from the answer, to raise that of the row *)
+(* the level of a notebook file by its own head: the declaration and the mark of the status cell; None when it cannot be read. onwork asks, too:
+   the level of a row of NBOnWorkTasks is that of the declaration alone. It asks with headed = True: its title was read from the notebook itself, so
+   when the head of the file shows no status cell (the "Header" of the answer is Missing["NoStatusCell"] or Missing["ParseFailed"]), the level says
+   nothing about the mark: None. Missing["NotInert"] is a status cell that was found and searched for the mark, with more than plain boxes and
+   strings in it (a date with a time, a coloured text): its level counts *)
+iTKAFileLevel[file_String, headed_ : False] := With[{p = If[file === "", None, iTKACall[Function[NBAccess`NBFileHeaderPeek[file,
+    (* :PolicyWaiver: ACC-ELEVATED constant; only the level of the notebook is taken from the answer, to raise that of the row (slideproject, onwork) *)
     NBAccess`PrivacySpec -> <|"AccessLevel" -> 1.0|>, "WithoutHeader" -> True]]]]},
-  If[AssociationQ[p] && Lookup[p, "Status", ""] === "OK" && NumericQ[Lookup[p, "PrivacyLevel", None]], iTKAPL[p["PrivacyLevel"]], None]];
+  If[AssociationQ[p] && Lookup[p, "Status", ""] === "OK" && NumericQ[Lookup[p, "PrivacyLevel", None]] && (! headed || MatchQ[Lookup[p, "Header", None], _Association | Missing["NotInert"]]), iTKAPL[p["PrivacyLevel"]], None]];
 iTKASlideNow[] := Module[{raw = iTKAShare["slideproject", iTKASlideRows[]], why, rows},
   why = iTKASlideWhy[raw]; If[why =!= "", Return[{{}, 0, why}]];
   If[! iTKADef[NBAccess`NBFileHeaderPeek], Return[{{}, 0, "ModuleNotLoaded"}]];
   raw = iTKARows[raw];
-  rows = Map[With[{l = iTKASlideLevel[iTKAGet[#, "Notebook"]]}, If[l === None, Nothing, Append[#, "PrivacyLevel" -> Max[l, iTKAPL[Lookup[#, "PrivacyLevel", 1.]]]]]] &, raw];
+  rows = Map[With[{l = iTKAFileLevel[iTKAGet[#, "Notebook"]]}, If[l === None, Nothing, Append[#, "PrivacyLevel" -> Max[l, iTKAPL[Lookup[#, "PrivacyLevel", 1.]]]]]] &, raw];
   {rows, Length[raw] - Length[rows], ""}];
 iTKASlideStamp[] := If[! iTKAInCoreQ[], $iTKARefused, With[{t = iTKAHold["slideproject", iTKASlideNow[]]},
   If[t[[3]] =!= "", {"Unavailable", t[[3]]}, {$iTKAVersion, iTKAKey[Most[t]]}]]];
@@ -475,8 +609,10 @@ iTKASourceResolve[id_, ref_] := Which[
 
 (* ---------------- 6. onwork: the notebooks below $onWork ---------------- *)
 (* The only place of the KG that reads above 0.95. Level 1.0 gives the path (for its hash) and the mail that a notebook was made from.
-   What leaves: for a notebook below 0.95 its title and keywords at its own level; for the others only what level 0.7 discloses, at 0.7;
-   the link to the mail at 0.7 or above. The paths and the other fields are dropped here. The "Ref" of a node of the second kind says
+   The level of a notebook is the higher one of its row (the declaration) and of its file (iTKAFileLevel: the mark of the status cell, too);
+   the file is read only when the row is below 0.95. One that cannot be read, or whose head shows no status cell, counts as 0.95 or above.
+   What leaves: for a notebook below 0.95 its title and keywords at that level; for the others only what level 0.7 discloses, at 0.7
+   ("HeldToLowReading" counts those that the reading of the file has moved there); the link to the mail at 0.7 or above. The paths and the other fields are dropped here. The "Ref" of a node of the second kind says
    "Projected", so that Resolve does not give the path of its notebook. *)
 iTKAOnWorkFull[] := If[! iTKAInCoreQ[], $iTKARefused, iTKACall[Function[NBAccess`NBOnWorkTasks[
   (* :PolicyWaiver: ACC-ELEVATED constant, and only inside the core (iTKAInCoreQ); the path is only hashed and the mail id only linked (owner's link of 2026-11-16), titles of notebooks at 0.95 or above come from the 0.7 reading *)
@@ -492,7 +628,10 @@ iTKAOnWorkStamp[] := Module[{rows, why},
   rows = iTKAHold["onwork", iTKAOnWorkLow[]]; why = iTKAOnWorkWhy[rows];
   If[why =!= "", Return[{"Unavailable", why}]];
   {$iTKAVersion, iTKAOnWorkLink[], iTKAKey[Sort[Map[{iTKAGet[#, "FileDigest"], With[{d = Lookup[#, "ModificationDate", None]}, If[DateObjectQ[d], AbsoluteTime[d], 0]]} &, iTKARows[rows]]]]}];
-iTKAOnWorkRead[ctx_] := Module[{o = iTKAOptions[ctx], full, low, why, items, lost = 0, dark = 0, nodes, byTask, mails, needs},
+(* the level of the file behind a row; None: not known. With inputs from the caller no file is read *)
+iTKAOnWorkLevel[ctx_, path_String] := Which[! iTKAInCoreQ[], None, iTKALiveQ[ctx], iTKAFileLevel[path, True], ! KeyExistsQ[iTKAOptions[ctx], "FileLevels"], 0.,
+  True, With[{l = Lookup[Replace[iTKAOptions[ctx]["FileLevels"], Except[_Association] -> <||>], path, None]}, If[NumericQ[l], iTKAPL[l], None]]];
+iTKAOnWorkRead[ctx_] := Module[{o = iTKAOptions[ctx], full, low, why, items, lost = 0, dark = 0, held = 0, nodes, byTask, mails, needs},
   If[! iTKAInCoreQ[], Return[iTKANo["Refused"]]];
   If[iTKALiveQ[ctx],
     If[! iTKADef[NBAccess`NBOnWorkTasks], Return[iTKANo["ModuleNotLoaded"]]];
@@ -503,7 +642,9 @@ iTKAOnWorkRead[ctx_] := Module[{o = iTKAOptions[ctx], full, low, why, items, los
   (* {what may be shown, level, whether that is the 0.7 reading only, digest, hash, mail} *)
   items = Map[Function[r, Module[{pl = iTKAPL[Lookup[r, "PrivacyLevel", 1.]], d = iTKAGet[r, "FileDigest"], h, seen, dim},
       h = SourceVault`TheKGPrivate`iTKGPathHash[iTKAGet[r, "Path"], iTKARoots[ctx]];
-      dim = ! pl < 0.95; seen = If[dim, pl = $iTKAProjectedPL; Lookup[low, d, None], r];
+      dim = ! pl < 0.95;
+      If[StringQ[h] && ! dim, With[{l = iTKAOnWorkLevel[ctx, iTKAGet[r, "Path"]]}, If[l === None || ! Max[pl, l] < 0.95, dim = True; held++, pl = Max[pl, l]]]];
+      seen = If[dim, pl = $iTKAProjectedPL; Lookup[low, d, None], r];
       Which[! StringQ[h], lost++; Nothing, ! AssociationQ[seen], dark++; Nothing,
         True, <|"Row" -> KeyTake[seen, {"Title", "Keywords", "TaskId", "DependsOn", "ModificationDate"}], "PL" -> pl, "Projected" -> dim, "Digest" -> d, "Hash" -> h, "Id" -> iTKAId["NotebookByPathHash", h], "Mail" -> iTKAGet[r, "MailRecordId"]|>]]],
     iTKARows[full]];
@@ -515,7 +656,7 @@ iTKAOnWorkRead[ctx_] := Module[{o = iTKAOptions[ctx], full, low, why, items, los
   byTask = Map[First, Select[GroupBy[Select[items, iTKAGet[#["Row"], "TaskId"] =!= "" &], #["Row"]["TaskId"] &], Length[#] === 1 &]];
   needs = Flatten[Map[Function[x, Map[With[{b = Lookup[byTask, #, None]}, If[b === None, Nothing, iTKAEdge["Prerequisite", {b["Id"], x["Id"]}, Max[b["PL"], x["PL"]], "DependsOn"]]] &,
     DeleteDuplicates[iTKAStrings[Lookup[x["Row"], "DependsOn", {}]]]]], items]];
-  iTKAResult[ctx, "OK", "", nodes, Join[mails, needs], Join[iTKAWarn["OutsideRoot", lost], iTKAWarn["NoLowReading", dark]]]];
+  iTKAResult[ctx, "OK", "", nodes, Join[mails, needs], Join[iTKAWarn["OutsideRoot", lost], iTKAWarn["NoLowReading", dark], iTKAWarn["HeldToLowReading", held]]]];
 
 (* ---------------- 7. mail: the metadata index ---------------- *)
 (* {number, bytes, newest time, hash of the contents} of the index files: no name, for a name is that of a mailbox *)

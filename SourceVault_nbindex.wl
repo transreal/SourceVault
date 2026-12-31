@@ -132,10 +132,23 @@ iNBXReadBytes[path_String] := Module[{s, b, n},
   Quiet @ Close[s];
   If[ByteArrayQ[b] && Length[b] === n, b, $Failed]];
 
+(* 一時ファイルのパス (2026-12-29): ふだんは <パス>.tmp.<8 桁>。それが Windows のパスの上限 (260 字、終わりの NUL を含む) に近いときは、
+   同じフォルダの短い名前 .tmp.<8 桁> にする (SourceVault_nbenc.wl の iNBETmpPathFor と同じ考え。同じフォルダなので改名は効く)。
+   短い名前も ".tmp." を含み ".sve" で終わらないので、断片・区画の一覧にも余分なファイルの数にも入らない *)
+$iNBXMaxTmpPathLength = 255;
+iNBXTmpPathFor[path_String] := With[{r = IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]},
+  With[{t = path <> ".tmp." <> r},
+    If[StringLength[t] <= $iNBXMaxTmpPathLength, t, FileNameJoin[{DirectoryName[path], ".tmp." <> r}]]]];
+(* 書けなかったときの Failure。最終名か一時ファイルのパスが上限を超えていれば、理由に長さを入れる (書く前には断らない) *)
+iNBXWriteFail[path_, msg_String] := If[StringQ[path] && Max[StringLength[path], StringLength[iNBXTmpPathFor[path]]] >= 260,
+  iNBXFail["WriteFailed", msg <> "保存先のパスが長すぎます (" <> ToString[StringLength[path]] <> " 字。Windows の上限は 259 字)。",
+    <|"Reason" -> "PathTooLong", "PathLength" -> StringLength[path]|>],
+  iNBXFail["WriteFailed", msg]];
+
 (* 一時ファイル (同じフォルダ) → 読み直して一致 → 改名 *)
 iNBXWriteBytes[path_String, bytes_ByteArray] := Module[{tmp, s, ok},
   If[! iNBXEnsureDir[DirectoryName[path]], Return[$Failed]];
-  tmp = path <> ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8];
+  tmp = iNBXTmpPathFor[path];
   s = Quiet @ Check[OpenWrite[tmp, BinaryFormat -> True], $Failed];
   If[Head[s] =!= OutputStream, Return[$Failed]];
   Quiet @ BinaryWrite[s, bytes];
@@ -288,7 +301,7 @@ SourceVaultNBIndexNoteNotebook[path_String, OptionsPattern[]] := Module[{abs = E
   key = iNBXNotebookKey[abs];
   If[st === None,
     db = iNBXI0Put[old, abs, None, None];
-    If[db =!= old && iNBXI0Save[db] === $Failed, Return[iNBXFail["WriteFailed", "索引 I0 を書けませんでした。"]]];
+    If[db =!= old && iNBXI0Save[db] === $Failed, Return[iNBXWriteFail[iNBXI0File[], "索引 I0 を書けませんでした。"]]];
     Return[<|"Status" -> "Removed", "Path" -> abs, "Key" -> key, "Count" -> 0, "Skipped" -> 0, "DuplicateUUIDs" -> {}|>]];
   If[TrueQ[OptionValue["IfChanged"]] && Lookup[old["Seen"], iNBXNormPath[abs], None] === st,
     Return[<|"Status" -> "Unchanged", "Path" -> abs, "Key" -> key,
@@ -298,7 +311,7 @@ SourceVaultNBIndexNoteNotebook[path_String, OptionsPattern[]] := Module[{abs = E
   one = iNBXScanOne[abs];
   If[FailureQ[one], Return[one]];
   db = iNBXI0Put[old, abs, st, one["Rec"]];
-  If[db =!= old && iNBXI0Save[db] === $Failed, Return[iNBXFail["WriteFailed", "索引 I0 を書けませんでした。"]]];
+  If[db =!= old && iNBXI0Save[db] === $Failed, Return[iNBXWriteFail[iNBXI0File[], "索引 I0 を書けませんでした。"]]];
   <|"Status" -> "OK", "Path" -> abs, "Key" -> key, "Count" -> If[AssociationQ[one["Rec"]], Length[one["Rec"]["Cells"]], 0],
     "Skipped" -> one["Skipped"], "DuplicateUUIDs" -> one["DuplicateUUIDs"]|>];
 SourceVaultNBIndexNoteNotebook[___] := iNBXFail["BadArguments", "SourceVaultNBIndexNoteNotebook[path] の形で渡してください。"];
@@ -345,7 +358,7 @@ SourceVaultNBIndexScan[roots : {__String}, OptionsPattern[]] := Module[
         db["Notebooks"] = Select[db["Notebooks"], ! MemberQ[gone, Lookup[#, "NormPath", ""]] &]]]], dirs];
   (* フォルダ全体を読み終えた時刻 (読めなかったファイルがあれば付けない) *)
   If[complete && failed === {}, Scan[Function[dir, db["FullScans"] = Append[db["FullScans"], iNBXNormPath[dir] -> iNBXIso[]]], dirs]];
-  If[iNBXI0Save[db] === $Failed, Return[iNBXFail["WriteFailed", "索引 I0 を書けませんでした。"]]];
+  If[iNBXI0Save[db] === $Failed, Return[iNBXWriteFail[iNBXI0File[], "索引 I0 を書けませんでした。"]]];
   (* 読めなかったファイルのパスを返す。どのノートブックか確かめられないので、いちばん厳しい PL で記録する *)
   If[failed =!= {}, iNBXNotePrivacy[1.]];
   <|"Status" -> "OK", "Complete" -> complete, "Files" -> Length[files], "Scanned" -> scanned, "Unchanged" -> Length[files] - Length[pending],
@@ -532,7 +545,7 @@ SourceVaultNBIndexWriteShard[plain_Cell, ph_Cell, OptionsPattern[]] := Module[
     "PL" -> pl, "PLProvenance" -> "Derived", "ClassId" -> "NBIndexShard", "MediaType" -> "application/json"];
   If[! AssociationQ[enc], Return[If[FailureQ[enc], enc, iNBXFail["EncodeFailed", "断片を暗号化できませんでした。断片は書きません。"]]]];
   file = iNBXShardFile[name];
-  If[iNBXWriteBytes[file, enc["Bytes"]] === $Failed, Return[iNBXFail["WriteFailed", "断片のファイルを書けませんでした。"]]];
+  If[iNBXWriteBytes[file, enc["Bytes"]] === $Failed, Return[iNBXWriteFail[file, "断片のファイルを書けませんでした。"]]];
   (* 索引がメモリに開いていれば、そこにも入れる (同じ期間のうちに引けるように。期間が切れれば一緒に捨てられる) *)
   If[AssociationQ[$iNBXOpen] && ! iNBXOpenExpiredQ[],
     $iNBXOpen["Docs"] = iNBXAddDoc[$iNBXOpen["Docs"], doc];
@@ -636,7 +649,7 @@ iNBXWriteSegment[docs_List] := Module[{name, bytes, enc, file, back, ver, man},
     "MediaType" -> "application/json"];
   If[! AssociationQ[enc], Return[If[FailureQ[enc], enc, iNBXFail["EncodeFailed", "区画を暗号化できませんでした。"]]]];
   file = iNBXSegmentFile[name];
-  If[iNBXWriteBytes[file, enc["Bytes"]] === $Failed, Return[iNBXFail["WriteFailed", "区画のファイルを書けませんでした。"]]];
+  If[iNBXWriteBytes[file, enc["Bytes"]] === $Failed, Return[iNBXWriteFail[file, "区画のファイルを書けませんでした。"]]];
   (* 書いたファイルを読み直し、MAC と論理パスを確かめる *)
   back = iNBXReadBytes[file];
   ver = If[ByteArrayQ[back], SourceVault`SourceVaultAtRestVerifyBytes[back, $iNBXGroup <> "/segments/" <> name], $Failed];
@@ -644,7 +657,7 @@ iNBXWriteSegment[docs_List] := Module[{name, bytes, enc, file, back, ver, man},
     Quiet @ DeleteFile[file]; Return[iNBXFail["VerifyFailed", "書いた区画を確かめられませんでした。何も消していません。"]]];
   man = iNBXJSONBytes[<|"V" -> 1, "Name" -> name, "Members" -> (iNBXDocKey /@ docs), "CreatedAt" -> iNBXIso[]|>];
   If[! ByteArrayQ[man] || iNBXWriteBytes[iNBXManifestFile[name], man] === $Failed,
-    Quiet @ DeleteFile[file]; Return[iNBXFail["WriteFailed", "区画の一覧を書けませんでした。何も消していません。"]]];
+    Quiet @ DeleteFile[file]; Return[iNBXWriteFail[iNBXManifestFile[name], "区画の一覧を書けませんでした。何も消していません。"]]];
   name];
 
 iNBXLiveNames[] := AssociationMap[True &, Lookup[iNBXI0Rows[], "Name", {}]];

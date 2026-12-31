@@ -241,7 +241,10 @@ SourceVaultAtRestClassInfo[classId_String] := Module[{e = Lookup[$SourceVaultCla
       <|"ClassId" -> classId, "Registered" -> False, "PL" -> 1.0, "Provenance" -> "Unknown",
         "KeyGroup" -> Missing["Unclassified"], "Tier" -> 1|>]];
 
-SourceVaultAtRestTier[pl_?NumericQ, al_?NumericQ] := Which[pl >= 0.95, 1, pl <= al, 3, True, 2];
+(* 段の決め方 (2026-12-29 に、ファイルとセルで 1 つの式にそろえた。セルの側は nbenc の iNBETier で、これを呼ぶだけ):
+   PL 0.95 以上は段 1。PL が保管先の AccessLevel を少しでも超えれば段 2。端数は丸めず、許容差も置かない (迷ったら厳しい側)。
+   ちょうど同じなら段 3 (文書 16 の 11.43 節の所有者の決定) *)
+SourceVaultAtRestTier[pl_?NumericQ, al_?NumericQ] := Which[N[pl] >= 0.95, 1, N[pl] <= N[al], 3, True, 2];
 
 (* ------------------------------------------------------------
    保管先と AccessLevel
@@ -364,10 +367,24 @@ iATDeleteRetry[p_String] := Module[{i = 0},
     If[FileExistsQ[p], i++; Pause[0.25]]];
   ! FileExistsQ[p]];
 
+(* 一時ファイルのパス (2026-12-29、nbenc の iNBETmpPathFor と同じ考え方): ふだんは <パス>.tmp.<8 桁>。それが Windows のパスの上限
+   (ファイル 259 字・フォルダ 247 字。2026-12-29 に実測) に近いときは、同じフォルダの短い名前 .tmp.<6 桁> にする (11 字なので、
+   作れるフォルダなら必ず 259 字に収まる)。短い名前もファイル名に ".tmp." を含むので、残骸として数えられ、一覧や移行の対象にはならない *)
+$iATMaxTmpPathLength = 255;
+iATTmpPathFor[path_String] := With[{t = path <> ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]},
+  If[StringLength[t] <= $iATMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path], ".tmp." <> IntegerString[RandomInteger[{0, 36^6 - 1}], 36, 6]}]]];
+(* 書けなかった後で、理由がパスの長さかを見る。長いパスを扱える環境もあるので、書く前に長さだけで断ることはしない *)
+iATPathTooLongQ[path_String] := StringLength[path] > 259 || StringLength[StringTrim[DirectoryName[path], "\\"]] > 247;
+iATWriteFail[path_String, tag_String, msg_String] := If[iATPathTooLongQ[path],
+  iATFail["AtRestPathTooLong", "暗号文のパスが長すぎて書けませんでした (" <> ToString[StringLength[path]] <>
+    " 字。Windows の上限は、ふつうファイル 259 字・フォルダ 247 字)。元のファイルはそのままです。平文では書きません。", <|"PathLength" -> StringLength[path]|>],
+  iATFail[tag, msg]];
+
 (* 一時ファイル (同じフォルダ) → 読み直して一致 → 改名。中身は呼び出し側の責任 (台帳・SVEF は暗号文か公開情報だけ)。 *)
 iATAtomicWrite[path_String, bytes_ByteArray] := Module[{tmp, back},
   iATEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8];
+  tmp = iATTmpPathFor[path];
   If[iATWriteBytesFile[tmp, bytes] === $Failed, Return[$Failed]];
   back = Quiet @ Check[iATReadFile[tmp], $Failed];
   If[back =!= bytes, Quiet @ DeleteFile[tmp]; Return[$Failed]];
@@ -1123,11 +1140,34 @@ iATSessionProbeReal[] := Module[{lk, sl, t},
     "LastSleepAt" -> If[t === {}, Missing[], iATUtcToAbs[First[t]]]|>];
 iATSessionProbe[] := If[NBAccess`$NBCredentialBackend === "Memory" && $iATSessionProbe =!= Automatic, $iATSessionProbe[], iATSessionProbeReal[]];
 
-iATLeaseClose[reason_String] := (
-  If[AssociationQ[$iATLease],
+(* 先に鍵を捨ててから記録する (2026-12-29: 後始末のタスクが途中に割り込んでも、記録が 2 行にならない)。タスクは最後に外す *)
+iATLeaseClose[reason_String] := With[{l = $iATLease},
+  $iATLease = None;
+  If[AssociationQ[l],
     iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Closed", "Reason" -> reason, "Machine" -> iATMachine[],
-      "OpenedAt" -> $iATLease["OpenedAtUTC"], "Method" -> $iATLease["Method"], "Reads" -> $iATLease["Reads"]|>]];
-  $iATLease = None);
+      "OpenedAt" -> l["OpenedAtUTC"], "Method" -> l["Method"], "Reads" -> l["Reads"]|>]];
+  iATLeaseSweepTaskRemove[];
+  $iATLease];
+(* 期限の判定 (2026-12-29 に 1 か所にまとめた): 期限が来ていれば閉じる理由、まだなら None。時刻だけを見る *)
+iATLeaseExpiry[l_Association, now_?NumericQ] := Which[
+  ! TrueQ[now - l["OpenedAt"] < l["MaxSeconds"]], "MaxReached",
+  ! TrueQ[now - l["LastUse"] < l["IdleSeconds"]], "Idle",
+  True, None];
+(* 後始末 (2026-12-29): 期限の来た解錠を、次に読むのを待たずに閉じて、組の秘密鍵をメモリに残さない。見るのは時刻だけで、
+   画面ロック・スリープは確かめない (RunProcess を割り込みで走らせない)。セルや窓には触れない (閉じたときに自分のタスクを
+   TaskRemove で外すだけ。nbenc の iNBEDisarmSweep と同じ)。閉じた理由か None を返す *)
+iATLeaseSweep[] := With[{l = $iATLease}, If[AssociationQ[l],
+  With[{why = iATLeaseExpiry[l, AbsoluteTime[]]}, If[why =!= None, iATLeaseClose[why]]; why], None]];
+If[! ValueQ[$iATLeaseSweepTask], $iATLeaseSweepTask = None];
+$iATLeaseSweepSeconds = 60;
+iATLeaseSweepTaskRemove[] := With[{t = $iATLeaseSweepTask},
+  $iATLeaseSweepTask = None;
+  If[t =!= None, Quiet @ Check[TaskRemove[t], Null]];];
+(* 解錠 1 回につきタスクは 1 つ。回数は、解錠の最長時間 + 余裕 *)
+iATLeaseSweepTaskEnsure[maxSeconds_?NumericQ] := If[! iATEvalSeamQ[] && TrueQ[$Notebooks],
+  iATLeaseSweepTaskRemove[];
+  $iATLeaseSweepTask = With[{spec = {$iATLeaseSweepSeconds, Ceiling[maxSeconds/$iATLeaseSweepSeconds] + 3}},
+    Quiet @ Check[SessionSubmit[ScheduledTask[Quiet @ Check[iATLeaseSweep[], Null], spec]], None]]];
 iATLockedFail[g_String, tag_String] := iATFail[tag,
   "鍵の組 " <> g <> " (段 1) の暗号文を読むには解錠が要ります。FE のセルで評価すると、その場で解錠して読むかを尋ねます (Dynamic・既定の Button・裏のタスク・ClaudeEval が実行する提案コードの中からは尋ねられません)。まとまった作業では SourceVaultAtRestUnlock[] で解錠できます (最長 2 時間、使わない 30 分で終わります)。",
   <|"KeyGroup" -> g|>];
@@ -1163,12 +1203,14 @@ SourceVaultAtRestRefusalsSince[___] := iATFail["BadArguments", "SourceVaultAtRes
 (* 読むときの鍵: まず SourceVaultAtRestUnlock[] の解錠、無ければ読むときの問い合わせ (下の節) *)
 iATLeaseKey[g_String, v_Integer, header_ : <||>] := With[{k = iATBroadLeaseKey[g, v]},
   If[Head[k] === PrivateKey, k, iATReadUnlockKey[g, v, header, k]]];
-iATBroadLeaseKey[g_String, v_Integer] := Module[{l = $iATLease, now = AbsoluteTime[], pr, k},
+iATBroadLeaseKey[g_String, v_Integer] := Module[{l = $iATLease, now = AbsoluteTime[], pr, k, why},
   If[! AssociationQ[l], Return[iATLockedFail[g, "AtRestLocked"]]];
-  If[now - l["OpenedAt"] > l["MaxSeconds"], iATLeaseClose["MaxReached"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
-  If[now - l["LastUse"] > l["IdleSeconds"], iATLeaseClose["Idle"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
+  why = iATLeaseExpiry[l, now];
+  If[why =!= None, iATLeaseClose[why]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
   If[now - l["LastProbeAt"] >= $iATLeaseProbeSeconds,
     pr = iATSessionProbe[];
+    (* 確かめている間に後始末のタスクが閉じていたら、その解錠は使わない *)
+    If[! AssociationQ[$iATLease], Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
     $iATLease["LastProbeAt"] = now;
     If[TrueQ[Lookup[pr, "Locked", False]], iATLeaseClose["ScreenLocked"]; Return[iATLockedFail[g, "AtRestLeaseExpired"]]];
     If[NumericQ[Lookup[pr, "LastSleepAt", Missing[]]] && pr["LastSleepAt"] > l["OpenedAt"],
@@ -1180,12 +1222,16 @@ iATBroadLeaseKey[g_String, v_Integer] := Module[{l = $iATLease, now = AbsoluteTi
   $iATLease["LastUse"] = now;
   $iATLease["Reads"] = Append[$iATLease["Reads"], g -> Lookup[$iATLease["Reads"], g, 0] + 1];
   k];
-iATLeaseInfo[] := Append[If[AssociationQ[$iATLease],
-  With[{l = $iATLease, now = AbsoluteTime[]},
-    <|"Open" -> True, "Groups" -> l["Groups"], "Method" -> l["Method"], "KeyName" -> l["KeyName"], "OpenedAt" -> l["OpenedAtUTC"],
-      "ExpiresInSeconds" -> Max[0, Round[l["OpenedAt"] + l["MaxSeconds"] - now]],
-      "IdleExpiresInSeconds" -> Max[0, Round[l["LastUse"] + l["IdleSeconds"] - now]], "Reads" -> l["Reads"]|>],
-  <|"Open" -> False|>], "ReadUnlocks" -> iATReadUnlockInfo[]];
+(* 期限が来ていれば、ここで閉じて Open -> False を返す (2026-12-29)。残りは切り上げなので、開いている間は必ず 1 以上。
+   見ただけでは "LastUse" を変えない。画面ロック・スリープはここでは確かめない (読むときに確かめる) *)
+iATLeaseInfo[] := Append[With[{l = $iATLease, now = AbsoluteTime[]},
+  With[{why = If[AssociationQ[l], iATLeaseExpiry[l, now], None]},
+    If[why =!= None, iATLeaseClose[why]];
+    If[AssociationQ[l] && why === None,
+      <|"Open" -> True, "Groups" -> l["Groups"], "Method" -> l["Method"], "KeyName" -> l["KeyName"], "OpenedAt" -> l["OpenedAtUTC"],
+        "ExpiresInSeconds" -> Ceiling[l["MaxSeconds"] - (now - l["OpenedAt"])],
+        "IdleExpiresInSeconds" -> Ceiling[l["IdleSeconds"] - (now - l["LastUse"])], "Reads" -> l["Reads"]|>,
+      <|"Open" -> False|>]]], "ReadUnlocks" -> iATReadUnlockInfo[]];
 
 (* PRF で守る版 (今の版と退役した版) を持つ組 → {{組, 鍵の組の版の項目}..} *)
 iATV2Versions[ring_Association, groups_List] := Flatten[Function[g,
@@ -1231,6 +1277,7 @@ SourceVaultAtRestUnlock[OptionsPattern[]] := Module[
   $iATLease = <|"Keys" -> keys, "OpenedAt" -> AbsoluteTime[], "OpenedAtUTC" -> iATNowIso[], "LastUse" -> AbsoluteTime[],
     "LastProbeAt" -> AbsoluteTime[], "MaxSeconds" -> mx, "IdleSeconds" -> idle, "Method" -> method, "KeyName" -> keyName,
     "Groups" -> Union[First /@ Keys[keys]], "Reads" -> <||>|>;
+  iATLeaseSweepTaskEnsure[mx];
   iATJournal[iATUnlockLog[], <|"At" -> iATNowIso[], "Event" -> "Opened", "Method" -> method, "Key" -> keyName, "Machine" -> iATMachine[],
     "Groups" -> $iATLease["Groups"], "Versions" -> Length[keys], "MaxSeconds" -> mx, "IdleSeconds" -> idle, "MacKeysImported" -> Length[imported]|>];
   <|"Status" -> "Unlocked", "Groups" -> $iATLease["Groups"], "Versions" -> Length[keys], "Method" -> method, "KeyName" -> keyName,
@@ -1808,8 +1855,8 @@ SourceVaultAtRestWriteBytes[path_String, bytes_ByteArray, classId_String, Option
           With[{b = iATEncodeSVEF[bytes, h0, refs["Enc"], refs["Mac"]]}, If[FailureQ[b], b, <|"Bytes" -> b, "DEK" -> None|>]]]];
       If[FailureQ[enc], Return[enc, Module]];
       iATEnsureDir[DirectoryName[target]];
-      tmp = target <> ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8];
-      If[iATWriteBytesFile[tmp, enc["Bytes"]] === $Failed, Return[iATFail["AtRestWriteFailed", "一時ファイルを書けませんでした。"], Module]];
+      tmp = iATTmpPathFor[target];
+      If[iATWriteBytesFile[tmp, enc["Bytes"]] === $Failed, Return[iATWriteFail[target, "AtRestWriteFailed", "一時ファイルを書けませんでした。"], Module]];
       back = Quiet @ Check[iATReadFile[tmp], $Failed];
       dec = If[Head[back] === ByteArray, iATDecodeSVEF[back, st["LogicalPath"], True, enc["DEK"]], $Failed];
       If[! AssociationQ[dec] || dec["Bytes"] =!= bytes,
@@ -1817,7 +1864,8 @@ SourceVaultAtRestWriteBytes[path_String, bytes_ByteArray, classId_String, Option
         Return[iATFail["AtRestVerifyFailed", "書いた暗号文を読み直して検証できませんでした。元のファイルはそのままです。"], Module]];
       If[! iATRenameRetry[tmp, target],
         Quiet @ DeleteFile[tmp];
-        Return[iATFail["AtRestRenameFailed", "暗号文を置き換えられませんでした。元のファイルはそのままです。"], Module]];
+        (* 短い一時ファイルは書けても、最終名が上限を超えていればここで断られる *)
+        Return[iATWriteFail[target, "AtRestRenameFailed", "暗号文を置き換えられませんでした。元のファイルはそのままです。"], Module]];
       If[TrueQ[OptionValue["DeletePlaintext"]] && FileExistsQ[path], Quiet @ DeleteFile[path]];
       <|"Status" -> "Encrypted", "Tier" -> tier, "KeyGroup" -> group, "KeyVersion" -> gs["Version"], "Scheme" -> gs["Scheme"],
         "Bytes" -> Length[bytes], "PlaintextRemains" -> FileExistsQ[path]|>]]];
@@ -1889,7 +1937,7 @@ $iATBatchPurposes = <|
 
 (* 2 時間の解錠に、組の鍵が今入っているか (期限は見るが、閉じたり使った数を足したりはしない) *)
 iATBroadLeaseHasQ[g_String] := With[{l = $iATLease, now = AbsoluteTime[]},
-  AssociationQ[l] && now - l["OpenedAt"] <= l["MaxSeconds"] && now - l["LastUse"] <= l["IdleSeconds"] &&
+  AssociationQ[l] && iATLeaseExpiry[l, now] === None &&
     MemberQ[First /@ Keys[l["Keys"]], g]];
 iATBroadLeaseHasQ[___] := False;
 

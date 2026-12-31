@@ -24,7 +24,7 @@ PRF で守る版 (SVEF v2、Scheme "svef2")
 - 読むには解錠が要る。組の秘密鍵は FE のカーネルのメモリにだけ置く。service や -script のカーネルには渡さない (委任はしない)。
 
 解錠の 2 つの道
-- まとまった解錠 `SourceVaultAtRestUnlock[]`: 最長 7200 秒、使わない 1800 秒で終わる。
+- まとまった解錠 `SourceVaultAtRestUnlock[]`: 最長 7200 秒、使わない 1800 秒で終わる。期限が来た解錠は、次に読むのを待たず、60 秒ごとの後始末のタスク (FE のみ) が閉じてメモリの秘密鍵を消す (時刻だけを見る。画面ロック・スリープの確認は読むときに行う)。
 - 読むときの問い合わせ: 解錠していない組の v2 の暗号文を FE の通常の評価で読むと、「この組を、この評価の間だけ解錠して読むか」を尋ねる。進めると PIN + タッチでその組の鍵だけをほどく。有効なのは今の評価 (In の番号) の中だけで、使わない 60 秒・最長 600 秒で閉じる。割り込みの評価 (Dynamic、既定の Button、ScheduledTask、LLM の tick) や FE の無いカーネルでは尋ねず、AtRestLocked / AtRestLeaseExpired になる。取消の後は、同じ評価の中では同じ組を尋ねない (AtRestDeclined)。
 - 尋ねられるかは `SourceVaultAtRestCanAskQ[]` で調べる。Method -> "Queued" の Button のように In の番号が進まない評価は `SourceVaultAtRestWithReadScope` で区切る。
 - どちらも画面ロックとスリープを 120 秒に 1 回まで確かめ、見つけたら終わる。開閉は LocalState/atrest/unlock.jsonl に記録する。
@@ -174,7 +174,7 @@ Store は PrivateVault / WebReports / LocalState / Unknown。Unknown は AccessL
 - "Recovery": KeyId, CreatedAt, CreatedOn, DrillPassedAt, DrillPassedOn, Replaced (作り直しの回数), ReplacedWithoutOldPaper (古い紙なしの回数)。無ければ "Missing"
 - "KeyGroups": 鍵の組ごとに Tier, InKeyring, KeyVersion, Scheme ("svef1" | "svef2"), RetiredVersions, RetiredSharedKeysOnThisMachine (鍵ストアに残る退役した v1 の鍵の数), KeysOnThisMachine, Assurance, Ready, Enforced
 - "AssuranceNote": 段 1 の鍵が暫定で SystemCredential にある場合、または退役した v1 の鍵がこの機に残る場合の注意。どちらでもなければ None
-- "Lease": `<|"Open" -> True, "Groups", "Method", "KeyName", "OpenedAt", "ExpiresInSeconds", "IdleExpiresInSeconds", "Reads", "ReadUnlocks"|>`。閉じていれば `<|"Open" -> False, "ReadUnlocks"|>`。ReadUnlocks は読むときの解錠の一覧 (KeyGroup, OpenedAt, KeyName, Reads, Versions, IdleExpiresInSeconds)
+- "Lease": `<|"Open" -> True, "Groups", "Method", "KeyName", "OpenedAt", "ExpiresInSeconds", "IdleExpiresInSeconds", "Reads", "ReadUnlocks"|>`。閉じていれば `<|"Open" -> False, "ReadUnlocks"|>`。期限が来ていればここで閉じて Open -> False を返す。残りの秒数は切り上げで、開いている間は 1 以上。見ただけでは使わない時間は延びない。ReadUnlocks は読むときの解錠の一覧 (KeyGroup, OpenedAt, KeyName, Reads, Versions, IdleExpiresInSeconds)
 - "EnforcedGroups": 台帳の強制の組
 - "EnforcedInThisKernel": `$SourceVaultAtRestEnforce`
 - "Maintenance": 作業のロックの情報 (Machine, StartedAt, OwnedByThisKernel) か None
@@ -234,7 +234,7 @@ NotAdded の Reason: `"OpenerNotARecipient"` (答えた鍵がその版の受取�
 例: `SourceVaultOwnerKeyEnroll["bio"]; SourceVaultAtRestAddOwnerKey["bio"]`
 
 ### SourceVaultAtRestUnlock[opts]
-PRF で守る鍵の組の暗号文を読めるように解錠する。タッチ + PIN を 1 回求め、組の秘密鍵 (今の版と退役した v2 の版) を FE のカーネルのメモリにだけ置く。前の解錠は置き換える。スリープ・画面ロックを見つけたら終わる。service には渡さない。FE 専用 (試験の Memory の鍵ストアを除く)。返すのは状態だけ。
+PRF で守る鍵の組の暗号文を読めるように解錠する。タッチ + PIN を 1 回求め、組の秘密鍵 (今の版と退役した v2 の版) を FE のカーネルのメモリにだけ置く。前の解錠は置き換える。スリープ・画面ロックを見つけたら終わる。期限が来たら 60 秒ごとの後始末のタスクが閉じる。service には渡さない。FE 専用 (試験の Memory の鍵ストアを除く)。返すのは状態だけ。
 → `<|"Status" -> "Unlocked", "Groups", "Versions" (数), "Method", "KeyName", "ExpiresInSeconds", "IdleSeconds", "NotOpened", "MacKeysImported"|>` | Failure
 Options: "Groups" -> Automatic (Automatic は v2 の版を持つ全部の組), "MaxSeconds" -> 7200 (上限 7200), "IdleSeconds" -> 1800 (上限 1800), "Method" -> "Key" ("Key" = セキュリティキー | "Paper" = 紙の回復キー), "Code" -> Automatic ("Paper" のときの回復キー。Automatic なら窓で入力)
 例: `SourceVaultAtRestUnlock["Groups" -> {"grades"}, "MaxSeconds" -> 1800]`

@@ -2272,7 +2272,18 @@ iSVDerivePromptRaw[spec_Association] :=
     "\:30ab\:30c6\:30b4\:30ea\:306f \:4f9d\:983c/\:78ba\:8a8d/\:5831\:544a/\:60c5\:5831/\:96d1\:52d9/\:3006\:5207 \:304b\:3089\:6700\:9069\:306a\:3082\:306e\:3092\:9078\:3076\:3002\n\n" <>
     "== \:51fa\:529b\:5f62\:5f0f ==\n\:4ee5\:4e0b\:306e5\:884c\:306e\:307f\:3092\:51fa\:529b\:3002\:4ed6\:306e\:30c6\:30ad\:30b9\:30c8\:306f\:4e00\:5207\:4e0d\:8981\:3002\n" <>
     "WORKREQUEST: <\:6570\:5024>\nPRIVACY: <\:6570\:5024>\nCATEGORY: <TaskRequest|AttendanceRequest|Confirmation|InfoProvision|Report|Notice|Other>\nDEADLINE: <YYYY-MM-DD[ HH:MM] \:307e\:305f\:306f NONE>\nSUMMARY: <\:8981\:7d04\:6587>\n\n[\:30e1\:30fc\:30eb]\n" <> fld <>
-    iSVMDPromptTrailer[spec]];
+    iSVMDPromptTrailer[spec] <> iSVMDGroundingRetryHint[spec]];
+
+(* 2026-12-27: the retry after an ungrounded answer says what was wrong. The same prompt gave the same kind of answer: a
+   mail written only in English gets a Japanese summary, and when that summary names nothing in the original spelling
+   the check (iSVMDGroundingCheck) finds no common word, so a correct summary was rejected on every attempt and the mail
+   stayed blank (6 mails of 2026-12, all without Japanese text). The check itself is as before. Only the retries of
+   SourceVaultMailInferDerived set the key "_groundingRetry"; the first prompt is unchanged. *)
+iSVMDGroundingRetryHint[spec_Association] :=
+  If[! TrueQ[Lookup[spec, "_groundingRetry", False]], "",
+    "\n[\:3084\:308a\:76f4\:3057] \:524d\:56de\:306e SUMMARY \:306b\:306f\:3001\:4e0a\:306e[\:30e1\:30fc\:30eb]\:306b\:51fa\:3066\:304f\:308b\:8a9e\:304c\:898b\:3064\:304b\:3089\:306a\:304b\:3063\:305f\:3002SUMMARY \:306f\:65e5\:672c\:8a9e\:3067\:66f8\:304d\:3001" <>
+      "\:4e0a\:306e[\:30e1\:30fc\:30eb]\:306e\:4ef6\:540d\:30fb\:5dee\:51fa\:4eba\:30fb\:672c\:6587\:306b\:3042\:308b\:56fa\:6709\:540d\:8a5e(\:7d44\:7e54\:30fb\:4f1a\:8b70\:30fb\:88fd\:54c1\:30fb\:30b5\:30fc\:30d3\:30b9\:30fb\:4eba\:306e\:540d\:524d\:306a\:3069)\:3092\:3001" <>
+      "\:30ab\:30bf\:30ab\:30ca\:3084\:65e5\:672c\:8a9e\:306b\:76f4\:3055\:305a\:539f\:6587\:306e\:7db4\:308a\:306e\:307e\:307e 1 \:3064\:4ee5\:4e0a\:5165\:308c\:3088\:3002[\:30e1\:30fc\:30eb]\:306b\:66f8\:304b\:308c\:3066\:3044\:306a\:3044\:3053\:3068\:306f\:66f8\:304f\:306a\:30025 \:884c\:306e\:5f62\:5f0f\:306f\:540c\:3058\:3002\n"];
 
 (* re-anchoring trailer (2026-08-19): with the llama.cpp ROCm backend the local server
    answered from the state of the previous request; a closing line restating THIS mail's
@@ -2509,7 +2520,7 @@ SourceVaultMailInferDerived[mailspec_Association] :=
        in UngroundedOutput. $SourceVaultMailInferMaxAttempts calls in total. *)
     rejected = {parsed["Summary"]};
     Do[
-      parsed2 = iSVMDInferOnce[mailspec];
+      parsed2 = iSVMDInferOnce[Append[mailspec, "_groundingRetry" -> True]];
       If[MissingQ[parsed2],
         Return[<|"Status" -> "Error", "Reason" -> "UngroundedOutput", "Grounding" -> gc,
           "Rejected" -> rejected, "Attempts" -> k - 1|>, Module]];

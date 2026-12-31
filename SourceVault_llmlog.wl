@@ -150,12 +150,20 @@ iSVLLJSONSafe[expr_] := expr /. {
   None -> Null,
   _Missing -> Null};
 
+(* 一時ファイルのパス (2026-12-29、atrest の iATTmpPathFor と同じ考え方): ふだんは <パス><tail> (tail は .tmp.<pid> など)。
+   それが Windows のパスの上限 (ファイル 259 字) に近い 255 字を超えるときだけ、同じフォルダの短い名前 .tmp.<8 桁> にする。
+   短い名前は .json / .jsonl で終わらないので、要約・ダイジェスト・ミラーの一覧には載らない *)
+$iSVLLMaxTmpPathLength = 255;
+iSVLLTmpPathFor[path_String, tail_String] := With[{t = path <> tail},
+  If[StringLength[t] <= $iSVLLMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path], ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]}]]];
+
 (* atomic overwrite JSON (UTF-8 bytes; 二重 encode しない) *)
 iSVLLPutJSON[path_String, expr_] := Module[{bytes, tmp, strm},
   bytes = Quiet @ Check[ExportByteArray[iSVLLJSONSafe[expr], "RawJSON"], $Failed];
   If[! ByteArrayQ[bytes], Return[$Failed]];
   iSVLLEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 6];
+  tmp = iSVLLTmpPathFor[path, ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 6]];
   (* 過去の打ち切りで path に残った stray stream を先に解放 (開いたハンドルは
      RenameFile 置換や Dropbox 同期を阻害する) *)
   If[Length[DownValues[SourceVault`SourceVaultReleaseFileStreams]] > 0,
@@ -638,7 +646,7 @@ iSVLLCopyFile[src_String, dst_String] := Module[{ba, tmp, strm},
   ba = Quiet @ Check[ReadByteArray[src], $Failed];
   If[! ByteArrayQ[ba], Return[$Failed]];
   iSVLLEnsureDir[DirectoryName[dst]];
-  tmp = dst <> ".tmp." <> ToString[$ProcessID];
+  tmp = iSVLLTmpPathFor[dst, ".tmp." <> ToString[$ProcessID]];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   WithCleanup[BinaryWrite[strm, ba], Quiet @ Close[strm]];

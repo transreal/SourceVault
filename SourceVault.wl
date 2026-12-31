@@ -16897,7 +16897,18 @@ With[{svDir = Quiet @ Check[DirectoryName[$InputFileName], ""]},
        (* 04 v0.4 (定型業務) の最初の増分 + 文書 15 (メール起点の作業項目、2026-11-16): 系列の検出・作業項目の状態・
           所有者の判断の台帳。maildb / mailagenda / todo / core (主体) / privacy / NBAccess (承認 head) に弱結合なので最後でよい。
           seriesview は View (提案タスクの一覧・系列の候補)。 *)
-       "SourceVault_series.wl", "SourceVault_seriesview.wl"}]]];
+       "SourceVault_series.wl", "SourceVault_seriesview.wl",
+       (* the KG (統合知識グラフ、設計 統合知識グラフ_theKG_20261226 の 03 v0.1、2026-12-28 P1): 既存の索引・KG・メール・
+          oops・作業ノートを、元のストアを書き換えずに 1 つの projection (段 c / 段 l) にまとめる。adapter は各ストアに
+          弱結合 (定義の有無を見て呼ぶ) なので最後でよい。読み込みでは何も構築しない・何も書かない。
+          順は thekg (保管・構築) → thekgadapters (組み込みの adapter 7 つ) → thekgengine (検索・関連・現在地・候補)。
+          service の読込一覧には入れない。 *)
+       "SourceVault_thekg.wl", "SourceVault_thekgadapters.wl", "SourceVault_thekgengine.wl",
+       (* the KG の補助 View (03 v0.1 の 15.1・16・17.2、P2 前半)。FE 専用。core の 3 本の後 *)
+       "SourceVault_thekgview.wl",
+       (* the KG の補助 View のチャット欄 (03 v0.1 の 18 節、1 回目 = ローカルの LLM だけ、2026-12-30)。公開の名前は無い。View の後に読み、
+          View の口の表に欄の行・答えの区画・PL を渡す。外すには、この 1 語を消す (View は前のまま動く)。 *)
+       "SourceVault_thekgchat.wl"}]]];
 
 (* ============================================================
    mining 本番フック結線: maildb / mining が両方ロードされた後に、mining が

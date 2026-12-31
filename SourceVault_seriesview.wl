@@ -888,9 +888,12 @@ iSVSPOpen[key_String] := With[{t = iSVSPTitle[key]},
    Without claudecode, or without a license seat, the heavy steps are NOT run here: the line says so, the list opens.
    Pressed again while its job runs: the window comes to the front, nothing is started or computed again. *)
 $iSVSPNewMailLimit = 30;
-(* summaries: the mails of today and this many days back that have none (the saved prompt says one day; the day is
-   worked out in the separate process, when the step runs). Not a number: every mail of the month without a summary *)
-$iSVSPNewMailSummaryDays = 1;
+(* summaries: not a number (None) = every mail without a summary in the months the job has loaded (the newest month and
+   the months the fetch touched). A number = only the mails of today and that many days back.
+   2026-12-27: was 1. The fetch takes the last 14 days, so a mail that arrived after one press and more than a day before
+   the next one was stored but never summarized, by any later press (49 mails, 2026-12-17 to 12-25). The job saves every
+   3 mails and stops at its deadline; the next press goes on with the rest. *)
+$iSVSPNewMailSummaryDays = None;
 $iSVSPNewMailDeadline = 3600;
 $iSVSPOkColor = RGBColor[0.15, 0.45, 0.3];
 $iSVSPWarnColor = RGBColor[0.8, 0.4, 0];

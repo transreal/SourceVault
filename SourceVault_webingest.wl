@@ -681,12 +681,20 @@ iWebEnsureDir[_] := $Failed;
 iWebLocalStateDir[] := Module[{ls = SourceVault`SourceVaultRoot["LocalState"]},
   If[StringQ[ls], ls, $Failed]];
 
+(* 一時ファイルのパス (2026-12-29、atrest の iATTmpPathFor と同じ考え方): ふだんは <パス>.tmp.<pid>.<6 桁>。
+   それが Windows のパスの上限 (ファイル 259 字) に近い 255 字を超えるときだけ、同じフォルダの短い名前 .tmp.<8 桁> にする。
+   短い名前は .json で終わらないので、ジョブなどの一覧には載らない *)
+$iWebMaxTmpPathLength = 255;
+iWebTmpPathFor[path_String] := With[{t = path <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 6]},
+  If[StringLength[t] <= $iWebMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path], ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]}]]];
+
 (* atomic overwrite JSON write (UTF-8 bytes; Windows でも二重 encode しない) *)
 iWebPutJSON[path_String, expr_] := Module[{bytes, tmp, strm},
   bytes = Quiet @ Check[ExportByteArray[iWebJSONSafe[expr], "RawJSON"], $Failed];
   If[! ByteArrayQ[bytes], Return[$Failed]];
   iWebEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 6];
+  tmp = iWebTmpPathFor[path];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   BinaryWrite[strm, bytes]; Close[strm];

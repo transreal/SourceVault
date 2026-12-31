@@ -446,11 +446,10 @@ iSVEGAtomicExportJSON[path_String, expr_] :=
   Module[{tmp = path <> ".svtmp", r},
     r = Quiet@Check[Export[tmp, expr, "RawJSON", "Compact" -> True], $Failed];
     If[r === $Failed, Quiet@DeleteFile[tmp]; Return[$Failed]];
-    Quiet@Check[
-      RenameFile[tmp, path, OverwriteTarget -> True],
-      (* 旧 WL 向けフォールバック *)
-      Quiet@Check[DeleteFile[path]; RenameFile[tmp, path], $Failed]];
-    If[FileExistsQ[path] && ! FileExistsQ[tmp], path, $Failed]];
+    (* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。改名が失敗しても元の内容が残る *)
+    If[StringQ[Quiet@RenameFile[tmp, path, OverwriteTarget -> True]],
+      path,
+      Quiet@DeleteFile[tmp]; $Failed]];
 
 (* PrivateVault 側への退避コピー (Eagle ライブラリ内は汚さない) *)
 iSVEGShadowBackup[path_String] :=

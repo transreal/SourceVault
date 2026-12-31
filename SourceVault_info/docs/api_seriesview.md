@@ -15,6 +15,7 @@ Context: `SourceVault``。SourceVault_series (https://github.com/transreal/Sourc
 - 一覧の行内ボタンに渡すオプションは "MBox", "Window", "MaxPrivacyLevel" のみ (注入されたメール一覧は渡さない)。系列・業務の確定/却下ボタンはオプションを渡さない。内容比較・ラベル更新ボタンは "MBox" のみ渡す。
 - 機密度: ビューは枠作成時のデータの PrivacyLevel で包む (0 以下なら包まない)。SourceVaultPrivateView があれば使い、なければ 0.5 以上で警告枠を出す。再描画で機密度が上がれば「機密 / Confidential」警告行を出す。判定できないときは 1.0 とする。
 - 描画用の計算では SeriesPrivate`$iSVSRNoExit = True を Block して core を呼ぶ。
+- 計算の種別 (iSVSVCompute): "Series" → SourceVaultSeriesDiscover、"Items" → <|"Open" -> SourceVaultMailTaskProposals["States" -> "Open"], "All" -> SourceVaultMailWorkItems["States" -> All]|>、"Businesses" → SourceVaultBusinessDiscover ("Ref" / "Match" は除く)、"Business" → SourceVaultBusinessInfo[ref, ...] ("Ref" は除く)。
 
 ## 公開関数
 ### SourceVaultMailTaskProposalsView[opts]
@@ -60,6 +61,7 @@ Options: Options[SourceVaultSeriesDiscover] を継承: "IncludeNotifications" ->
 列: 状態 / 業務 (件名の語、除く語、例) / 年度ごとの通数 (直近 3 年度 + それ以前) / 全体 (通数・件名の種類数) / 直近 / 操作。
 [業務として確定] で確定、[業務ではない] で以後の候補から外す (確定済みの行は [確定を取り消す])。[木を開く] で 1 つの業務の木を別窓で開く。
 Options: "Match" -> Automatic (一覧の計算には渡されない), "MaxCandidates" -> 30, "RecentDays" -> 120, および SourceVaultSeriesRelated 等と共通の "Mails", "Interactions", "Resolutions", "Events", "Todos", "OwnerEmails", "OrgEmails", "NotebookStatusFunction", "NotebookLinks", "Now", "Window", "MBox" (各 Automatic), "States" -> All, "MaxPrivacyLevel" -> 1.0
+(Options[SourceVaultBusinessView] = Join[{"Match" -> Automatic}, Options[SourceVaultBusinessDiscover]])
 
 ### SourceVaultBusinessView[nameOrId, opts]
 1 つの業務の木 (業務 → 年度 → 段階) を表示する。nameOrId は String。
@@ -89,12 +91,12 @@ recordId を省くと、ノートブックの状態セルの MailRecordId を使
 - 未保存: "Reason" -> "NotebookNotSaved" (+ "Hint")
 - メールへのリンクなし: "Reason" -> "NoMailLink" (+ "Hint": RecordId を第 2 引数に渡す)
 - 検索失敗: "Reason" -> "RelatedFilesFailed", "Result" -> 検索結果
-- 引数の形が合わない: "Reason" -> "expects [notebook] or [notebook, recordId_String]"
+- 引数の形が合わない: <|"Status" -> "Failed", "Reason" -> "expects [notebook] or [notebook, recordId_String]"|>
 Options: Options[SourceVaultSeriesRelatedFiles] を継承: "MaxPrevious" -> 6, "NotebookPath" -> Automatic (内部で nb のパスに上書きされ、渡しても除かれる), "OnWorkRoot" -> Automatic, "EagleRows" -> Automatic, "Mails", "Interactions", "Resolutions", "Events", "Todos", "OwnerEmails", "OrgEmails", "NotebookStatusFunction", "NotebookLinks", "Now", "Window", "MBox" (各 Automatic), "States" -> All, "MaxPrivacyLevel" -> 1.0。SourceVaultSeriesRelated が受けるオプションはそちらにも渡す。
 
 ### ShowRoutineWorkPalette[] → NotebookObject
 メールを起点にした定型業務の機能 (文書 15) を並べた浮動パレットを開く (ShowClaudePalette / ShowSystemDoctorPalette と同じ形)。
-既に開いていれば閉じて作り直す。WindowTitle "Routine Work", WindowSize {105, All}, WindowFloating -> True, WindowClickSelect -> False, Saveable -> False。位置は開いている "Claude Code" パレットの左隣・同じ高さ (間隔 4)。それが開いていないか FE がなければ WindowMargins -> {{Automatic, 113}, {Automatic, 4}}。メニューの パレット > Routine Work からも開ける。
+既に開いていれば閉じて作り直す。WindowTitle "Routine Work", WindowSize {105, All}, WindowFloating -> True, WindowClickSelect -> False, Saveable -> False。位置は開いている "Claude Code" パレットの左隣・同じ高さ (間隔 $iSVSPPaletteGap = 4)。それが開いていないか FE がなければ WindowMargins -> {{Automatic, 113}, {Automatic, 4}}。メニューの パレット > Routine Work からも開ける。
 ラベルは $Language が "Japanese" なら日本語、他は英語。パレットの項目:
 - 一覧: 提案タスク ("proposals")、予定 ("agenda", SourceVaultRoutineAgendaView)、系列の候補 ("series")、上位の業務 ("business")
 - 検索: 検索欄の付いた一覧を開くボタンを並べる節。いまは「論文・資料」("search:sources", SourceVaultSourcesView[]) の 1 つ。ボタンは $iSVSPSearch (SeriesViewPrivate) の 1 項目 = 1 個で、key -> <|"Label" -> {日, 英}, "Title" -> {日, 英}, "Color", "View" -> {"関数名", 引数..}, "Tip" -> {日, 英}|> を足すと、ボタン・窓・使い方の行が増える。
@@ -103,7 +105,7 @@ Options: Options[SourceVaultSeriesRelatedFiles] を継承: "MaxPrevious" -> 6, "
 - ノート: 関連を更新 (InputNotebook に SourceVaultSeriesRelatedFilesRefresh)
 - 比較 (ローカル): 比較更新 (SourceVaultSeriesEmbedRefresh[]) とラベル更新 (SourceVaultSeriesLabelRefresh["TimeLimit" -> 240])
 - 記録: 状態 ("status": 件数・系列と業務の判断・同報の件名・ローカルモデル・台帳・直近の操作 8 件・読み込んだコードがディスク上のコードと同じか)、台帳 ("ledger": SourceVaultMailWorkEvents を新しい順に最大 200 件)
-- 使い方 ("help": 関連関数の usage)
+- 使い方 ("help": $iSVSPHelpNames と $iSVSPSearch の View 関数の usage)
 パレット自身は計算せず (Dynamic・タイマーなし)、ボタンを押したときだけ計算する。一覧は別窓 (キーごとに 1 窓、WindowSize {1280, 780}) に開き、同じボタンをもう一度押すと窓を作り直す。窓は保存できない。
 ボタン実行時の挙動:
 - ClaudeCode`ClaudeHoldFrontEnd (claudecode が読み込まれている場合) で共有ポーリングを止める。
@@ -119,7 +121,7 @@ Options: Options[SourceVaultSeriesRelatedFiles] を継承: "MaxPrevious" -> 6, "
 - 業務: SourceVaultBusinessConfirm[name, "Match" -> m] / SourceVaultBusinessReject[name, "Match" -> m], SourceVaultBusinessRemoveMail[bizId, rid], 除く語は SourceVaultBusinessConfirm[bizId, "Exclude" -> words]
 
 ## 機密性の契約
-SourceVaultRegisterPrivacyContract があれば読み込み時に登録する (Sources {"mail"})。
+SourceVaultRegisterPrivacyContract があれば読み込み時に登録する (Sources {"mail"}, Module "SourceVault_seriesview.wl")。
 - SourceVaultMailTaskProposalsView, SourceVaultSeriesCandidatesView, SourceVaultBusinessView: Class "Private", Exit "View"
 - ShowRoutineWorkPalette, SourceVaultSeriesRelatedFilesRefresh: Class "Internal", Exit "None"
 
@@ -142,11 +144,19 @@ SourceVaultRegisterPrivacyContract があれば読み込み時に登録する (S
 
 ### $iSVSVLoadedAt / $iSVSVPackageDir
 型: Real / String | None
-読み込み時刻 (AbsoluteTime) / ソースのあるディレクトリ。状態ビューが「ディスク上のコードと同じか」の判定に使う。
+読み込み時刻 (AbsoluteTime) / ソースのあるディレクトリ ($InputFileName の親。なければ None)。状態ビューが「ディスク上のコードと同じか」の判定に使う。
 
 ### $iSVSPPalette / $iSVSPWindows
 型: NotebookObject | None / Association, 初期値: None / <||>
 開いているパレット / パレットが開いた窓 (キーごとに 1 窓)。
+
+### $iSVSPViews
+型: Association
+一覧キー ("proposals", "agenda", "series", "business", "mail-untracked", "mail-open", "status", "ledger", "help") → {日本語タイトル, 英語タイトル}。
+
+### $iSVSPSearch
+型: Association
+検索節のボタン定義 (key -> <|"Label", "Title", "Color", "View", "Tip"|>)。
 
 ### $iSVSPCreateWindow
 型: Automatic | Function, 初期値: Automatic
@@ -159,6 +169,10 @@ SourceVaultRegisterPrivacyContract があれば読み込み時に登録する (S
 ### $iSVSPBusyNb / $iSVSPInRun
 型: NotebookObject | None / True|False, 初期値: None / False
 表示中の計算中の窓 / パレットボタンの実行中フラグ。
+
+### $iSVSPBusyMail
+型: True|False
+計算中の窓に「新着後の最初の 1 回は構造の作り直しで数十秒かかる」旨を加えるか。
 
 ### $iSVSPRuns / $iSVSPBurst
 型: List, 初期値: {}
@@ -184,17 +198,25 @@ False なら実行記録はカーネル内のみ。
 型: Integer, 初期値: 4
 Claude Code パレットとの間隔。
 
+### $iSVSPWarnColor
+型: RGBColor, 初期値: RGBColor[0.8, 0.4, 0]
+警告表示の色。
+
 ### $iSVSPNewMailJobs
 型: Association, 初期値: <||>
-実行中の新着メールジョブを mbox_String → <|"StartedAt" -> AbsoluteTime, "JobID" -> id, ...|> で保持する。iSVSPNewMailRunningQ が参照し、ジョブ終了時の OnDone (iSVSPNewMailEnded) で該当エントリを KeyDrop する。
+実行中の新着メールジョブを mbox_String → <|"StartedAt" -> AbsoluteTime, "JobID" -> id, "Window" -> ...|> で保持する。iSVSPNewMailRunningQ が参照し、ジョブ終了時の OnDone (iSVSPNewMailEnded) で該当エントリを KeyDrop する。
 
 ### $iSVSPNewMailDeadline
 型: Real
-ジョブが実行中とみなす秒数の閾値。StartedAt からこの秒数以内なら実行中と判断する。
+ジョブが実行中とみなす秒数の閾値。StartedAt から (この秒数 + 60) 秒以内なら実行中と判断する。
+
+### $iSVSPNewMailSummaryDays / $iSVSPNewMailLimit
+型: Integer
+要約を付ける遡り日数 (0 以上の整数なら "DateFrom" -> DatePlus[Today, -日数] を SourceVaultMailAddSummaries に渡す。それ以外は絞らない) / 新着メール一覧窓の SourceVaultMailView "Limit"。
 
 ### $iSVSPNewMailLastNote
 型: Association | None, 初期値: None
-直前の新着メール送信結果のノート (<|"Ok", "Note", "Color", ...|>)。テスト用。
+直前の新着メール送信結果のノート (<|"Ok", "Note", "Color", ...|>。実行中の窓を前面に出したときは <|"Ok" -> True, "Shown" -> "RunningWindow"|>)。テスト用。
 
 ## 内部の表示ラベル
 - $iSVSVAction: Reply→返信, Notebook→ノート, Todo→Todo, Confirm→確認のみ

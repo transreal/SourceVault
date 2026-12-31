@@ -647,11 +647,13 @@ SourceVaultOwnerTicketAssurance::usage =
 
 SourceVaultOwnerTicketProvisional::usage =
   "SourceVaultOwnerTicketProvisional[] は、セキュリティキーを登録した後に「仮の承認」(確かさ SoftwareDialog) で使われ、\
-まだ追認していない判断の一覧を返す (Nonce・Action・ConsumedAtUTC・RatifyByUTC・Overdue)。この機の分だけ。";
+まだ追認していない判断の一覧を返す (Nonce・Action・ConsumedAtUTC・RatifyByUTC・Overdue)。この機の分だけ。\
+まだファイルに書けていない項目には \"Unsaved\" -> True が付く。記録のファイルを読めないとき・置き場が決まらないときは、{} でなく Failure を返す。";
 
 SourceVaultOwnerTicketRatify::usage =
   "SourceVaultOwnerTicketRatify[] は、仮の承認の一覧を窓に出し、セキュリティキーの署名 1 回でまとめて追認する。\
-FE 専用。追認するものが無ければ何もしない。NBAccess の承認対象。";
+FE 専用。追認するものが無ければ何もしない。NBAccess の承認対象。\
+追認の記録をファイルに書けなかったときは \"Status\" -> \"RatifiedNotSaved\" を返す (同じカーネルでもう一度評価すると、署名を求めずに書き直す)。一覧を読めないときは Failure を返す。";
 
 Begin["`Private`"];
 
@@ -722,9 +724,10 @@ iSVATAtomicExportWXF[path_String, expr_] :=
     If[iSVATEnsureDir[DirectoryName[path]] === $Failed, Return[$Failed]];
     Quiet @ Check[
       Export[tmp, expr, "WXF"];
-      If[FileExistsQ[path], DeleteFile[path]];
-      RenameFile[tmp, path];
-      path, $Failed]];
+      (* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。改名が失敗しても元の内容が残る *)
+      If[StringQ[Quiet @ RenameFile[tmp, path, OverwriteTarget -> True]],
+        path,
+        Quiet @ DeleteFile[tmp]; $Failed], $Failed]];
 
 (* ---- enums ---- *)
 
@@ -1065,23 +1068,78 @@ iSVOTConsumeCore[ticket_, bind_, action_, subject_, store_, requireBind_] := Mod
       If[TrueQ[v["Valid"]],
         If[iSVOTRecordConsumed[store, ticket["Nonce"]] === $Failed,
           <|"Consumed" -> False, "Reason" -> "StoreWriteFailed"|>,
-          Quiet @ iSVOTAfterConsume[ticket, v["Assurance"], store];
-          <|"Consumed" -> True, "Reason" -> "OK", "Assurance" -> v["Assurance"]|>],
+          (* 2026-12-29: 仮の承認の行を書けなかったときだけ "Warning" を足す。消費は済んでいるので Consumed は True のまま *)
+          With[{noted = Quiet @ iSVOTAfterConsume[ticket, v["Assurance"], store]},
+            Join[<|"Consumed" -> True, "Reason" -> "OK", "Assurance" -> v["Assurance"]|>,
+              If[noted === $Failed, <|"Warning" -> "ProvisionalNotSaved"|>, <||>]]]],
         KeyTake[Join[<|"Consumed" -> False|>, v], {"Consumed", "Reason", "Assurance", "Required"}]]]];
   If[AssociationQ[r], r, <|"Consumed" -> False, "Reason" -> "LockUnavailable"|>]];
 
 (* ---- after a ticket was consumed (2026-11-27) ----
    hardware ticket: remember the signature counter of the key (a counter that goes backwards is a sign of a cloned key).
    software ticket while a security key is enrolled: the decision is "provisional" and is listed for later ratification
-   (doc 13, 6.1 decision 3). Both files are per machine, next to the consumed-nonce store. Failures here never undo the consume. *)
+   (doc 13, 6.1 decision 3). Both files are per machine, next to the consumed-nonce store. Failures here never undo the consume.
+   2026-12-29: a provisional approval that could not be written is no longer lost silently: iSVOTAfterConsume returns $Failed (the
+   consume result gets "Warning" -> "ProvisionalNotSaved") and the record is kept in $iSVOTUnsaved until it is written. *)
 iSVOTAsciiOr[s_] := With[{t = ToString[s]}, If[PrintableASCIIQ[t], t, SourceVaultOwnerTicketDigest[t]]];
 iSVOTSideFile[store_String, name_String] := FileNameJoin[{DirectoryName[store], name}];
-iSVOTAppendJSONLine[file_String, a_Association] := Module[{st},
-  iSVATEnsureDir[DirectoryName[file]];
-  st = OpenAppend[file, BinaryFormat -> True];
-  If[Head[st] =!= OutputStream, Return[$Failed]];
-  BinaryWrite[st, Join[ExportByteArray[a, "RawJSON", "Compact" -> True], StringToByteArray["\n", "UTF-8"]]];
-  Close[st]; file];
+(* 2026-12-29: 行をファイルに書けたときだけ file を返し、ほかは $Failed (メッセージは出さない: iSVOTWithLock の Check が消費の失敗と取り違える)。
+   ほかのプロセスが一時的にファイルを掴んでいることがあるので、0.2 秒おきに tries 回まで試す。 *)
+iSVOTAppendJSONLine[file_String, a_Association, tries_Integer : 3] := Module[{ba, line, start, i = 0, done = False},
+  ba = Quiet @ Check[ExportByteArray[a, "RawJSON", "Compact" -> True], $Failed];
+  If[! ByteArrayQ[ba], Return[$Failed]];
+  line = ByteArrayToString[ba, "UTF-8"];
+  start = iSVOTFileSize[file];
+  While[! done && i < tries,
+    If[i > 0,
+      Pause[0.2];
+      (* 前の回が失敗に見えても行は入っていることがある (閉じるときの失敗など)。2 回足さない *)
+      done = IntegerQ[start] && MemberQ[iSVOTFileLines[file, start], line]];
+    If[! done, done = iSVOTAppendBytesOnce[file, ba]];
+    i++];
+  If[done, file, $Failed]];
+iSVOTFileSize[file_String] := Which[
+  ! FileExistsQ[file], 0,
+  FileType[file] =!= File, $Failed,
+  True, With[{n = Quiet @ Check[FileByteCount[file], $Failed]}, If[IntegerQ[n], n, $Failed]]];
+iSVOTLastByte[file_String, size_Integer] := Module[{st, b},
+  st = Quiet @ Check[OpenRead[file, BinaryFormat -> True], $Failed];
+  If[Head[st] =!= InputStream, Return[$Failed]];
+  b = Quiet @ Check[SetStreamPosition[st, size - 1]; BinaryRead[st], $Failed];
+  Quiet @ Close[st]; b];
+iSVOTAppendBytesOnce[file_String, ba_ByteArray] := Module[{nl = ByteArray[{10}], before, last, bytes, st, ok},
+  If[iSVATEnsureDir[DirectoryName[file]] === $Failed, Return[False]];
+  before = iSVOTFileSize[file];
+  If[! IntegerQ[before], Return[False]];
+  (* 途中で切れた行が残っているときは、先に改行を足す (新しい行まで読めなくなるのを防ぐ) *)
+  last = If[before === 0, 10, iSVOTLastByte[file, before]];
+  If[! IntegerQ[last], Return[False]];
+  bytes = If[last === 10, Join[ba, nl], Join[nl, ba, nl]];
+  st = Quiet @ Check[OpenAppend[file, BinaryFormat -> True], $Failed];
+  If[Head[st] =!= OutputStream, Return[False]];
+  ok = Quiet @ Check[BinaryWrite[st, bytes]; True, False];
+  ok = Quiet @ Check[Close[st]; True, False] && ok;
+  ok && TrueQ[iSVOTFileSize[file] >= before + Length[bytes]]];
+
+(* 書けなかった記録の控え (2026-12-29)。このカーネルのメモリだけにあり、次に追記するとき・一覧を見るとき・追認するときに書き直す。
+   要素は <|"File" -> 書き先, "Record" -> 記録|>。 *)
+If[! ListQ[$iSVOTUnsaved], $iSVOTUnsaved = {}];
+iSVOTUnsavedRecords[file_String] := #["Record"] & /@ Select[$iSVOTUnsaved, #["File"] === file &];
+iSVOTFlushUnsaved[] := Scan[
+  Function[u, If[iSVOTWriteUnsaved[u["File"], u["Record"]] =!= $Failed, $iSVOTUnsaved = DeleteCases[$iSVOTUnsaved, u]]],
+  $iSVOTUnsaved];
+(* 同じ行がもうファイルにあれば書かない。ファイルを読めないときは確かめられないので、控えたままにする *)
+iSVOTWriteUnsaved[file_String, a_Association] := Module[{lines = iSVOTFileLines[file], ba},
+  If[lines === $Failed, Return[$Failed]];
+  ba = Quiet @ Check[ExportByteArray[a, "RawJSON", "Compact" -> True], $Failed];
+  If[ByteArrayQ[ba] && MemberQ[lines, ByteArrayToString[ba, "UTF-8"]], file, iSVOTAppendJSONLine[file, a, 1]]];
+(* 先に控えてから書く: 書く途中で中断されても記録が残る *)
+iSVOTAppendOrKeep[file_String, a_Association] := Module[{r, u = <|"File" -> file, "Record" -> a|>},
+  iSVOTFlushUnsaved[];
+  AppendTo[$iSVOTUnsaved, u];
+  r = iSVOTAppendJSONLine[file, a];
+  If[r =!= $Failed, $iSVOTUnsaved = DeleteCases[$iSVOTUnsaved, u]];
+  r];
 (* 2026-12-23: JSON text whose form is not known in advance.  ImportString[s, "RawJSON"] reads the characters of s as bytes, so it
    returns $Failed for a decoded string (a character above 255, or a lone Latin-1 character); Developer`ReadRawJSONString is the
    reverse and turns a byte string into mojibake without a message.  Decide by the character codes: a string whose characters are
@@ -1099,28 +1157,33 @@ iSVOTJSONText[s_String] := Module[{codes = ToCharacterCode[s], mx, b, r = $Faile
   r];
 iSVOTJSONText[_] := $Failed;
 
-iSVOTReadJSONLines[file_String] := Module[{b, lines, st},
+(* 空でない行の一覧 (先頭の from バイトを除く)。ファイルが無い・空なら {}、あるのに開けない・読めないなら $Failed (2026-12-29。以前は {} で、0 件と区別できなかった) *)
+iSVOTFileLines[file_String, from_Integer : 0] := Module[{b, txt, st},
   If[! FileExistsQ[file], Return[{}]];
   (* a fresh stream each time: ReadByteArray[path] reuses a stream that is still open on the same file *)
   st = Quiet @ Check[OpenRead[file, BinaryFormat -> True], $Failed];
-  If[Head[st] =!= InputStream, Return[{}]];
-  b = Quiet @ Check[ReadByteArray[st], $Failed]; Close[st];
-  If[! ByteArrayQ[b], Return[{}]];
-  lines = Select[StringSplit[ByteArrayToString[b, "UTF-8"], "\n"], StringTrim[#] =!= "" &];
-  Select[iSVOTJSONText /@ lines, AssociationQ]];
+  If[Head[st] =!= InputStream, Return[$Failed]];
+  b = Quiet @ Check[ReadByteArray[st], $Failed]; Quiet @ Close[st];
+  If[b === EndOfFile || (ByteArrayQ[b] && Length[b] <= from), Return[{}]];
+  If[! ByteArrayQ[b], Return[$Failed]];
+  txt = Quiet @ ByteArrayToString[If[from > 0, Drop[b, from], b], "UTF-8"];
+  If[! StringQ[txt], Return[$Failed]];
+  Select[StringSplit[txt, "\n"], StringTrim[#] =!= "" &]];
+iSVOTReadJSONLines[file_String] := With[{lines = iSVOTFileLines[file]},
+  If[lines === $Failed, $Failed, Select[iSVOTJSONText /@ lines, AssociationQ]]];
+(* 仮の承認の行を書けなかったときだけ $Failed を返す *)
 iSVOTAfterConsume[ticket_Association, assurance_, store_String] := (
   If[iSVOTHardwareQ[ticket] && IntegerQ[Lookup[ticket, "Counter", None]] && StringQ[Lookup[ticket, "SignerFingerprint", None]] &&
       Length[DownValues[SourceVault`OwnerKeyPrivate`iSVOKNoteCounter]] > 0,
     SourceVault`OwnerKeyPrivate`iSVOKNoteCounter[ticket["SignerFingerprint"], ticket["Counter"]]];
   If[assurance === "SoftwareDialog" && Lookup[ticket, "Type", ""] === "SourceVaultOwnerTicket" && iSVOTHardwareEnrolledQ[],
     With[{now = AbsoluteTime[]},
-      iSVOTAppendJSONLine[iSVOTSideFile[store, "provisional.jsonl"], <|"Nonce" -> ticket["Nonce"],
+      iSVOTAppendOrKeep[iSVOTSideFile[store, "provisional.jsonl"], <|"Nonce" -> ticket["Nonce"],
         "Action" -> iSVOTAsciiOr[Lookup[ticket, "Action", ""]],
         "Subject" -> SourceVaultOwnerTicketDigest[iSVOTCanonAssoc[Lookup[ticket, "Subject", <||>]]],
         "Bind" -> SourceVaultOwnerTicketDigest[iSVOTCanonAssoc[Lookup[ticket, "Bind", <||>]]],
         "ConsumedAtUTC" -> iSVOTAbsToIso[now], "RatifyByUTC" -> iSVOTAbsToIso[now + $iSVOTRatifyWithinSeconds],
-        "Machine" -> iSVOTMachine[]|>]]];
-  Null);
+        "Machine" -> iSVOTMachine[]|>]], Null]);
 iSVOTAfterConsume[___] := Null;
 
 (* ---- owner ticket public API ---- *)
@@ -1358,17 +1421,41 @@ iSVChoiceCells[x_] := iSVChoiceCells[{x}];
 (* ---- 仮の承認の一覧と追認 (2026-11-27、文書 13 の 3.2 節・6.1 節の決定 3) ----
    キーを登録した後に SoftwareDialog の ticket で行った判断は provisional.jsonl に並ぶ (iSVOTAfterConsume)。
    追認は、その一覧を窓に出して、セキュリティキーの署名 1 回でまとめて行う (触れる回数を増やさない、4.2 節の 3)。
-   追認した記録は ratified.jsonl に足す。どちらも機ごと (消費済みの nonce の置き場の隣)。 *)
-SourceVaultOwnerTicketProvisional[] := Module[{store = iSVOTStoreFile[], prov, done, now = AbsoluteTime[]},
-  If[! StringQ[store], Return[{}]];
-  prov = iSVOTReadJSONLines[iSVOTSideFile[store, "provisional.jsonl"]];
-  done = Flatten[Lookup[#, "Nonces", {}] & /@ iSVOTReadJSONLines[iSVOTSideFile[store, "ratified.jsonl"]]];
-  Function[p, Append[KeyTake[p, {"Nonce", "Action", "ConsumedAtUTC", "RatifyByUTC"}],
-      "Overdue" -> With[{d = iSVOTIsoToAbs[Lookup[p, "RatifyByUTC", ""]]}, NumericQ[d] && d < now]]] /@
+   追認した記録は ratified.jsonl に足す。どちらも機ごと (消費済みの nonce の置き場の隣)。
+   2026-12-29: 読めないときは {} (0 件) と言わずに Failure を返す。書けなかった記録 ($iSVOTUnsaved) は、ここで書き直してから数える。
+   追認は、ratified.jsonl に書けたときだけ Ratified と言う。 *)
+SourceVaultOwnerTicketProvisional[] := Module[{store = iSVOTStoreFile[], files, read, kept, prov, done, bad, now = AbsoluteTime[]},
+  If[! StringQ[store], Return[Failure["OwnerTicketStoreUnavailable", <|"MessageTemplate" ->
+    "所有者 ticket の記録の置き場が決まらないので、仮の承認の一覧を読めません。"|>]]];
+  iSVOTFlushUnsaved[];
+  files = iSVOTSideFile[store, #] & /@ {"provisional.jsonl", "ratified.jsonl"};
+  read = iSVOTReadJSONLines /@ files;
+  bad = FirstPosition[read, $Failed, None, {1}, Heads -> False];
+  If[bad =!= None, Return[With[{name = FileNameTake[files[[First[bad]]]]},
+    Failure["OwnerTicketProvisionalUnreadable", <|"MessageTemplate" -> "仮の承認の記録 (`1`) を読めません。仮の承認が無いという意味ではありません。",
+      "MessageParameters" -> {name}, "File" -> name|>]]]];
+  kept = iSVOTUnsavedRecords /@ files;
+  prov = Join[First[read], Append[#, "Unsaved" -> True] & /@ First[kept]];
+  done = Flatten[Lookup[#, "Nonces", {}] & /@ Join[Last[read], Last[kept]]];
+  Function[p, Join[KeyTake[p, {"Nonce", "Action", "ConsumedAtUTC", "RatifyByUTC"}],
+      <|"Overdue" -> With[{d = iSVOTIsoToAbs[Lookup[p, "RatifyByUTC", ""]]}, NumericQ[d] && d < now]|>, KeyTake[p, "Unsaved"]]] /@
     DeleteDuplicatesBy[Select[prov, StringQ[Lookup[#, "Nonce", None]] && ! MemberQ[done, #["Nonce"]] &], #["Nonce"] &]];
 SourceVaultOwnerTicketProvisional[___] := {};
 
-SourceVaultOwnerTicketRatify[] := Module[{open = SourceVaultOwnerTicketProvisional[], store = iSVOTStoreFile[], nonces, display, extra, t, c},
+iSVOTRatifyNotSaved[count_, assurance_] := <|"Status" -> "RatifiedNotSaved", "Count" -> count, "Assurance" -> assurance,
+  "Warning" -> "RatificationNotSaved",
+  "Message" -> "追認の署名は済みましたが、記録 (ratified.jsonl) をファイルに書けませんでした。記録はこのカーネルのメモリにだけあります。\
+カーネルを終える前に、もう一度 SourceVaultOwnerTicketRatify[] を評価してください (キーに触れずに書き直します)。"|>;
+SourceVaultOwnerTicketRatify[] := Module[{store = iSVOTStoreFile[], ratFile, waiting, open, nonces, display, extra, t, c, count, saved},
+  ratFile = If[StringQ[store], iSVOTSideFile[store, "ratified.jsonl"], None];
+  waiting = If[StringQ[ratFile], iSVOTUnsavedRecords[ratFile], {}];   (* 署名は済んだが、まだ書けていない追認 *)
+  open = SourceVaultOwnerTicketProvisional[];   (* 控えの書き直しもここで済む *)
+  If[! ListQ[open], Return[open]];
+  If[open === {} && waiting =!= {},
+    count = Length[Union @@ Lookup[waiting, "Nonces"]];
+    Return[If[iSVOTUnsavedRecords[ratFile] === {},
+      <|"Status" -> "Ratified", "Count" -> count, "Assurance" -> Last[waiting]["Assurance"]|>,
+      iSVOTRatifyNotSaved[count, Last[waiting]["Assurance"]]]]];
   If[open === {}, Return[<|"Status" -> "NothingToRatify", "Count" -> 0|>]];
   nonces = Sort[Lookup[open, "Nonce"]];
   display = "キーが手元に無いときに仮に承認した判断を、セキュリティキーで追認します (" <> ToString[Length[open]] <> " 件)。\n" <>
@@ -1381,9 +1468,10 @@ SourceVaultOwnerTicketRatify[] := Module[{open = SourceVaultOwnerTicketProvision
   c = SourceVaultOwnerTicketConsume[t, Append[extra, "Display" -> SourceVaultOwnerTicketDigest[display]], "Action" -> "RatifyProvisional"];
   If[! (AssociationQ[c] && TrueQ[c["Consumed"]]),
     Return[Failure["OwnerTicketRatifyFailed", <|"Result" -> c, "MessageTemplate" -> "追認の ticket を使えませんでした。仮の承認の一覧はそのままです。"|>]]];
-  iSVOTAppendJSONLine[iSVOTSideFile[store, "ratified.jsonl"], <|"Nonces" -> nonces, "RatifiedAtUTC" -> iSVOTAbsToIso[AbsoluteTime[]],
+  saved = iSVOTAppendOrKeep[ratFile, <|"Nonces" -> nonces, "RatifiedAtUTC" -> iSVOTAbsToIso[AbsoluteTime[]],
     "TicketNonce" -> t["Nonce"], "Assurance" -> ToString[c["Assurance"]], "Signer" -> ToString @ Lookup[t, "SignerFingerprint", ""],
     "Machine" -> iSVOTMachine[]|>];
+  If[saved === $Failed, Return[iSVOTRatifyNotSaved[Length[open], c["Assurance"]]]];
   <|"Status" -> "Ratified", "Count" -> Length[open], "Assurance" -> c["Assurance"]|>];
 SourceVaultOwnerTicketRatify[___] := iSVOTBadSpec["SourceVaultOwnerTicketRatify[] takes no arguments."];
 
@@ -3565,9 +3653,10 @@ iSVATAtomicWriteJSON[path_String, assoc_Association] :=
       BinaryWrite[strm, StringToByteArray[
         Developer`WriteRawJSONString[assoc], "UTF-8"]];
       Close[strm];
-      If[FileExistsQ[path], DeleteFile[path]];
-      RenameFile[tmp, path];
-      path, $Failed]];
+      (* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。改名が失敗しても元の内容が残る *)
+      If[StringQ[Quiet @ RenameFile[tmp, path, OverwriteTarget -> True]],
+        path,
+        Quiet @ DeleteFile[tmp]; $Failed], $Failed]];
 
 SourceVaultHeadlessDispatchEnabledQ[] :=
   Which[

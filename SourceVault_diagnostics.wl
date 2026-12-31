@@ -506,15 +506,15 @@ iSVDiagEnsureDir[dir_String] :=
     If[!DirectoryQ[dir], CreateDirectory[dir, CreateIntermediateDirectories -> True]];
     dir, $Failed];
 
+(* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。先に消すと、そのあとの改名が
+   失敗したときに元の内容が失われるため。失敗したときは一時ファイルを片付けて $Failed を返す *)
 iSVDiagAtomicWrite[path_String, text_String] :=
   Module[{tmp = path <> ".tmp", dir = DirectoryName[path]},
     If[iSVDiagEnsureDir[dir] === $Failed, Return[$Failed]];
-    Quiet @ Check[
-      Export[tmp, text, "Text", CharacterEncoding -> "UTF-8"];
-      If[FileExistsQ[path], DeleteFile[path]];
-      RenameFile[tmp, path];
+    If[StringQ[Quiet @ Export[tmp, text, "Text", CharacterEncoding -> "UTF-8"]] &&
+        StringQ[Quiet @ RenameFile[tmp, path, OverwriteTarget -> True]],
       path,
-      $Failed]];
+      If[FileExistsQ[tmp], Quiet @ DeleteFile[tmp]]; $Failed]];
 
 (* JSON-safe copy of a log / state record (2026-10-17). The RawJSON writers
    reject the WHOLE record for a single Missing[] / symbol / DateObject / Rule
@@ -2919,11 +2919,19 @@ iSVDiagSpoolDir[] := Which[
     FileNameJoin[{$UserBaseDirectory, "ApplicationData",
       "ClaudeRuntime", "diag-spool"}]];
 
+(* 一時ファイルのパス (2026-12-29、atrest の iATTmpPathFor と同じ考え方): ふだんは <パス>.tmp-<pid>。
+   それが Windows のパスの上限 (ファイル 259 字) に近い 255 字を超えるときだけ、同じフォルダの短い名前 .tmp-<8 桁> にする。
+   短い名前は .jsonl で終わらないので、spool の取り込みの対象にはならない *)
+$iSVDiagMaxTmpPathLength = 255;
+iSVDiagTmpPathFor[path_String] := With[{t = path <> ".tmp-" <> ToString[$ProcessID]},
+  If[StringLength[t] <= $iSVDiagMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path], ".tmp-" <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]}]]];
+
 iSVDiagAtomicWriteJSON[path_String, assoc_Association] :=
   Module[{ba, tmp, strm},
     ba = Quiet @ ExportByteArray[assoc, "RawJSON", "Compact" -> True];
     If[! ByteArrayQ[ba], Return[$Failed]];
-    tmp = path <> ".tmp-" <> ToString[$ProcessID];
+    tmp = iSVDiagTmpPathFor[path];
     strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
     If[Head[strm] =!= OutputStream, Return[$Failed]];
     BinaryWrite[strm, ba]; Close[strm];
@@ -4167,7 +4175,9 @@ If[TrueQ[$Notebooks] && !TrueQ[Global`$SourceVaultDiagnosticsDisableAutoTick],
    2026-11-16: "Routine Work" (ShowRoutineWorkPalette, SourceVault_seriesview.wl: the mail-work /
    series / business layer of document 15) is registered here too, in the same call -- a second
    registration of its own would reset the menus once more. The item resolves the function when
-   it is chosen (SourceVault_seriesview.wl loads after this file). *)
+   it is chosen (SourceVault_seriesview.wl loads after this file).
+   2026-12-31: "the KG" (SourceVaultTheKGAssistView, SourceVault_thekgview.wl) likewise. It is the only
+   queued item: opening the window reads the front end and the index, which can take seconds. *)
 If[TrueQ[$Notebooks],
   Quiet @ Check[
     Module[{itemList, dummyFunction, tempFunction, temp},
@@ -4181,7 +4191,11 @@ If[TrueQ[$Notebooks],
         Item["Routine Work",
           FrontEnd`KernelExecute[{EvaluatePacket[
             dummyFunction["Needs[\"SourceVault`\"]; SourceVault`ShowRoutineWorkPalette[]"]]}],
-          FrontEnd`MenuEvaluator -> Automatic]};
+          FrontEnd`MenuEvaluator -> Automatic],
+        Item["the KG",
+          FrontEnd`KernelExecute[{EvaluatePacket[
+            dummyFunction["Needs[\"SourceVault`\"]; SourceVault`SourceVaultTheKGAssistView[]"]]}],
+          FrontEnd`MenuEvaluator -> Automatic, Method -> "Queued"]};
       temp = Function[x,
         tempFunction[{FrontEnd`AddMenuCommands["MenuListPalettesMenu",
           x]}]][itemList] /. dummyFunction -> ToExpression;

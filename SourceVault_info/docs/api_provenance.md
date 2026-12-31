@@ -222,6 +222,7 @@ Options: "Since" -> Automatic (Seq | "YYYY-MM"。Seq のときは 2 行以上手
 Options: "Reason" -> "Periodic" | "Daily" | "ServiceStop" | "Manual"
 - Periodic: 前回から `$SourceVaultProvCheckpointLines` 行か `$SourceVaultProvCheckpointIntervalSeconds` 秒のどちらかを超えたときだけ書く。それ以外は NotDue。
 - Daily: YYYY-MM-DD.json に書く。その日のファイルが既にあれば Exists。
+- ServiceStop: サービス停止時に書く。
 - Manual: 時刻つきの別ファイルに書く。
 ### SourceVaultProvChainRestart[spec, ticket]
 破損・欠落の後に新しい連鎖を始める (§12.8)。Owner (OwnerFE / OwnerCode) + 所有者 ticket (Action `"ProvChainRestart"`、Bind に Display / LastVerifiedSeq / LastVerifiedLineHash の digest) が要る。
@@ -275,3 +276,4 @@ Failure: ProvIndexUnavailable (ファイル無し) / ProvIndexCorrupt (形式不
 ## 備考
 - Inc3 (ラベル・隔離・出自の合成)、V9 (Grounding)、Inc5 (レビュー順の点数) の内部関数が本ファイルにあるが、上記以外の公開シンボルとして宣言されたものは見当たらない。
 - 公開 API の戻り値の Failure 名は `ProvBadRecord` / `ProvBadEntitySpec` / `ProvNotAuthorized` / `ProvKeyUnavailable` / `ProvMacKeyUnavailable` / `ProvChainDamaged` / `ProvCheckpointLedgerMismatch` / `ProvenanceUnavailable` / `ProvenanceNotCommitted` / `ProvIndexUnavailable` / `ProvIndexCorrupt`。
+- 一時ファイル (`<パス>.tmp-<pid>-<8桁>`、Windows のパス上限に近いときは同じフォルダの `.tmp-<8桁>`) は `.json` / `.jsonl` で終わらないため、台帳・checkpoint・spool・feeds の一覧には入らない。

@@ -187,7 +187,9 @@ iAnomFile[dir_, id_] := FileNameJoin[{dir, StringReplace[id, Except[WordCharacte
 iAnomWrite[path_, assoc_] := Module[{tmp = path <> ".tmp", strm},
   strm = OpenWrite[tmp, BinaryFormat -> True];
   BinaryWrite[strm, Normal[iAnomJSON[assoc]]]; Close[strm];
-  Quiet@DeleteFile[path]; RenameFile[tmp, path]];
+  (* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。改名が失敗しても元の内容が残る *)
+  With[{r = RenameFile[tmp, path, OverwriteTarget -> True]},
+    If[! StringQ[r], Quiet@DeleteFile[tmp]]; r]];
 iAnomRead[path_] := If[! FileExistsQ[path], Missing["NotFound"],
   Quiet@Check[ImportByteArray[ByteArray[BinaryReadList[path, "Byte"]], "RawJSON"], Missing["Corrupt"]]];
 iAnomLock = "svanomstore";

@@ -137,6 +137,7 @@ ref 形式: `"snapshot:class:hex"` または `"class/alias"`。
 
 ### SourceVaultAllocateSnapshotAlias[class, alias, ref, opts] → Association | Failure
 alias → ref の割り当てを行う。同 alias に異なる ref を割り当てようとすると `Failure["NameCollision", ...]` で拒否する (idempotent: 同じ ref なら成功)。
+alias 名はファイル名にするとき、Windows で使えない文字 (コロン含む。制御文字と `" % * / : < > ? \ |`) を `%` + 大文字 2 桁の 16 進 (コロンは `%3A`) に置換する。日本語等その他の文字はそのまま。これらを含まない alias のファイル名は従来と同じ。記録の `"Alias"` は元の名前 (`svlatency:<id>` のような alias も保存できる)。
 → `<|"Status" -> "OK", "Alias" -> alias, "Ref" -> ref, "Existed" -> True|False, "Updated" -> True|False|>`
 Options: `"Overwrite" -> False` (`True` で既存 alias を新 ref に張り替える。immutable blob は残し alias ポインタのみ更新)
 
@@ -248,8 +249,9 @@ key の sliding-window 実行回数を記録し、上限内なら許可、超過
 ## Pointer (§17.12.7)
 
 ### SourceVaultAtomicUpdatePointer[name, value] → Association | Failure
-pointer を更新する。内部で `"active-pointer:<name>"` lock を取得し、pointer event を追加して `active.json` cache を更新する。`value` は JSON 化できる値にする。
-→ `<|"Status" -> "OK", "Name" -> name, "Sequence" -> n, "Value" -> value, "EventRef" -> "evt:..."|>`
+pointer を更新する。内部で `"active-pointer:<name>"` lock を取得し、pointer event を追加して `active.json` cache を更新する。`value` は JSON 化できる値にする。正本は event で、event ファイルが実際に作れたときだけ OK を返す。作れなければ cache には触らず Failure を返す。cache の書き込み失敗は致命ではなく `"CacheUpdated" -> False` で知らせる。
+→ `<|"Status" -> "OK", "Name" -> name, "Sequence" -> n, "Value" -> value, "EventRef" -> "evt:...", "CacheUpdated" -> True|False|>`
+→ 失敗: `Failure["WriteFailed", <|"Path", "Pointer"|>]` / `Failure["CommitFailed", <|"Path", "Pointer"|>]` / lock 取得失敗の `Failure["LockTimeout", ...]`
 
 ### SourceVaultPointerReplay[name] → Association | Failure
 pointer event を replay し、最大 `Sequence` の digest 検証済み値を返す。全 event が破損していれば `Failure["PointerAllEventsCorrupt", ...]`。
@@ -314,3 +316,4 @@ Options: `"Processes" -> 2` (仮想プロセス数), `"PerProcessEvents" -> 100`
 - 暗号化しない分類 (`"AtRestClass"` が exempt) の blob は `openblobs/` に平文で置かれ、`SourceVaultRunGC` の走査対象外。どの分類を暗号化しないかは atrest の表 (`$SourceVaultAtRestExemptClasses`) だけが決め、呼び出し側の指定だけでは外れない。
 - 暗号化ファイル (`.sve`) の読み出しには SourceVault_atrest.wl が必要で、平文へ黙って戻らない。書き込みは強制対象の分類だけを暗号化する (atrest 未ロードなら平文)。
 - event の読み出しは `SourceVaultTransactionLog` を `"EventClass"` か `"Since"` で絞って呼ぶ。
+- pointer 更新は event の作成成功が正本。cache (`active.json`) だけが進んで Replay の値と食い違うことはない (`"CacheUpdated"` で確認できる)。

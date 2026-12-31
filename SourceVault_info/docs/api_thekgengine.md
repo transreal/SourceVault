@@ -1,9 +1,9 @@
 # SourceVault_thekgengine API リファレンス
 
 ## 概要
-統合知識グラフ「theKG」のエンジン（仕様 03_theKG v0.1 の 11〜14 節）。コンテキストは `SourceVault``。ファイルは ASCII のみ。リポジトリ: https://github.com/transreal/SourceVault_thekgengine
+統合知識グラフ「theKG」のエンジン（仕様 03_theKG v0.1 の 11〜15 節）。コンテキストは `SourceVault``。ファイルは ASCII のみ。リポジトリ: https://github.com/transreal/SourceVault_thekgengine
 依存: SourceVault_thekg（ストア。`SourceVault`TheKGPrivate`` の関数経由でのみ呼ぶ。未ロードなら Failure["TheKGStoreMissing"]）、SourceVault_privacy、NBAccess（承認シンボル登録）。
-構成: Part 1 は小道具、歩行行列、PPR、Lift、Descent、1 呼び出しの文脈（Tier/MaxPL/Projection/時間/メモリ）、行列上の行・質量・経路、語彙インデックス（文字 n-gram BM25 を 1 つの疎行列に持つ）、Seeds。Part 2 は行・クラス・結び付き、共有語、候補のゲート、候補生成器、Related/Search、Sets、Where、CandidateDecide。末尾に privacy 契約とヘッドの登録。
+構成: Part 1 は小道具、歩行行列、PPR、Lift、Descent、1 呼び出しの文脈（Tier/MaxPL/Projection/時間/メモリ）、行列上の行・質量・経路、語彙インデックス（文字 n-gram BM25 を 1 つの疎行列に持つ）、Seeds。Part 2 は行・クラス・結び付き、共有語、候補のゲート、候補生成器、Related/Search、Sets、Where、CandidateDecide、ChatContext。末尾に privacy 契約とヘッドの登録。
 不変条件:
 - 1 呼び出しは 1 つの Tier のみ読む。メモリは Tier ごとに持ち、"l" の計算結果を "c" に流用しない。
 - レイヤ S の超辺と Accepted でない超辺は、行列に入らず、シードにならず、歩行上のメンバーにもならない。通すオプションはない。
@@ -12,6 +12,7 @@
 - 候補は Tier "l" のみ。Tier "c" では "Suggested" は常に {}。
 - 候補は人に見せる前と決定前の 2 回、ゲート（9 節）を通る。
 - Where の結果は直接評価するオーナーにのみ返し（PrivacyLevel 1.0）、どこにも保存しない。
+- ChatContext は LLM を呼ばない。候補は入らない。
 共通規約:
 - オプション名は文字列キー（例 "Tier" -> "c"）。未知のオプションや不正値は Failure["TheKGBadArgument", <|"Reason"->...|>] を返す。
 - 共通オプション: "Tier" -> "c"（"c" または "l"）、"MaxPL"（数値。これを超える PrivacyLevel の行は除く）、"Projection" -> Automatic（呼び出し側が射影を渡すと内部の射影取得を省く）、"TimeBudget" -> 1（秒）。
@@ -84,6 +85,14 @@ Options: "Limit" -> 8, "Tier" -> "c", "MaxPL", "Projection" -> Automatic
 "Unknown" のときは領域を返さず "Reason" のみ。
 Options: "Exclude" -> {Id...} (今回除く領域), "Restart" -> 0.4, "LiftMin" -> 3, "Ratio" -> 0.6, "Tier" -> "c", "MaxPL", "Projection" -> Automatic
 
+## LLM 用文脈
+
+### SourceVaultTheKGChatContext[<|"Question", "Seeds", "SessionLevel"|>, opts]
+LLM への質問用に、KG の関連行を番号付き資料とプロンプト文にまとめる。LLM は呼ばない。Role が "Front" のシードだけを使い（"Text" は使わない）、候補は入らない。
+→ <|"Status" -> "OK" | "Empty" | "RouteDenied", "Route" -> "Local" (Tier "l") | "Cloud" (Tier "c"), "Tier", "PrivacyLevel", "QueryPrivacyLevel", "Front", "Citations" -> {<|"N", "Id", "Kind", "Class", "Title", "Date", "Why", "Excerpt", "PrivacyLevel"|>...}, "Prompt" (Id を含まない), "Dropped" -> <|reason -> number|>|> | <|"Status" -> "NoProjection", "Reason"|>
+"Status" が "OK" 以外のとき "Prompt" は ""。Tier "c" で 0.5 以上のものがあると "RouteDenied"。
+Options: "MaxChars" -> 6000 (プロンプト全体), "MaxItems" -> 12, "Tier" -> "c", "MaxPL", "Projection" -> Automatic, "TimeBudget" -> 1
+
 ## 候補
 
 ### SourceVaultTheKGCandidates[target, opts]
@@ -134,7 +143,7 @@ Options: "Reason" -> None ("Unrelated" | "SimilarOnly" | "WrongType" | "Duplicat
 {class, class, type} のリスト。決定的な結び付きがあっても、この組については別の候補になり得る。既定は空（なし）。
 
 ## プライバシー契約
-- 読み取り系（Result 契約）: SourceVaultTheKGLexicalRank, Seeds, Related, Search, Sets, Where, Candidates。Where のみ Confidential レベル 1.0、他は通常の PrivacyLevel を返す。
+- 読み取り系（Result 契約）: SourceVaultTheKGLexicalRank, Seeds, Related, Search, Sets, Where, Candidates, ChatContext。Where のみ Confidential レベル 1.0、他は通常の PrivacyLevel を返す。
 - 承認が必要な書き込み: SourceVaultTheKGLexicalBuild, SourceVaultTheKGCandidateDecide, SourceVaultTheKGRegisterCandidateGenerator。
 - データを読まない関数: WalkMatrix, PPR, Lift, Descend（呼び出し側が渡した値の計算のみ）。
 - 設定として登録: 上記の `$SourceVaultTheKG*` 変数すべて。
@@ -144,3 +153,4 @@ Options: "Reason" -> None ("Unrelated" | "SimilarOnly" | "WrongType" | "Duplicat
 - Tier "c" で Candidates は {}、Related の "Suggested" は {}。
 - SourceVaultTheKGSeeds の結果をそのまま Related に渡せるが、語（"Text"）による探索には項目に "Text" を付けて渡す。
 - 射影を呼び出し側が持っているときは "Projection" に渡して再取得を避ける。
+- ChatContext には Role "Front" のシードを渡す。"Text" は無視される。

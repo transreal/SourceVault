@@ -32,6 +32,7 @@
 - `"SourceVaultOwnerKeyProof/1\n..."` この機での確認 (Trust)・動作確認 (SelfTest)・解錠
 ### 記録ファイル (<LocalState>/owner-keys/)
 `sign-log.jsonl` (署名の用途・UV・結果・鍵の名前・回数)、`counters.json` (鍵ごとの最大の署名回数)、`counter-anomalies.jsonl` (回数が前の値以下の署名。複製の疑い)、`bin/` (コンパイルした svfido)。
+ファイルの書き込みは一時ファイル (`<パス>.tmp.<8 桁>`、パスが 255 字を超えるときは同じフォルダの `.tmp.<8 桁>`) → 読み直して一致 → 改名 (断られたら試し直す)。
 ### 補助 svfido
 ソースは `SourceVault_info/resources/svfido/svfido.cs` (パッケージのディレクトリか ``Global`$packageDirectory`` の下)。SHA-256 をパッケージに固定しており (svfido 1.1、prfsign を含む)、合わなければコンパイルしない。.NET Framework 付属の `csc.exe` (Framework64 v4.0.30319) で LocalState にコンパイルする。無いか変わっていれば、署名時に自動でコンパイルし直す。
 状態: `"Ready"` | `"NotBuilt"` | `"ExeChanged"` | `"SourceMissing"` | `"SourceMismatch"` | `"NotWindows"` | `"NoLocalState"`

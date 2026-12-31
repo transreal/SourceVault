@@ -374,6 +374,7 @@ Decision: `"InScope"` / `"OutOfScope"` / `"NeedsClarification"` / `"Blocked"`
 ### SourceVaultBuildPurposeIndex[indexId, tpoId, opts] → Association | Failure
 TPO 制約（許可 topic tags）で chunk を絞り、release context gate を適用して projection index を作る (§16.4)。build-time gate は内部で `SourceVaultBuildProjectionIndex` が行う。
 Options: `"Chunks" -> None`（必須）, `"ReleaseContext" -> Automatic`（Automatic で TPO の `AllowedScope.ReleaseContextRefs` または `ReleaseContextRefs` の先頭文字列を使う。解決できなければ Failure）
+同じ indexId・同じ内容（gate を通った chunk と release context の policy が同じ）でのやり直しは、1 回目と同じ結果（同じ `Ref`）を返す。同じ indexId で内容が違えば `Failure["NameCollision"]`（alias は create-only）。内容を変えるには別の indexId を使うか、`SourceVaultBuildProjectionIndex` を `"Overwrite" -> True` で直接呼ぶ。
 例: `SourceVaultBuildPurposeIndex["lobby-idx", "lobbyTPO", "Chunks" -> chunks]`
 
 ### SourceVaultAnswerForInteraction[question, tpoId, opts] → Association | Failure
@@ -433,8 +434,9 @@ event log から survey item を replay して live（非 frozen）の SurveyCor
 
 ### SourceVaultFreezeSurveyCorpus[corpusId, opts] → Association | Failure
 SurveyCorpus を immutable snapshot として固定する (§16.7)。`SourceVault`SourceVaultFreezeSurveyCorpus[...]` として呼ぶ。
-Options: `"SurveyId" -> Automatic`（`"Items"` 省略時に surveyId から event replay で取得）, `"Items" -> Automatic`（明示リストで固定）, `"Version" -> Automatic`, `"PlanRef" -> None`
+Options: `"SurveyId" -> Automatic`（`"Items"` 省略時に surveyId から event replay で取得）, `"Items" -> Automatic`（明示リストで固定）, `"Version" -> Automatic`（省略時の版は `"auto"`）, `"PlanRef" -> None`
 → `<|"Status" -> "OK", "ObjectRef", "SnapshotRef", "Digest", "ItemCount", "Warnings"|>`
+同じ corpusId・同じ版・同じ内容（item とその並び、`"PlanRef"`）でのやり直しは、最初の凍結をそのまま返す（同じ `ObjectRef` / `Digest`。記録の `FrozenAtUTC` は最初の凍結の時刻）。同じ版で内容が違えば `Failure["NameCollision"]`（版は alias で create-only。内容を変えるには版を変える）。
 
 ### SourceVaultSurveyCorpusStatus[corpusId] → Association
 corpusId が frozen snapshot として解決できればその内容を、できなければ (surveyId として) live replay の集計を返す。`SourceVault`SourceVaultSurveyCorpusStatus[...]` として呼ぶ。
@@ -442,7 +444,7 @@ corpusId が frozen snapshot として解決できればその内容を、でき
 
 ## Purpose Index (§16.4, §16.7)
 
-SurveyCorpus を選択ソースに TPOProfile + SelectionPolicy で目的別 index を build し、immutable PurposeIndexSnapshot として保存する層。promote/rollback は core の atomic pointer（staged/active、`SourceVaultAtomicUpdatePointer` / `SourceVaultPointerReplay` / `SourceVaultPointerHistory`）に乗る。検索本体は内部で native projection index（`SourceVaultBuildProjectionIndex`）を使う。
+SurveyCorpus を選択ソースに TPOProfile + SelectionPolicy で目的別 index を build し、immutable PurposeIndexSnapshot として保存する層。promote/rollback は core の atomic pointer（staged/active、`SourceVaultAtomicUpdatePointer` / `SourceVaultPointerReplay` / `SourceVaultPointerHistory`）に乗る。検索本体は内部で native projection index（`SourceVaultBuildProjectionIndex`）を使う。projection は版ごとに作り（id は `<indexId>-proj-<PurposeIndexVersion>`）、検索に使う projection は active pointer の先の PurposeIndexSnapshot の `"ProjectionIndexId"` から引く（indexId から組み立てない）。promote 前の build は検索に出ず、promote / rollback で検索の内容が切り替わる。
 
 ### SourceVaultCreatePurposeIndexSpec[indexId, spec, opts] → Association | Failure
 PurposeIndexSpec を immutable 保存し memory registry (`$purposeIndexSpecs`) に登録する。`SourceVault`SourceVaultCreatePurposeIndexSpec[...]` として呼ぶ。
@@ -453,13 +455,14 @@ spec 必須: `"TPOProfileRef" -> _String`, `"SelectionPolicy" -> _Association`�
 登録済み PurposeIndexSpec の indexId を返す。`SourceVault`SourceVaultListPurposeIndexes[...]` として呼ぶ。
 
 ### SourceVaultBuildPurposeIndex[indexId, opts] → Association | Failure
-[`SourceVaultBuildPurposeIndex[indexId, tpoId, opts]`（TPO §16 節）と同名のオーバーロード] 先に `SourceVaultCreatePurposeIndexSpec` で登録した spec の `SurveyCorpusRef` を解決し、`SelectionPolicy`（`IncludeTopicTags` / `ExcludeTopicTags` / `RequireReviewState` / `MaxPrivacyLevel`。stale item は常に除外）で item を絞り込んで chunk 化し、native projection index (`<indexId>-proj`) を build する。結果を PurposeIndexSnapshot として保存し staged pointer を更新する（promote 前）。
-→ `<|"Status" -> "OK", "SnapshotRef", "Digest", "ProjectionIndexId", "ItemsSelected", "PromotionState" -> "Staged", "Warnings"|>`
+[`SourceVaultBuildPurposeIndex[indexId, tpoId, opts]`（TPO §16 節）と同名のオーバーロード] 先に `SourceVaultCreatePurposeIndexSpec` で登録した spec の `SurveyCorpusRef` を解決し、`SelectionPolicy`（`IncludeTopicTags` / `ExcludeTopicTags` / `RequireReviewState` / `MaxPrivacyLevel`。stale item は常に除外）で item を絞り込んで chunk 化し、native projection index（id は `<indexId>-proj-<PurposeIndexVersion>`。版の既定は `"auto"`）を build する。結果を PurposeIndexSnapshot として保存し staged pointer を更新する（promote 前）。
+→ `<|"Status" -> "OK", "SnapshotRef", "Digest", "ProjectionIndexId", "ItemsSelected", "PromotionState" -> "Staged", "Warnings"|>`（`"ProjectionIndexId"` は今 build した projection）
 spec 未登録・`SurveyCorpusRef` 不在・解決可能な `ReleaseContextRefs` 不在はいずれも Failure（fail-closed）。
+同じ版・同じ内容でのやり直しは、1 回目と同じ結果（同じ `SnapshotRef` / `Digest` / `ProjectionIndexId`。snapshot も alias も増えない）を返す。spec の `"PurposeIndexVersion"` を上げて登録し直してから build すると、別の projection・別の snapshot になる。同じ版で内容が違えば（release context の policy が変わって通る chunk が変わった場合など）`Failure["NameCollision"]`（版は alias で create-only。内容を変えるには版を上げる）。
 
 ### SourceVaultPurposeIndexStatus[indexId] → Association
-spec / staged pointer / active pointer の現況を返す。
-戻り値: `<|"Status" -> "OK"|"NotFound", "IndexId", "TPOProfileRef", "SurveyCorpusRef", "ProjectionIndexId", "StagedRef", "ActiveRef"|>`
+spec / staged pointer / active pointer の現況を返す。`"ProjectionIndexId"` は active の記録が指す projection（検索に使われるもの。promote 前、または記録が読めないときは `None`）。`"StagedProjectionIndexId"` は staged の記録（直近の build）が指す projection。
+戻り値: `<|"Status" -> "OK", "IndexId", "TPOProfileRef", "SurveyCorpusRef", "ProjectionIndexId" -> _String|None, "StagedRef", "ActiveRef", "StagedProjectionIndexId" -> _String|None|>`。spec 未登録なら `<|"Status" -> "NotFound", "IndexId"|>`。
 
 ### SourceVaultPromotePurposeIndex[indexId] → Association | Failure
 staged pointer の ref を active pointer へ張り替える（production 昇格）。staged が無ければ Failure。
@@ -470,13 +473,14 @@ active pointer の履歴を 1 世代戻す。履歴が 2 件未満なら Failure
 → `<|"Status" -> "OK", "IndexId", "ActiveRef", "RolledBack" -> True|>`
 
 ### SourceVaultEvaluatePurposeIndex[indexId, evalSet, opts] → Association | Failure
-evalSet の各質問を `<indexId>-proj` に投げ、hit 数から PassRate を集計する簡易 smoke eval。
+evalSet の各質問を、staged の記録（直近の build。staged が無ければ active）が指す projection に投げ、hit 数から PassRate を集計する簡易 smoke eval。promote 前の build を評価できる。
 Options: `"ReleaseContext" -> Automatic`（spec の `ReleaseContextRefs` 先頭）
-→ `<|"Status" -> "OK", "IndexId", "Total", "Hit", "PassRate", "Results" -> {<|"Question", "HitCount"|>...}|>`
+→ `<|"Status" -> "OK", "IndexId", "Total", "Hit", "PassRate", "Results" -> {<|"Question", "HitCount"|>...}, "SnapshotRef", "ProjectionIndexId"|>`（`"SnapshotRef"` は評価した PurposeIndexSnapshot、`"ProjectionIndexId"` はその projection）
+spec 未登録は `Failure["PurposeIndexSpecNotFound"]`。1 回も build していない、または記録が読めないときは `Failure["NoPurposeIndexBuilt"]`。
 
 ### SourceVaultSelectPurposeIndex[tpoRef, question] → Association
-指定 TPOProfileRef に紐づく PurposeIndexSpec のうち active pointer を持つものを 1 件選ぶ（question は現状未使用の予約引数、将来の複数候補選別用）。
-見つかった場合: `<|"Status" -> "OK", "PurposeIndexId", "ProjectionIndexId", "ActiveRef"|>`
+指定 TPOProfileRef に紐づく PurposeIndexSpec のうち、active pointer の先の記録が読めて projection が分かる最初のものを 1 件選ぶ（question は現状未使用の予約引数、将来の複数候補選別用）。記録が読めない・別の index の記録を指す候補は使わない（fail-closed）。
+見つかった場合: `<|"Status" -> "OK", "PurposeIndexId", "ProjectionIndexId", "ActiveRef"|>`（`"ProjectionIndexId"` は active の記録が指す projection = promote 済みの build。検索はこの id で行う）
 見つからない場合: `<|"Status" -> "NoActivePurposeIndex", "TPOProfileRef"|>`
 
 ### SourceVaultExplainTPOGateDecision[decision] → String
@@ -514,6 +518,7 @@ gold query セット（EvaluationSet）で retrieval workflow（index + release 
 EvaluationSet を immutable 保存し memory registry (`$evaluationSets`) にも登録する。`SourceVault`SourceVaultRegisterEvaluationSet[...]` として呼ぶ。
 spec 必須: `"Items" -> {<|"Question", ("ExpectedAnswerContains"), ("ExpectInScope")|>...}`
 → `<|"Status" -> "OK", "ObjectRef", "Digest", "ItemCount"|>`
+保存に失敗したとき（同じ evalId に別の内容を登録しようとした `NameCollision` など。alias `"sveval:<evalId>"` は create-only）は Failure を返し、memory registry には登録しない。
 
 ### SourceVaultEvaluateRetrievalWorkflow[workflowRef, evalId, opts] → Association | Failure
 evalId の各 item を `run` 関数（既定は `SourceVaultSearch[q, "ReleaseContext" -> rc, "Index" -> idx, "Limit" -> 3]` を叩き先頭結果の Snippet を Answer とする defaultRun）で実行し、正答率・latency・raw path leak 等を集計する。`"ExpectInScope" -> False` の item は NoAnswer が正解扱い。raw path leak は結果文字列中の絶対パス様パターン（`drive:\` / `/Users/` / `/home/`）検出で判定する。`SourceVault`SourceVaultEvaluateRetrievalWorkflow[...]` として呼ぶ。

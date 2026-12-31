@@ -129,9 +129,15 @@ iSVOKRenameRetry[src_String, dst_String] := Module[{ok = False, i = 0},
     ok = TrueQ[Quiet @ Check[RenameFile[src, dst, OverwriteTarget -> True]; True, False]];
     If[! ok, i++; Pause[0.25]]];
   ok];
+(* 一時ファイルのパス (2026-12-29): ふだんは <パス>.tmp.<8 桁>。それが Windows のパスの上限 (259 字) に近いときは、
+   同じフォルダの短い名前 .tmp.<8 桁> にする (SourceVault_nbenc.wl の iNBETmpPathFor と同じ考え。同じフォルダなので改名は効く) *)
+$iSVOKMaxTmpPathLength = 255;
+iSVOKTmpPathFor[path_String] := With[{r = IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]},
+  With[{t = path <> ".tmp." <> r},
+    If[StringLength[t] <= $iSVOKMaxTmpPathLength, t, FileNameJoin[{DirectoryName[path], ".tmp." <> r}]]]];
 iSVOKAtomicWrite[path_String, text_String] := Module[{tmp, st, bytes = StringToByteArray[text, "UTF-8"], back},
   iSVOKEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp." <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8];
+  tmp = iSVOKTmpPathFor[path];
   st = Quiet @ Check[OpenWrite[tmp, BinaryFormat -> True], $Failed];
   If[Head[st] =!= OutputStream, Return[$Failed]];
   WithCleanup[BinaryWrite[st, bytes], Close[st]];

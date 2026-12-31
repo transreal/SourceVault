@@ -543,12 +543,20 @@ iWGFixNull[x_] := x;
 iWGEnsureDir[dir_String] :=
   (If[! DirectoryQ[dir], Quiet @ CreateDirectory[dir, CreateIntermediateDirectories -> True]]; dir);
 
+(* 一時ファイルのパス (2026-12-29): ふだんは <パス>.tmp.<tail> (tail は書き手ごとの番号)。それが Windows のパスの上限 (259 字) に近いときは、
+   同じフォルダの短い名前 .tmp.<8 桁> にする (SourceVault_nbenc.wl の iNBETmpPathFor と同じ考え。同じフォルダなので改名は効く)。
+   短い名前は ".json" / ".jsonl" で終わらないので、宣言・承認待ち・提案などの一覧に入らない *)
+$iWGMaxTmpPathLength = 255;
+iWGTmpPathFor[path_String, tail_String] := With[{t = path <> ".tmp." <> tail},
+  If[StringLength[t] <= $iWGMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path], ".tmp." <> StringTake[CreateUUID[], 8]}]]];
+
 (* atomic JSON write (tmp + rename) *)
 iWGWriteJSON[path_String, expr_] := Module[{bytes, tmp, strm},
   bytes = Quiet @ Check[ExportByteArray[iWGJSONSafe[expr], "RawJSON"], $Failed];
   If[! ByteArrayQ[bytes], Return[$Failed]];
   iWGEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 6];
+  tmp = iWGTmpPathFor[path, ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 6]];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   BinaryWrite[strm, bytes]; Close[strm];
@@ -888,7 +896,7 @@ iWGProfilesSave[] := Module[{path = SourceVaultWebHostStorePath[], lines, tmp, s
   If[! StringQ[path], Return[$Failed]];
   lines = Select[iWGToJSON /@ Values[KeySort[$iWGProfiles]], StringQ];
   iWGEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp." <> ToString[$ProcessID];
+  tmp = iWGTmpPathFor[path, ToString[$ProcessID]];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   Scan[BinaryWrite[strm, StringToByteArray[# <> "\n", "UTF-8"]] &, lines];
@@ -2451,6 +2459,9 @@ iWGApplyHostDecision[host_String, decision_String, ctxPL_, levelOpt_] :=
       _, Null],
     Null];
 
+(* 所有者が窓で直接答えた request では True (2026-12-29、関所本体が Block で置く)。答えはその場で使うので、初めから消費済みで書く。
+   未消費で書いて直後に書き直すと、書き直しに失敗したとき 1 回限りの許可が残る *)
+If[! BooleanQ[$iWGDirectAnswer], $iWGDirectAnswer = False];
 Options[SourceVaultWebGuardResolveRequest] = {"Level" -> Automatic, "Note" -> Missing[]};
 SourceVaultWebGuardResolveRequest[id_String, decision_String, OptionsPattern[]] := Module[
   {dir = iWGPendingDir[], ddir = iWGDecisionsDir[], req, rec, host},
@@ -2473,7 +2484,7 @@ SourceVaultWebGuardResolveRequest[id_String, decision_String, OptionsPattern[]] 
           "Target" -> If[Lookup[req, "Kind", ""] === "Search", "websearch", host], "Persistent" -> False|>,
         $iWGDecisionContext]], Null]]];
   rec = <|"RequestId" -> id, "Signature" -> Lookup[req, "Signature", ""], "Decision" -> decision,
-    "DecidedAtUTC" -> iWGNowIso[], "Consumed" -> False, "Host" -> host,
+    "DecidedAtUTC" -> iWGNowIso[], "Consumed" -> TrueQ[$iWGDirectAnswer], "Host" -> host,
     "Kind" -> Lookup[req, "Kind", ""], "Note" -> OptionValue["Note"], "Machine" -> iWGMachineTag[]|>;
   If[StringQ[ddir], iWGWriteJSON[FileNameJoin[{ddir, id <> ".json"}], rec]];
   iWGAppendLog[<|"Kind" -> Lookup[req, "Kind", ""], "Url" -> Lookup[req, "Url", Missing[]],
@@ -2487,19 +2498,28 @@ SourceVaultWebGuardResolveRequest[id_String, decision_String, OptionsPattern[]] 
     "DecisionReason" -> Lookup[req, "Reason", Missing[]], "RequestId" -> id|>];
   rec];
 
+(* 消費の印を書けなかった ticket のパス (2026-12-29)。このカーネルでは二度と使わない。読み直しても忘れない *)
+If[! AssociationQ[$iWGSpentTickets], $iWGSpentTickets = <||>];
 iWGFindTicket[sig_String] := Module[
   {ddir = iWGDecisionsDir[], files, now = AbsoluteTime[], ttl = $SourceVaultWebGuardPendingTTLSeconds, hits},
   If[! StringQ[ddir] || ! DirectoryQ[ddir], Return[Missing["NoTicket"]]];
-  files = FileNames["wg-*.json", ddir];
+  files = Select[FileNames["wg-*.json", ddir], ! KeyExistsQ[$iWGSpentTickets, #] &];
   hits = Select[Map[Function[f, Module[{r = iWGReadJSON[f], a},
       If[! AssociationQ[r] || Lookup[r, "Signature", ""] =!= sig || TrueQ[Lookup[r, "Consumed", False]], Nothing,
         a = iWGIsoToAbs[ToString @ Lookup[r, "DecidedAtUTC", ""]];
         If[! NumericQ[a] || now - a > ttl, Nothing, Append[iWGFixNull[r], "Path" -> f]]]]], files],
     AssociationQ];
   If[hits === {}, Missing["NoTicket"], Last[SortBy[hits, ToString @ Lookup[#, "DecidedAtUTC", ""] &]]]];
-iWGConsumeTicket[t_Association] :=
-  If[StringQ[Lookup[t, "Path", None]],
-    Quiet @ iWGWriteJSON[t["Path"], Append[KeyDrop[t, "Path"], "Consumed" -> True]], Null];
+(* True は、消費の印をファイルに書けたときだけ (2026-12-29)。以前は書き込みの失敗を捨てていたので、1 回限りの許可が期限まで
+   何度も通り得た。1 度だけやり直し、だめなら $iWGSpentTickets に覚えて False。ファイルは消さない (消すと、答えた request が未決に戻る) *)
+iWGConsumeTicket[t_Association] := Module[{path = Lookup[t, "Path", None], rec, ok},
+  If[! StringQ[path], Return[False]];
+  rec = Append[KeyDrop[t, "Path"], "Consumed" -> True];
+  ok = StringQ[Quiet @ iWGWriteJSON[path, rec]];
+  If[! ok, Pause[0.1]; ok = StringQ[Quiet @ iWGWriteJSON[path, rec]]];
+  If[! ok, $iWGSpentTickets[path] = True];
+  ok];
+iWGConsumeTicket[___] := False;
 
 (* 期限切れ (24h) の pending / decision file を掃く *)
 iWGHousekeep[] := Module[{now = AbsoluteTime[]},
@@ -3033,11 +3053,13 @@ SourceVaultWebGuardCheck[reqIn_Association] := Module[
   target = If[kind === "Search", query, url];
   sig = iWGSignature[kind, target, actor["Id"]];
   ticket = iWGFindTicket[sig];
+  (* 消費の印を書けた ticket だけを使う (2026-12-29)。書けなければ使わず、記録に残して、下で尋ね直す (厳しい側) *)
   If[AssociationQ[ticket],
-    iWGConsumeTicket[ticket];
-    Return[iWGFinish[logRec,
-      If[MemberQ[{"AllowOnce", "AllowHost"}, ticket["Decision"]], "Allow", "Deny"],
-      "Ticket", dec["Reason"], an, prof, actor, ctxPL, Lookup[ticket, "RequestId", Missing[]], ticket["Decision"]]]];
+    If[TrueQ[iWGConsumeTicket[ticket]],
+      Return[iWGFinish[logRec,
+        If[MemberQ[{"AllowOnce", "AllowHost"}, ticket["Decision"]], "Allow", "Deny"],
+        "Ticket", dec["Reason"], an, prof, actor, ctxPL, Lookup[ticket, "RequestId", Missing[]], ticket["Decision"]]]];
+    logRec = Append[logRec, "TicketNotConsumed" -> Lookup[ticket, "RequestId", Missing[]]]];
   (* pending-first: ダイアログが打ち切られても request は残る *)
   pend = iWGWritePending[<|"Signature" -> sig, "Kind" -> kind, "Url" -> url,
     "Query" -> StringTake[query, UpTo[500]], "Host" -> host, "Actor" -> actor, "ContextPL" -> ctxPL,
@@ -3059,8 +3081,7 @@ SourceVaultWebGuardCheck[reqIn_Association] := Module[
       iWGFinish[logRec, "Pending", "Queue", dec["Reason"], an, prof, actor, ctxPL, reqId],
     MemberQ[$iWGDecisions, choice],
       If[StringQ[reqId],
-        Quiet @ SourceVaultWebGuardResolveRequest[reqId, choice];
-        With[{t = iWGFindTicket[sig]}, If[AssociationQ[t], iWGConsumeTicket[t]]],
+        Block[{$iWGDirectAnswer = True}, Quiet @ SourceVaultWebGuardResolveRequest[reqId, choice]],
         iWGApplyHostDecision[host, choice, ctxPL, Automatic]];
       iWGFinish[logRec, If[MemberQ[{"AllowOnce", "AllowHost"}, choice], "Allow", "Deny"],
         "Owner", dec["Reason"], an, prof, actor, ctxPL, reqId, choice],

@@ -351,8 +351,9 @@ $iNBEGroups = {$iNBEGroup, $iNBEGroup2};
 iNBEGroupForPL[pl_?NumericQ] := If[N[pl] >= 0.95, $iNBEGroup, $iNBEGroup2];
 (* 置物の論理パス (暗号文の見出しに入る)。鍵の組は置物に書いた値 (確かめで、見出しの組と合うことを見る) *)
 iNBELogicalPath[group_String, uuid_String] := group <> "/" <> uuid;
-(* 段 (atrest の SourceVaultAtRestTier と同じ式): PL 0.95 以上は段 1、PL が保管先の AccessLevel 以下は段 3、ほかは段 2 *)
-iNBETier[pl_?NumericQ, al_?NumericQ] := Which[N[pl] >= 0.95, 1, N[pl] <= N[al] + 10^-9, 3, True, 2];
+(* 段: 式は atrest の SourceVaultAtRestTier の 1 か所だけに置く (2026-12-29。前はここだけ 10^-9 の許容差があり、ファイルと食い違った)。
+   PL 0.95 以上は段 1、PL が保管先の AccessLevel 以下は段 3、ほかは段 2。端数は丸めない *)
+iNBETier[pl_?NumericQ, al_?NumericQ] := SourceVaultAtRestTier[pl, al];
 $iNBESchemaVersion = 1;
 $iNBETemplateTag = "SourceVaultEncryptedCell";
 $iNBECellTag = "SourceVaultEncrypted";
@@ -1648,6 +1649,18 @@ iNBETmpPathFor[path_String] := With[{r = StringTake[StringDelete[CreateUUID[], "
   With[{t = path <> ".tmp-" <> ToString[$ProcessID] <> "-" <> r},
     If[StringLength[t] <= $iNBEMaxTmpPathLength, t, FileNameJoin[{DirectoryName[path], ".nb.tmp-" <> r}]]]];
 
+(* 一時ファイルで元のファイルを置き換える (2026-12-29)。元を先に消さないので、失敗しても元の中身が残る。Dropbox・ウイルス対策などが
+   掴んでいて一時的に断られることがあるので、0.25 秒おいて 8 回まで試す (atrest の iATRenameRetry と同じ考え方)。
+   $iNBERenameSeam は試験 (Memory の鍵ストア) だけが使う継ぎ目 (置き換えの 1 歩: {一時, 元} -> True / False) *)
+If[! ValueQ[$iNBERenameSeam], $iNBERenameSeam = Automatic];
+iNBEReplaceFile[tmp_String, path_String] := Module[{ok = False, i = 0},
+  While[! ok && i < 8,
+    If[i > 0, Pause[0.25]];
+    ok = If[iNBESeamQ[] && $iNBERenameSeam =!= Automatic, TrueQ[$iNBERenameSeam[tmp, path]],
+      TrueQ[Quiet @ Check[RenameFile[tmp, path, OverwriteTarget -> True]; True, False]]];
+    i++];
+  ok];
+
 (* バイト列をそのまま書く (同じフォルダの一時ファイル → 名前の付け替え)。書いた長さを確かめる *)
 iNBEWriteBytesAtomic[path_String, b_ByteArray] := Module[{tmp = iNBETmpPathFor[path], s, ok},
   Quiet @ CreateDirectory[DirectoryName[path], CreateIntermediateDirectories -> True];
@@ -1656,8 +1669,7 @@ iNBEWriteBytesAtomic[path_String, b_ByteArray] := Module[{tmp = iNBETmpPathFor[p
   ok = TrueQ @ Quiet @ Check[BinaryWrite[s, b]; True, False];
   Quiet @ Close[s];
   If[! ok || Quiet @ Check[FileByteCount[tmp], -1] =!= Length[b], Quiet @ DeleteFile[tmp]; Return[$Failed]];
-  ok = TrueQ @ Quiet @ Check[If[FileExistsQ[path], DeleteFile[path]]; RenameFile[tmp, path]; True, False];
-  If[! ok, Quiet @ DeleteFile[tmp]; Return[$Failed]];
+  If[! iNBEReplaceFile[tmp, path], Quiet @ DeleteFile[tmp]; Return[$Failed]];
   path];
 
 iNBEFileOpenInFEQ[abs_String] := With[{l = Quiet @ Check[Notebooks[], {}]},

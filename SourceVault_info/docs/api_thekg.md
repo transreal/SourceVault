@@ -5,7 +5,7 @@ SourceVault_thekg.wl は統合ナレッジグラフ（KG）のストア。コン
 Tier: "c" = PrivacyLevel < 0.5、"l" = PrivacyLevel < 0.95（c を含む）。tier 外の行の Id・件数・警告はその tier 向けの出力に一切出さない。
 Id・Ref・alias にパス・フォルダ名・メール件名・メールボックス名を入れない。
 書き込み系（RegisterAdapter, Build, AddEdge, Annotate, Retract, Decide）は所有者のみ。非所有者は <|"Status" -> "Refused", "Reason" -> "OwnerOnly", "Actor" -> ..., "Hint" -> ...|>。所有者でない呼び出しの読み取りは tier "c" のみ。
-読み取り関数のオプションに未知のキーを渡すと Failure["TheKGBadArgument"]。
+読み取り関数のオプションに未知のキーを渡すと Failure["TheKGBadArgument"]（Reason: UnknownOption）。
 ## 規約
 ### Id
 Id は正準 sv:// URI（名前空間 object / relation / group）。object と relation は 1 セグメント、group は 2 セグメント。
@@ -102,6 +102,7 @@ hyperedge の 16 桁キー。members は Id のリストまたは <|"Id", "Role"
 ## アダプタ・構築
 ### SourceVaultTheKGRegisterAdapter[name, spec] → <|"Status" -> "OK" | "Refused", ...|> | Failure
 アダプタを登録する。所有者が直接評価した場合のみ可。組込みアダプタ名は使えない。行の PL は、アダプタが読んだものの PL 以上になる。
+クイック読み取り（"Slow" -> False）でも全ノードは得られる。遅い読み取りでしか作れない hyperedge 型だけは省かれうる（"Reason" -> "SlowSkipped"）。その型は直近の遅い読み取りの結果が保持される。
 spec のキー:
 - "Stamp" -> f[]（必須）
 - "Read" -> f[ctx]（必須）
@@ -120,17 +121,17 @@ spec のキー:
 ### SourceVaultTheKGBuild[opts]
 アダプタ経由でストアを読み、relation log を fold して tier "c" と "l" の projection を書く（同期実行）。
 → <|"Status" -> ..., ...|>
-Options: "Adapters" -> All（名前のリスト。None はキャッシュと relation log の再結合のみ）, "Slow" -> False, "Force" -> False, "AdapterOptions" -> <||>
+Options: "Adapters" -> All（名前のリスト。None はキャッシュと relation log の再結合のみ）, "Slow" -> False, "Force" -> False, "AdapterOptions" -> <||>, "GiveUp" -> False（True は所有者が直接評価のときのみ。登録が外れて信頼できないアダプタの行と、それが与えた PL を捨てる。組込みアダプタは対象外で SourceVault.wl が再登録する。結果の "GivenUp" に名前が入る）
 Status:
 - "OK"
-- "Partial"（読めなかったアダプタあり）
+- "Partial"（読めなかったアダプタあり、または "Incomplete" -> True。途中で終わった構築の後は再読み取りが必要）
 - "Busy"（この端末で別の構築が実行中。何も変更しない）
 - "WriteFailed"（書けないファイルあり。再構築する）
 - "MemoryOnly"（このプロセスはローカルフォルダに書けない）
 ### SourceVaultTheKGStatus[] → Association
 状態を返す。キーは次のとおり。
 - "Built", "Incomplete", "Generation", "Tiers", "Unread", "Stale", "LogNewer", "Lexical", "LocalRoot"
-- "Incomplete" -> True は構築の書き込み中または未完了。再構築する。
+- "Incomplete" -> True は構築の書き込み中、または再読み取りまで信頼できないアダプタがある状態。"Adapters" -> All で再構築する。読めないアダプタは "Unread" に入り、登録が外れたものは "GiveUp" で捨てる。
 - "Generation" は構築回数。
 - "LogNewer" -> True は SourceVaultTheKGBuild["Adapters" -> None] でより新しい関係が見えることを示す。
 ### SourceVaultTheKGSelfCheck[] → Association

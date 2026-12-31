@@ -62,7 +62,7 @@ sessionId のダイジェスト全体 (要約 join 済み)。
 生ログ一式は `<CoreRoot の親>/claudecodelogs/<MachineTag>/` (例 `Dropbox/udb/claudecodelogs/`) へ plain なフォルダとして増分ミラーされる (udb/mails と同格)。SourceVault store の外なので、肥大化したらフォルダごとオフライン化してよく、その場合も digest/要約/検索は無傷で、閲覧が digest フォールバックに切り替わるだけ。マシンごとに自 subtree のみ書くため書き込み衝突なし。MCP には露出しない (MCP は privacy ゲート済み digest のみ。ログの privacy ~0.4 なので Z.ai 等 0.25 閾値のモデルは body 不可)。
 
 ### SourceVaultMirrorClaudeCodeLogs[opts]
-ローカル `~/.claude/projects` 全体 (session jsonl + subagents + tool-results + memory) をサイズ差分で増分コピー (tmp+rename)。`SourceVaultIngestClaudeCodeLogs` が既定で相乗り実行する (`"MirrorRaw"` -> True) ので、service の定期 ingest で常時最新に保たれる。実測: 初回 562 ファイル/347MB ≈ 10 秒、以後は変更分のみ。ミラー root 不明時は `<|"Status"->"Error","Reason"->"NoMirrorRoot"|>`。
+ローカル `~/.claude/projects` 全体 (session jsonl + subagents + tool-results + memory) をサイズ差分で増分コピー (tmp+rename; 一時ファイル名がパス長 255 字を超える場合は同フォルダの短い `.tmp.<8桁>` 名)。`SourceVaultIngestClaudeCodeLogs` が既定で相乗り実行する (`"MirrorRaw"` -> True) ので、service の定期 ingest で常時最新に保たれる。実測: 初回 562 ファイル/347MB ≈ 10 秒、以後は変更分のみ。ミラー root 不明時は `<|"Status"->"Error","Reason"->"NoMirrorRoot"|>`。
 → `<|"Status", "MachineTag", "Scanned", "Copied", "CopiedBytes", "Skipped", "Deferred", "MirrorDir"|>`
 Options: `"DryRun"` -> False, `"MaxFilesPerRun"` -> Automatic
 

@@ -505,15 +505,15 @@ iSVISReleaseStreams[path_String] := Quiet @ Check[
   If[Length[DownValues[SourceVault`SourceVaultReleaseFileStreams]] > 0,
     SourceVault`SourceVaultReleaseFileStreams[path]], Null];
 
-iSVISWriteWXF[path_String, expr_] := Module[{st},
+iSVISWriteWXF[path_String, expr_] := Module[{st, w},
   iSVISEnsureDir[DirectoryName[path]];
   iSVISReleaseStreams[path];
   st = OpenWrite[path, BinaryFormat -> True];
   If[st === $Failed, Return[$Failed]];
-  WithCleanup[
+  w = WithCleanup[
     BinaryWrite[st, BinarySerialize[expr, PerformanceGoal -> "Size"]],
     Close[st]];
-  path];
+  If[Head[w] === OutputStream, path, $Failed]];
 
 iSVISReadWXF[path_String] := Module[{st, bytes},
   If[!FileExistsQ[path], Return[Missing["NotFound", path]]];
@@ -523,17 +523,33 @@ iSVISReadWXF[path_String] := Module[{st, bytes},
   If[!ByteArrayQ[bytes], Return[Missing["Empty", path]]];
   Quiet @ Check[BinaryDeserialize[bytes], Missing["Corrupt", path]]];
 
+(* 一時ファイルのパス (2026-12-29、atrest の iATTmpPathFor と同じ考え方): ふだんは <パス>.tmp-<時刻>-<乱数>。それが Windows の
+   パスの上限 (ファイル 259 字) に近いときは、同じフォルダの短い名前 .tmp-<8 桁> にする (同じフォルダなので改名は効く)。
+   短い名前は .wxf / .json で終わらないので、record や command の一覧には拾われない *)
+$iSVISMaxTmpPathLength = 255;
+iSVISTmpPathFor[path_String] := With[{t = path <> ".tmp-" <>
+    IntegerString[UnixTime[], 16] <> "-" <> IntegerString[RandomInteger[16^6], 16]},
+  If[StringLength[t] <= $iSVISMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path],
+      ".tmp-" <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]}]]];
+
+(* 一時ファイルを片付けて $Failed を返す *)
+iSVISDiscardTmp[tmp_String] := (If[FileExistsQ[tmp], Quiet @ DeleteFile[tmp]]; $Failed);
+
+(* 一時ファイルで path を置き換える (2026-12-29): 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。
+   先に消すと、そのあとの改名が失敗したときに元の内容が失われるため *)
+iSVISReplaceByTmp[tmp_String, path_String] := (
+  iSVISReleaseStreams[path];
+  If[StringQ[Quiet @ RenameFile[tmp, path, OverwriteTarget -> True]], path,
+    iSVISDiscardTmp[tmp]]);
+
 (* 汎用 atomic 書込 (tmp+rename)。record/index/journal すべてこれを使う (v0.4 §6) *)
 iSVISWriteWXFAtomic[path_String, expr_] := Module[{tmp, r},
   iSVISEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp-" <> IntegerString[UnixTime[], 16] <> "-" <>
-    IntegerString[RandomInteger[16^6], 16];
+  tmp = iSVISTmpPathFor[path];
   r = iSVISWriteWXF[tmp, expr];
-  If[r === $Failed, Return[$Failed]];
-  iSVISReleaseStreams[path];
-  Quiet @ Check[
-    (If[FileExistsQ[path], DeleteFile[path]]; RenameFile[tmp, path]; path),
-    $Failed]];
+  If[r === $Failed, Return[iSVISDiscardTmp[tmp]]];
+  iSVISReplaceByTmp[tmp, path]];
 
 iSVISWriteIndexAtomic[idx_Association] := iSVISWriteWXFAtomic[iSVISIndexPath[], idx];
 
@@ -2483,17 +2499,14 @@ iSVISEnvelopeDigest[sigDigest_String, publishedAt_String] :=
     "SHA256"], 16, 64];
 
 (* JSON I/O (rule 30: ExportByteArray/ImportByteArray 単一エンコード) *)
-iSVISWriteBytesAtomic[path_String, bytes_ByteArray] := Module[{tmp, st},
+iSVISWriteBytesAtomic[path_String, bytes_ByteArray] := Module[{tmp, st, w},
   iSVISEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp-" <> IntegerString[UnixTime[], 16] <> "-" <>
-    IntegerString[RandomInteger[16^6], 16];
+  tmp = iSVISTmpPathFor[path];
   st = OpenWrite[tmp, BinaryFormat -> True];
-  If[st === $Failed, Return[$Failed]];
-  WithCleanup[BinaryWrite[st, bytes], Close[st]];
-  iSVISReleaseStreams[path];
-  Quiet @ Check[
-    (If[FileExistsQ[path], DeleteFile[path]]; RenameFile[tmp, path]; path),
-    $Failed]];
+  If[st === $Failed, Return[iSVISDiscardTmp[tmp]]];
+  w = WithCleanup[BinaryWrite[st, bytes], Close[st]];
+  If[Head[w] =!= OutputStream, Return[iSVISDiscardTmp[tmp]]];
+  iSVISReplaceByTmp[tmp, path]];
 
 iSVISWriteJSONAtomic[path_String, expr_] := Module[
   {b = iSVISCanonicalJSONBytes[expr]},

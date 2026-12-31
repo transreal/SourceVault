@@ -188,7 +188,7 @@ service のループが処理済みの命令を片づける間隔の秒数(初�
 ### SourceVaultRecoverServices[opts]
 status が Running だが pid が死んでいる孤児 service を Crashed に更新する。
 → `<|"Status"->"OK", "Recovered"->{serviceId...}|>`
-Options: "Kill" -> False (定義のみで、現実装は参照しない)
+Options: "Kill" -> False (定義のみで、現実装は参照しない。usage 文では True で pid 同一性確認後に kill とあるが未実装)
 
 ### SourceVaultServiceDoctor[serviceId] → Association
 runtime dir / manifest / run.wls の有無を点検する。

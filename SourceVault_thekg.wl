@@ -26,10 +26,10 @@ $SourceVaultTheKGRoot::usage = "$SourceVaultTheKGRoot is the folder of the relat
 $SourceVaultTheKGLocalRoot::usage = "$SourceVaultTheKGLocalRoot is the machine-local folder of the caches and projections of the KG (Automatic = thekg under the LocalState root). Tests set a temporary folder.";
 SourceVaultTheKGId::usage = "SourceVaultTheKGId[ref] gives the Id (a canonical sv:// URI) in the KG of an existing reference: a canonical URI, a mail record id, an OOPS counter (integer), \"<GraphId>#<NodeId>\", src-..., wrk-..., or a seed <|\"Scheme\", \"Value\"|>. It gives Missing[\"NotIngested\"] when the form is known but nothing in the KG carries it, and Missing[\"Unrecognized\"] when the form is not known. It reads no file.";
 SourceVaultTheKGEdgeKey::usage = "SourceVaultTheKGEdgeKey[type, members] gives the 16-digit key of a hyperedge. members is a list of Ids or of <|\"Id\", \"Role\", \"Pos\"|>. The key does not depend on the order of the list; roles are first aligned with the table of the type. Failure[\"TheKGBadType\" | \"TheKGBadRole\" | \"TheKGBadArgument\"] otherwise.";
-SourceVaultTheKGRegisterAdapter::usage = "SourceVaultTheKGRegisterAdapter[name, spec] registers an adapter: spec has \"Stamp\" -> f[], \"Read\" -> f[ctx], and optionally \"Normalize\" -> f[ref], \"Resolve\" -> f[id, ref], \"Locate\" -> f[ref], \"Done\" -> f[], \"Kinds\", \"Home\" (a short lower-case name), \"Prefixes\", \"GroupTypes\", \"Cost\", \"Phase\". Only the owner, evaluating directly, can register one; the names of the built-in adapters are taken. A row has at least the privacy level of what the adapter read. It gives <|\"Status\" -> \"OK\" | \"Refused\", ...|> or a Failure.";
+SourceVaultTheKGRegisterAdapter::usage = "SourceVaultTheKGRegisterAdapter[name, spec] registers an adapter: spec has \"Stamp\" -> f[], \"Read\" -> f[ctx], and optionally \"Normalize\" -> f[ref], \"Resolve\" -> f[id, ref], \"Locate\" -> f[ref], \"Done\" -> f[], \"Kinds\", \"Home\" (a short lower-case name), \"Prefixes\", \"GroupTypes\", \"Cost\", \"Phase\". Only the owner, evaluating directly, can register one; the names of the built-in adapters are taken. A row has at least the privacy level of what the adapter read. A quick reading (\"Slow\" -> False) gives all the nodes, too: it may leave out (\"Reason\" -> \"SlowSkipped\") only the types of hyperedges that a slow one alone can make, and those of the last slow reading are kept. It gives <|\"Status\" -> \"OK\" | \"Refused\", ...|> or a Failure.";
 SourceVaultTheKGAdapters::usage = "SourceVaultTheKGAdapters[] lists the adapters of the KG with the state of their last reading. It reads no store.";
-SourceVaultTheKGBuild::usage = "SourceVaultTheKGBuild[opts] reads the stores through the adapters, folds the relation log and writes the projections of the tiers \"c\" and \"l\" (synchronous). Options: \"Adapters\" -> All (a list of names; None = only put the caches and the relation log together again), \"Slow\" -> False, \"Force\" -> False, \"AdapterOptions\" -> <||>. \"Status\": \"OK\", \"Partial\" (an adapter was not read well), \"Busy\" (another build is running on this machine; nothing was changed), \"WriteFailed\" (a file could not be written: build again) or \"MemoryOnly\" (this process cannot write the local folder).";
-SourceVaultTheKGStatus::usage = "SourceVaultTheKGStatus[] gives <|\"Built\", \"Incomplete\", \"Generation\", \"Tiers\", \"Unread\", \"Stale\", \"LogNewer\", \"Lexical\", \"LocalRoot\"|>. \"Incomplete\" -> True: a build is writing, or did not end; build again. \"Generation\" counts the builds. \"LogNewer\" -> True means that SourceVaultTheKGBuild[\"Adapters\" -> None] would show newer relations.";
+SourceVaultTheKGBuild::usage = "SourceVaultTheKGBuild[opts] reads the stores through the adapters, folds the relation log and writes the projections of the tiers \"c\" and \"l\" (synchronous). Options: \"Adapters\" -> All (a list of names; None = only put the caches and the relation log together again), \"Slow\" -> False, \"Force\" -> False, \"AdapterOptions\" -> <||>, \"GiveUp\" -> False (True, the owner in person only: throw away the rows of the adapters that are not registered any more and cannot be trusted, and with them the privacy levels they gave; never a built-in one, which SourceVault.wl registers again; the result names them in \"GivenUp\"). \"Status\": \"OK\", \"Partial\" (an adapter was not read well, or \"Incomplete\" -> True: one has to be read again after a build that did not end), \"Busy\" (another build is running on this machine; nothing was changed), \"WriteFailed\" (a file could not be written: build again) or \"MemoryOnly\" (this process cannot write the local folder).";
+SourceVaultTheKGStatus::usage = "SourceVaultTheKGStatus[] gives <|\"Built\", \"Incomplete\", \"Generation\", \"Tiers\", \"Unread\", \"Stale\", \"LogNewer\", \"Lexical\", \"LocalRoot\"|>. \"Incomplete\" -> True: a build is writing, or there is an adapter that is not trusted until it is read again; build again (with \"Adapters\" -> All), and one that cannot be read is in \"Unread\" (one that is not registered any more: \"GiveUp\"). \"Generation\" counts the builds. \"LogNewer\" -> True means that SourceVaultTheKGBuild[\"Adapters\" -> None] would show newer relations.";
 SourceVaultTheKGProjection::usage = "SourceVaultTheKGProjection[tier] gives the projection of the tier \"c\" or \"l\" (ids, columns, incidence matrices), or Missing[\"NotBuilt\" | \"NotVisible\"]. A caller that is not the owner gets the tier \"c\".";
 SourceVaultTheKGNode::usage = "SourceVaultTheKGNode[id, opts] gives the row of a node, or Missing[\"NotFound\"]. Options of all reading functions: \"Tier\" -> \"c\" (or \"l\"), \"MaxPL\" -> Automatic.";
 SourceVaultTheKGNodes::usage = "SourceVaultTheKGNodes[opts] gives the rows of the nodes, newest first. Options: \"Kind\", \"Tag\" -> All, \"Limit\" -> Infinity, \"Tier\", \"MaxPL\".";
@@ -842,10 +842,13 @@ iTKGRename[tmp_, p_] := Quiet @ Check[RenameFile[tmp, p, OverwriteTarget -> True
 iTKGReplace[tmp_, p_] := Module[{k = 0, ok},
   While[! (ok = StringQ[iTKGRename[tmp, p]]) && k < 8 && FileExistsQ[p], k++; Pause[Min[0.1 k, 0.3]]];
   ok];
+(* <path>.tmp-<8>; near the limit of Windows (259 characters) the short name .tmp-<8> in the same folder (as iATTmpPathFor of atrest) *)
+iTKGTmpPathFor[p_String] := With[{r = ".tmp-" <> StringTake[StringDelete[CreateUUID[], "-"], 8]},
+  If[StringLength[p <> r] <= 255, p <> r, FileNameJoin[{DirectoryName[p], r}]]];
 (* a temporary file, then a rename. True | False *)
 iTKGWriteBytes[p_String, b_ByteArray] := Module[{tmp, s, ok},
   If[! iTKGMakeDir[DirectoryName[p]], Return[False]];
-  tmp = p <> ".tmp-" <> StringTake[StringDelete[CreateUUID[], "-"], 8];
+  tmp = iTKGTmpPathFor[p];
   s = Quiet @ Check[OpenWrite[tmp, BinaryFormat -> True], $Failed];
   If[Head[s] =!= OutputStream, Return[False]];
   ok = TrueQ[Quiet @ Check[WithCleanup[BinaryWrite[s, b]; True, Close[s]], False]] && Quiet[FileByteCount[tmp]] === Length[b];
@@ -1109,11 +1112,12 @@ iTKGCheckAdapter[name_String, spec_Association] := Module[{why},
   If[why =!= None, Return[iTKGFail["TheKGBadAdapter", "The specification of the adapter does not have the expected form.", <|"Adapter" -> iTKGCut[name, 40], "Reason" -> why|>]]];
   Join[<|"Kinds" -> {}, "Home" -> name, "Prefixes" -> {}, "GroupTypes" -> {}, "Cost" -> "Fast", "Phase" -> 1|>, spec]];
 iTKGKeepAdapter[name_, s_] := If[AssociationQ[s], $iTKGAdapters[name] = s; <|"Status" -> "OK", "Adapter" -> name|>, s];
+(* the names stand here and not in a variable, which could be set *)
+iTKGBuiltinQ[a_] := MemberQ[{"kg", "slideproject", "registries", "sources", "onwork", "mail", "oops"}, a];
 (* the built-in adapters (SourceVault_thekgadapters.wl), by name. The first time any principal may do it, for a kernel may load the files while
    a model is bound; after that only the owner's direct evaluation (the file is read again) replaces one, and for others the first one stays. *)
 iTKGPutAdapter[name_String, spec_Association] := Which[
-  (* the names stand here and not in a variable, which could be set *)
-  ! MemberQ[{"kg", "slideproject", "registries", "sources", "onwork", "mail", "oops"}, name], <|"Status" -> "Refused", "Reason" -> "NotBuiltin"|>,
+  ! iTKGBuiltinQ[name], <|"Status" -> "Refused", "Reason" -> "NotBuiltin"|>,
   KeyExistsQ[$iTKGAdapters, name] && ! iTKGDirectQ[], <|"Status" -> "OK", "Adapter" -> name, "Kept" -> True|>,
   True, With[{k = iTKGKeepAdapter[name, iTKGCheckAdapter[name, spec]]},
     If[AssociationQ[k], $iTKGBuiltinAdapters = Union[$iTKGBuiltinAdapters, {name}]]; k]];
@@ -1131,7 +1135,8 @@ iTKGAdapterState[st_, a_] := With[{x = Lookup[st["Adapters"], a, None]}, If[Asso
 
 SourceVaultTheKGAdapters[] := With[{st = iTKGState[]}, KeyValueMap[Function[{a, s}, With[{x = iTKGAdapterState[st, a]},
   <|"Adapter" -> a, "Kinds" -> s["Kinds"], "Home" -> s["Home"], "Cost" -> s["Cost"], "Phase" -> s["Phase"], "Status" -> x["Status"], "Reason" -> x["Reason"],
-    "ReadAtUTC" -> Lookup[x, "ReadAtUTC", ""], "Seconds" -> Lookup[x, "Seconds", Missing["NotRead"]]|>]], $iTKGAdapters]];
+    (* they would tell of a reading that changed the tier l only *)
+    If[iTKGDirectQ[], <|"ReadAtUTC" -> Lookup[x, "ReadAtUTC", ""], "Seconds" -> Lookup[x, "Seconds", Missing["NotRead"]]|>, <|"ReadAtUTC" -> Missing["NotShown"], "Seconds" -> Missing["NotShown"]|>]|>]], $iTKGAdapters]];
 SourceVaultTheKGAdapters[___] := iTKGBadArg["no argument"];
 
 (* ---------------- 15. build (spec 10.3) ---------------- *)
@@ -1190,8 +1195,9 @@ iTKGGather[a_String, o_Association, state_Association] := Module[{spec = $iTKGAd
     If[bad, {<|"Warning" -> "MessageInRead"|>}, {}], If[n[[3]] + e[[3]] > 0, {<|"Warning" -> "BadRow", "Count" -> n[[3]] + e[[3]]|>}, {}]];
   (* rows at or above the ceiling that the adapter itself left out count as dropped, too *)
   above = Total[Cases[warns, w_Association /; Lookup[w, "Warning", ""] === "AboveCeiling" :> Replace[Lookup[w, "Count", 1], Except[_Integer?NonNegative] -> 1]]];
-  (* the slow part was skipped this time: what an earlier slow reading found stays, and the adapter stays "Partial" *)
-  carried = reason === "SlowSkipped" && ! slow && TrueQ[Lookup[prev, "Slow", False]] && AssociationQ[old];
+  (* the slow part was skipped this time: what an earlier slow reading found stays (not from a cache that can hold old rows: iTKGDoubtful),
+     and the adapter stays "Partial" *)
+  carried = reason === "SlowSkipped" && ! slow && TrueQ[Lookup[prev, "Slow", False]] && Lookup[prev, "Stamp", ""] =!= "" && AssociationQ[old];
   (* only the types that the quick reading does not make itself: a hyperedge of those that is gone is gone *)
   If[carried, With[{have = Union[#["Type"] & /@ e[[1]]]}, e[[1]] = Join[e[[1]], Select[old["Edges"], ! MemberQ[have, #["Type"]] &]]]];
   <|"Entry" -> <|"Adapter" -> a, "Status" -> status, "Reason" -> reason, "Dropped" -> n[[2]] + e[[2]] + above, "Read" -> True, "Warnings" -> warns|>,
@@ -1285,11 +1291,12 @@ iTKGLockTake[] := Module[{token = StringDelete[CreateUUID[], "-"], make},
     If[! make[], Return[None]]];
   If[iTKGLockSign[<|"Token" -> token, "Pid" -> $ProcessID, "StartedUTC" -> iTKGUTC[AbsoluteTime[]]|>], token, iTKGLockDrop[]; None]];
 
-Options[SourceVaultTheKGBuild] = {"Adapters" -> All, "Slow" -> False, "Force" -> False, "AdapterOptions" -> <||>};
+Options[SourceVaultTheKGBuild] = {"Adapters" -> All, "Slow" -> False, "Force" -> False, "AdapterOptions" -> <||>, "GiveUp" -> False};
 SourceVaultTheKGBuild[opts___] := Module[{o = iTKGOpts[SourceVaultTheKGBuild, {opts}], actor = iTKGActor[], sel, disk, token = None},
   If[! AssociationQ[o], Return[o]];
   If[! AssociationQ[o["AdapterOptions"]], Return[iTKGBadArg["AdapterOptions"]]];
-  If[! MemberQ[$iTKGOwnerActors, actor], Return[iTKGRefused[actor]]];
+  If[! BooleanQ[o["GiveUp"]], Return[iTKGBadArg["GiveUp"]]];
+  If[! MemberQ[$iTKGOwnerActors, actor] || (o["GiveUp"] && ! iTKGDirectQ[]), Return[iTKGRefused[actor]]];
   sel = Replace[o["Adapters"], {All | Automatic -> Keys[$iTKGAdapters], None -> {}, s_String -> {s}}];
   If[! ListQ[sel] || ! SubsetQ[Keys[$iTKGAdapters], sel], Return[iTKGBadArg["Adapters"]]];
   sel = DeleteDuplicates[sel]; disk = iTKGWritableQ[];
@@ -1301,31 +1308,51 @@ SourceVaultTheKGBuild[opts___] := Module[{o = iTKGOpts[SourceVaultTheKGBuild, {o
       Scan[If[iTKGCallQ[Lookup[$iTKGAdapters[#], "Done", None]], iTKGAskOne[#, $iTKGAdapters[#]["Done"]]] &, sel]]]];
 $iTKGBusy = <|"Status" -> "Busy", "Tiers" -> <||>, "Adapters" -> {}|>;
 
+(* the adapters whose cache can hold old rows: they were not read since a build that did not end (it leaves the Stamp "", which only a reading
+   replaces), or the state of their cache is lost; and those that were read, or have a file, but whose cache cannot be read. As long as there
+   is one, the state stays "Incomplete". No rows in the cache is no reason to trust it: the row that puts a thing at 0.6 can be the one that
+   was not written. *)
+iTKGDoubtful[all_, rows_] := Select[Union[Keys[$iTKGAdapters], Keys[all], Keys[rows], iTKGCacheNames[]], With[{s = Lookup[iTKGAdapterState[<|"Adapters" -> all|>, #], "Stamp", None]},
+  s === "" || If[KeyExistsQ[rows, #], s === None, s =!= None || iTKGCacheFileQ[#]]] &];
+(* the adapters that have a file in the cache: when the state is lost, one that is not registered is known by its files alone (a folder is no cache) *)
+iTKGCacheNames[] := If[StringQ[iTKGLocalRoot[]], Union @@ StringCases[FileNameTake /@ Select[FileNames["*.wxf", DirectoryName[iTKGLocalFile["Cache", "a", "c"]]], ! DirectoryQ[#] &],
+  RegularExpression["^(" <> $iTKGNameForm <> ")-[cl]\\.wxf$"] -> "$1"], {}];
+iTKGCacheFileQ[a_] := StringQ[iTKGLocalRoot[]] && AnyTrue[{"c", "l"}, FileExistsQ[iTKGLocalFile["Cache", a, #]] &];
+(* does writing these bytes change a file of the cache? (no file and no rows: no) *)
+iTKGCacheMovesQ[{a_, t_}, c_, b_] := With[{p = iTKGLocalFile["Cache", a, t]}, (FileExistsQ[p] || c["Nodes"] =!= {} || c["Edges"] =!= {}) && iTKGReadBytes[p] =!= b];
 (* the build itself, inside the lock *)
-iTKGBuildNow[o_, sel_, disk_, token_] := Module[{mark = iTKGDiskMark[], state = iTKGState[], now, got, new, rows, caches, logs, made, written = <|"c" -> False, "l" -> False|>, tiers, entries, ok = True, putQ, st},
+iTKGBuildNow[o_, sel_, disk_, token_] := Module[{mark = iTKGDiskMark[], state = iTKGState[], now, got, new, rows, caches, logs, made, written = <|"c" -> False, "l" -> False|>, tiers, entries, ok = True, putQ, st, all, gone, half, bytes, risk},
   (* 1. gather *)
   got = AssociationMap[(If[disk, iTKGLockTouch[token]]; iTKGGather[#, o, state]) &, sel];
   (* what was not read this time is taken as it is on the disk now, not as it was at the start *)
   now = iTKGState[];
   new = Association[KeyValueMap[Function[{a, g}, If[g["Entry"]["Read"] || iTKGAdapterState[now, a] === iTKGAdapterState[state, a], a -> g["State"], Nothing]], got]];
   rows = AssociationMap[If[KeyExistsQ[got, #] && got[#]["Entry"]["Read"], got[#]["Rows"], Replace[iTKGCache[#], None :> If[KeyExistsQ[got, #], got[#]["Rows"], None]]] &,
-    Union[Keys[$iTKGAdapters], Keys[now["Adapters"]]]];
-  rows = KeySort[Select[rows, AssociationQ]];
+    Union[Keys[$iTKGAdapters], Keys[now["Adapters"]], iTKGCacheNames[]]];
+  rows = KeySort[Select[rows, AssociationQ]]; all = Join[now["Adapters"], new];
+  (* one that is not registered any more cannot be read again. Its rows can be what keeps a thing at 0.5 or above, so only the owner gives it
+     up ("GiveUp", asked for in person); until then the mark stays. A built-in one is never given up: reading the file registers it again *)
+  risk = iTKGDoubtful[all, rows]; gone = If[o["GiveUp"], Select[Complement[risk, Keys[$iTKGAdapters]], ! iTKGBuiltinQ[#] &], {}]; rows = KeyDrop[rows, gone]; all = KeyDrop[all, gone]; risk = Complement[risk, gone]; half = risk =!= {};
   caches = iTKGSplitCaches[rows];
   (* 2. put together: tier c is given the rows of the caches of tier c alone *)
   logs = <|"c" -> iTKGLogHash["c"], "l" -> iTKGLogHash["l"]|>;
   made = <|"c" -> iTKGMakeTier["c", KeySelect[caches, Last[#] === "c" &]], "l" -> iTKGMakeTier["l", caches]|>;
-  state = Join[KeyDrop[now, "Incomplete"], <|"v" -> 1, "BuiltAtUTC" -> iTKGUTC[iTKGNow[]], "Log" -> logs, "Adapters" -> KeySort[Join[now["Adapters"], new]]|>];
-  (* 3. write. The state says first that the files are incomplete, and that every adapter has to be read again (a row can be on its way from
-     one file to another); only when all is written it says what is there. A file that fails does not keep the others from being written. *)
+  state = Join[KeyDrop[now, "Incomplete"], <|"v" -> 1, "BuiltAtUTC" -> iTKGUTC[iTKGNow[]], "Log" -> logs, "Adapters" -> KeySort[all]|>, If[half, <|"Incomplete" -> True|>, <||>]];
+  (* 3. write. The state says first that the files are incomplete, and which adapters have to be read again: those that were read now, those
+     that had to be already, and those whose files change (a row on its way from one file to the other can get lost). Only when all is
+     written it says what is there. A file that fails does not keep the others from being written. *)
   If[disk,
     If[! iTKGLockTouch[token], Return[$iTKGBusy]];
-    putQ[p_, b_] := iTKGPutBytes[p, b] =!= False;
+    putQ[p_, b_] := iTKGPutBytes[p, b] =!= False; bytes = BinarySerialize /@ caches;
+    risk = Union[risk, Select[Keys[got], got[#]["Entry"]["Read"] && got[#]["Rows"] =!= <|"Nodes" -> {}, "Edges" -> {}|> &],
+      First /@ Select[Keys[caches], iTKGCacheMovesQ[#, caches[#], bytes[#]] &]];
     ok = putQ[iTKGLocalFile["State"], iTKGJSONBytes[Join[now, <|"v" -> 1, "Incomplete" -> True,
-      "Adapters" -> Map[Join[#, <|"Stamp" -> "", "SlowStamp" -> "", "Status" -> "Stale", "Reason" -> "WriteFailed"|>] &, state["Adapters"]]|>]]];
+      "Adapters" -> Join[state["Adapters"], Map[Join[#, <|"Stamp" -> "", "SlowStamp" -> "", "Status" -> "Stale", "Reason" -> "WriteFailed"|>] &, KeyTake[state["Adapters"], risk]]]|>]]];
     If[ok,
       $iTKGMem = <||>;
-      ok = And @@ KeyValueMap[putQ[iTKGLocalFile["Cache", Sequence @@ #1], BinarySerialize[#2]] &, caches];
+      (* a file that stays here is found again by the next build, and the mark is back *)
+      Quiet[DeleteFile[Select[Flatten[Outer[iTKGLocalFile["Cache", #1, #2] &, gone, {"c", "l"}]], FileExistsQ]]];
+      ok = And @@ KeyValueMap[putQ[iTKGLocalFile["Cache", Sequence @@ #1], #2] &, bytes];
       KeyValueMap[Function[{t, m}, Module[{p = iTKGLocalFile["Proj", t], w},
         w = If[iTKGSameQ[iTKGLoadProjection[t], First[m]], "Same", iTKGWriteBytes[p, BinarySerialize[First[m]]]];
         written[t] = w === True;
@@ -1341,12 +1368,16 @@ iTKGBuildNow[o_, sel_, disk_, token_] := Module[{mark = iTKGDiskMark[], state = 
     <|"Adapter" -> a, "Status" -> e["Status"], "Reason" -> e["Reason"], "Nodes" -> Total[Length[#["Nodes"]] & /@ q], "Edges" -> Total[Length[#["Edges"]] & /@ q],
       "Dropped" -> If[Length[tiers] === 2, e["Dropped"], Missing["NotShown"]], "Seconds" -> Lookup[st, "Seconds", 0.], "Read" -> e["Read"],
       "Warnings" -> If[Length[tiers] === 2, e["Warnings"], {}]|>]], sel];
-  <|"Status" -> Which[! disk, "MemoryOnly", ! ok, "WriteFailed", AllTrue[entries, #["Status"] === "OK" &], "OK", True, "Partial"],
-    "Tiers" -> AssociationMap[<|KeyTake[First[made[#]], {"N", "M", "ContentKey"}], "Written" -> written[#]|> &, tiers], "Adapters" -> entries|>];
+  <|"Status" -> Which[! disk, "MemoryOnly", ! ok, "WriteFailed", ! half && AllTrue[entries, #["Status"] === "OK" &], "OK", True, "Partial"],
+    "Tiers" -> AssociationMap[<|KeyTake[First[made[#]], {"N", "M", "ContentKey"}], "Written" -> written[#]|> &, tiers], "Adapters" -> entries, "Incomplete" -> TrueQ[Lookup[iTKGState[], "Incomplete", False]],
+    (* when not even the state could be written they are still there *)
+    "GivenUp" -> Complement[gone, Keys[iTKGState[]["Adapters"]]]|>];
 
 (* A build that did not end (or is writing now) can have left old rows in a file, at levels that are not theirs any more. Until one has ended
-   there is nothing built for anybody but the owner's direct evaluation. A build that lies in the memory is whole. *)
-iTKGHeldBackQ[] := ! iTKGDirectQ[] && ! KeyExistsQ[iTKGMemory[], "Proj"] && TrueQ[Lookup[Replace[iTKGDiskState[], None -> <||>], "Incomplete", False]];
+   there is nothing built for anybody but the owner's direct evaluation; nor when the state cannot be read (a folder that is not visible is
+   Missing["NotVisible"], later). *)
+iTKGHeldBackQ[] := ! iTKGDirectQ[] && With[{m = iTKGMemory[]}, With[{s = If[KeyExistsQ[m, "Proj"], m["State"], iTKGDiskState[]]},
+  If[AssociationQ[s], TrueQ[Lookup[s, "Incomplete", False]], iTKGVisibleQ[iTKGLocalRoot[]]]]];
 (* the projection of a tier for the inside of the KG: no privacy level is recorded *)
 iTKGProjection[t : ("c" | "l")] := If[iTKGHeldBackQ[], Missing["NotBuilt"], iTKGLoadProjection[t]];
 (* for the build itself: as it is *)
@@ -1744,7 +1775,7 @@ SourceVaultTheKGSelfCheck[] := Module[{tiers = If[iTKGTierFor["l"] === "l", {"c"
     If[! AssociationQ[p], Return[<|"Status" -> First[p]|>]];
     over = Count[Join[p["Node"]["PL"], p["Edge"]["PL"], Pick[p["Edge"]["SummaryPL"], # =!= "" & /@ p["Edge"]["Summary"]]], x_ /; x >= iTKGCeiling[t]];
     <|"Status" -> "OK", "N" -> p["N"], "M" -> p["M"], "TooHigh" -> over, "ByKind" -> (Length /@ p["ByKind"]), "ByType" -> (Length /@ p["ByType"]),
-      "Warnings" -> Counts[#["Warning"] & /@ p["Warnings"]], "Log" -> If[AssociationQ[m], m["Log"], <||>], "Lost" -> If[AssociationQ[m], Lookup[m, "Lost", 0], 0], "LoadSeconds" -> Round[sec, 0.01]|>];
+      "Warnings" -> Counts[#["Warning"] & /@ p["Warnings"]], "Log" -> If[AssociationQ[m], m["Log"], <||>], "Lost" -> If[AssociationQ[m], Lookup[m, "Lost", 0], 0], "LoadSeconds" -> If[iTKGDirectQ[], Round[sec, 0.01], Missing["NotShown"]]|>];
   r = AssociationMap[one, tiers];
   (* the files of tier c: rows at or above 0.5 *)
   low = Total[Map[With[{c = iTKGCacheRows[#, "c"]}, If[AssociationQ[c], Count[Join[c["Nodes"], c["Edges"]], _?(#["PrivacyLevel"] >= 0.5 &)], 0]] &, Keys[st["Adapters"]]]];
@@ -1759,7 +1790,7 @@ SourceVaultTheKGSelfCheck[] := Module[{tiers = If[iTKGTierFor["l"] === "l", {"c"
   torn = Select[tiers, r[#]["Status"] === "OK" && iTKGProjection[#]["ContentKey"] =!= Lookup[Replace[iTKGManifest[#], None -> <||>], "ContentKey", None] &];
   <|"Status" -> Which[half || torn =!= {}, "Failed", ! AllTrue[r, #["Status"] === "OK" &], "NotBuilt", low + raised + Length[back] > 0 || AnyTrue[r, #["TooHigh"] > 0 &], "Failed", True, "OK"],
     "TierCAtOrAbove05" -> low + raised + Lookup[r["c"], "TooHigh", 0], "WithdrawnInTierLOnly" -> Length[back], "Incomplete" -> half, "NotOfManifest" -> torn, "Tiers" -> r, "Lost" -> Lookup[Lookup[r, "l", <||>], "Lost", Missing["NotShown"]], "Unread" -> iTKGUnread[st],
-    "BuiltAtUTC" -> st["BuiltAtUTC"], "Seconds" -> Map[Lookup[#, "Seconds", 0.] &, st["Adapters"]]|>];
+    "BuiltAtUTC" -> st["BuiltAtUTC"], "Seconds" -> If[iTKGDirectQ[], Map[Lookup[#, "Seconds", 0.] &, st["Adapters"]], Missing["NotShown"]]|>];
 SourceVaultTheKGSelfCheck[___] := iTKGBadArg["no argument"];
 
 (* ---------------- 19. privacy: sources, contracts, heads (spec 20). Each part only when its owner is loaded. ----------------

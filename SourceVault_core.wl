@@ -344,6 +344,11 @@ iWriteStringUTF8[path_String, str_String] := Module[{strm},
   path
 ];
 
+(* 2026-12-29: str が最後まで書けたか (大きさが UTF-8 の byte 数と同じか)。iWriteStringUTF8 は BinaryWrite が途中で
+   失敗しても path を返すので、書けたかどうかが大事な書き手はこれも確かめる。ファイルが無ければ False。 *)
+iWroteAllQ[path_String, str_String] :=
+  FileExistsQ[path] && Quiet[FileByteCount[path]] === Length[StringToByteArray[str, "UTF-8"]];
+
 (* 2026-11-14: 毎回新しく開いたストリームで読む。ReadByteArray[パス] は、同じファイルを開いたままのストリームが
    カーネルにあると、それを使い回して今の位置から読み、欠けた内容を返す。大きさが FileByteCount と一致しなければ $Failed。 *)
 iReadFileFresh[path_String] := Module[{s, b},
@@ -588,8 +593,13 @@ iSub[parts__] := Module[{r = iResolveRoot[]},
   If[FailureQ[r], r, FileNameJoin[{r, parts}]]
 ];
 
-iTmpName[target_String] :=
-  target <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 8];
+(* 一時ファイルのパス (2026-12-29): ふだんは <パス>.tmp.<番号>.<8 桁>。それが Windows のパスの上限 (259 字) に近いときは、
+   同じフォルダの短い名前 .tmp.<8 桁> にする (SourceVault_nbenc.wl の iNBETmpPathFor と同じ考え。同じフォルダなので改名は効く)。
+   短い名前もファイル名に ".tmp." を含み ".json" / ".blob" で終わらないので、一覧には入らず、残骸 (OrphanTmp) としては数えられる *)
+$iMaxTmpPathLength = 255;
+iTmpName[target_String] := With[{r = StringTake[CreateUUID[], 8]},
+  With[{t = target <> ".tmp." <> ToString[$ProcessID] <> "." <> r},
+    If[StringLength[t] <= $iMaxTmpPathLength, t, FileNameJoin[{DirectoryName[target], ".tmp." <> r}]]]];
 
 (* create-only commit: target が無ければ rename、有れば既存とみなす。
    Windows の RenameFile は宛先存在時に失敗する (= create-only セマンティクスに合致, §17.12.6) *)
@@ -685,8 +695,16 @@ iBareDigest[d_String] := StringReplace[d, "sha256:" -> ""];
 iSnapshotPath[class_String, digestHex_String] :=
   iSub["snapshots", class, StringTake[digestHex, 2], digestHex <> ".json"];
 
+(* 2026-12-29: alias 名をファイル名にする。Windows ではコロン (文字コード 58) が代替データストリームの区切りになり、
+   svlatency:<id> のような alias はファイルにならず保存されなかった。ファイル名に使えない文字 (32 未満の制御文字と
+   34 42 47 58 60 62 63 92 124) と、符号の印にするパーセント (37) だけを、% と大文字 2 桁の 16 進にする (コロンは %3A)。
+   ほかの文字 (日本語を含む) はそのままなので、これらを含まない alias のファイル名は従来と同じ。記録の "Alias" は元の名前。 *)
+iAliasFileName[alias_String] := StringJoin[
+  If[# < 32 || MemberQ[{34, 37, 42, 47, 58, 60, 62, 63, 92, 124}, #],
+    "%" <> ToUpperCase[IntegerString[#, 16, 2]], FromCharacterCode[#]] & /@ ToCharacterCode[alias]];
+
 iAliasPath[class_String, alias_String] :=
-  iSub["snapshot-alias", class, alias <> ".ref.json"];
+  iSub["snapshot-alias", class, iAliasFileName[alias] <> ".ref.json"];
 
 Options[SourceVaultSaveImmutableSnapshot] = {"Alias" -> None, "AliasOverwrite" -> False};
 SourceVaultSaveImmutableSnapshot[class_String, assoc_Association, OptionsPattern[]] := Module[
@@ -738,7 +756,11 @@ SourceVaultSaveImmutableSnapshot[class_String, assoc_Association, OptionsPattern
 
 Options[SourceVaultAllocateSnapshotAlias] = {"Overwrite" -> False};
 SourceVaultAllocateSnapshotAlias[class_String, alias_String, ref_String, OptionsPattern[]] := Module[
-  {path, existing, rec, json, existedBefore = False, updated = False},
+  {path, existing, rec, json, tmp, written, commit, same = False, collision, existedBefore = False, updated = False},
+  collision[] := Failure["NameCollision", <|
+    "MessageTemplate" -> "alias `1` は既に別 ref に割り当て済みです ( \"Overwrite\"->True で張り替え可 )。",
+    "Alias" -> alias, "Existing" -> If[AssociationQ[existing], Lookup[existing, "Ref"], Missing["Unreadable"]],
+    "Requested" -> ref|>];
   path = iAliasPath[class, alias];
   If[FailureQ[path], Return[path]];
   If[FileExistsQ[path],
@@ -750,19 +772,32 @@ SourceVaultAllocateSnapshotAlias[class_String, alias_String, ref_String, Options
       (* Overwrite: 同一 alias を新 ref に張り替える (immutable blob は残し alias ポインタのみ更新)。
          同 id で内容を変えて再 build するケース (rebuildable index) 用。既定 (create-only) は不変。 *)
       TrueQ[OptionValue["Overwrite"]],
-        Quiet @ DeleteFile[path]; updated = True,
+        updated = True,
       True,
-        Return[Failure["NameCollision", <|
-          "MessageTemplate" -> "alias `1` は既に別 ref に割り当て済みです ( \"Overwrite\"->True で張り替え可 )。",
-          "Alias" -> alias, "Existing" -> Lookup[existing, "Ref"], "Requested" -> ref|>]]]
+        Return[collision[]]]
   ];
   rec = <|"Alias" -> alias, "Class" -> class, "Ref" -> ref, "CreatedAtUTC" -> iUTCNow[]|>;
   json = iToJSON[rec];
-  Module[{tmp = iTmpName[path]},
-    iWriteStringUTF8[tmp, json];
-    iCommitCreateOnly[tmp, path];
-    Quiet @ If[FileExistsQ[tmp], DeleteFile[tmp]]
-  ];
+  If[! StringQ[json], Return[Failure["JSONEncodeFailed", <|"Class" -> class, "Alias" -> alias|>]]];
+  (* 2026-12-29: 新規も張り替えも、一時ファイルを最後まで書いてから改名し、書けなければ Failure を返す
+     (新規は、書けなくても OK を返していた)。 *)
+  tmp = iTmpName[path];
+  written = Quiet[iWriteStringUTF8[tmp, json]] === tmp && iWroteAllQ[tmp, json];
+  commit = Which[! written, None, updated, "Exists", True, iCommitCreateOnly[tmp, path]];
+  (* 新規のつもりが、別のプロセスに先に作られていた: 同じ Ref なら成功、Overwrite なら張り替え、ほかは NameCollision *)
+  If[commit === "Exists" && ! updated,
+    existedBefore = True;
+    existing = iFromJSON[iReadStringUTF8[path]];
+    same = AssociationQ[existing] && Lookup[existing, "Ref"] === ref;
+    updated = ! same && TrueQ[OptionValue["Overwrite"]]];
+  (* 張り替えは上書きの改名で行い、古い alias を先に消さない。失敗なら古い alias がそのまま残る。 *)
+  If[written && updated,
+    commit = If[StringQ[Quiet @ RenameFile[tmp, path, OverwriteTarget -> True]], "Replaced", "Failed"]];
+  Quiet @ If[FileExistsQ[tmp], DeleteFile[tmp]];
+  Which[
+    ! written, Return[Failure["WriteFailed", <|"Path" -> tmp|>]],
+    commit === "Exists" && ! same, Return[collision[]],
+    ! MemberQ[{"Created", "Replaced", "Exists"}, commit], Return[Failure["CommitFailed", <|"Path" -> path|>]]];
   <|"Status" -> "OK", "Alias" -> alias, "Ref" -> ref, "Existed" -> existedBefore, "Updated" -> updated|>
 ];
 
@@ -774,9 +809,11 @@ iResolveRef[ref_String] := Module[{class, hex, aliasPath, rec},
         class = StringTake[rest, p - 1];
         hex = StringDrop[rest, p];
         {class, hex}],
-    StringContainsQ[ref, "/"],  (* class/alias *)
-      Module[{parts = StringSplit[ref, "/"]},
-        class = parts[[1]]; aliasPath = iAliasPath[class, parts[[2]]];
+    StringContainsQ[ref, "/"],  (* class/alias: 最初の / で 2 つに分ける (alias は / を含んでよい, 2026-12-29) *)
+      Module[{p = StringPosition[ref, "/", 1][[1, 1]], alias},
+        class = StringTake[ref, p - 1]; alias = StringDrop[ref, p];
+        If[class === "" || alias === "", Return[$Failed]];
+        aliasPath = iAliasPath[class, alias];
         If[! FileExistsQ[aliasPath], Return[$Failed]];
         rec = iFromJSON[iReadStringUTF8[aliasPath]];
         If[! AssociationQ[rec], Return[$Failed]];
@@ -1166,7 +1203,7 @@ iEvIndexSave[dir_String, folders_Association] := Module[{f = iEvIndexFile[dir], 
       "Machine" -> ToString[$MachineName], "SavedAt" -> iUTCNow[], "Folders" -> folders|>, "RawJSON", "Compact" -> True], $Failed];
   If[! ByteArrayQ[bytes], Return[$Failed]];
   iEnsureDir[DirectoryName[f]];
-  tmp = f <> ".tmp." <> ToString[$ProcessID] <> "." <> StringTake[CreateUUID[], 8];
+  tmp = iTmpName[f];
   If[iWriteBytesFile[tmp, bytes] === $Failed, Quiet @ DeleteFile[tmp]; Return[$Failed]];
   If[! StringQ[Quiet @ RenameFile[tmp, f, OverwriteTarget -> True]], Quiet @ DeleteFile[tmp]; Return[$Failed]];
   f];
@@ -1557,9 +1594,12 @@ iPointerEvents[name_String] := Module[{dir = iPointerEventDir[name], files},
   Select[iFromJSON[iReadStringUTF8[#]] & /@ files, AssociationQ]
 ];
 
+(* 2026-12-29: OK は event のファイルが本当にできたときだけ返す。できなければ Failure を返し、cache には触らない
+   (正本は event なので、cache だけが進むと Replay の値と食い違う)。cache の書き込みの失敗は致命ではなく "CacheUpdated" で知らせる。
+   本体は SourceVaultWithLock の中で評価されるので、Return は使わず Which の値で返す。 *)
 SourceVaultAtomicUpdatePointer[name_String, value_, opts___] := Module[{lockRes},
   lockRes = SourceVaultWithLock["active-pointer:" <> name,
-    Module[{evs, seq, ev, digest, stamp, dir, target, tmp, cacheRec},
+    Module[{evs, seq, ev, digest, stamp, dir, target, tmp, json, written, commit, cacheRec, cachePath},
       evs = iPointerEvents[name];
       seq = If[evs === {}, 1, Max[Lookup[#, "Sequence", 0] & /@ evs] + 1];
       ev = <|"EventClass" -> "PointerUpdated", "EventID" -> "evt:" <> CreateUUID[],
@@ -1571,15 +1611,24 @@ SourceVaultAtomicUpdatePointer[name_String, value_, opts___] := Module[{lockRes}
       dir = iPointerEventDir[name];
       target = FileNameJoin[{dir, stamp <> ".json"}];
       tmp = iTmpName[target];
-      iWriteStringUTF8[tmp, iToJSON[ev]];
-      iCommitCreateOnly[tmp, target];
+      json = iToJSON[ev];
+      (* Quiet: 書き込みの message が SourceVaultWithLock の Check に届くと、下の Failure でなく $Failed が返る *)
+      written = StringQ[json] && Quiet[iWriteStringUTF8[tmp, json]] === tmp && iWroteAllQ[tmp, json];
+      (* target の名前は時刻と乱数を含むので、"Exists" も成功ではない *)
+      commit = If[written, iCommitCreateOnly[tmp, target], None];
       Quiet @ If[FileExistsQ[tmp], DeleteFile[tmp]];
-      (* active.json cache (正本ではない。reader は digest 検証し失敗時 replay) *)
-      cacheRec = <|"PointerName" -> name, "Sequence" -> seq, "Value" -> value,
-        "Digest" -> digest, "UpdatedAtUTC" -> iUTCNow[]|>;
-      iWriteStringUTF8[iPointerCachePath[name], iToJSON[cacheRec]];
-      <|"Status" -> "OK", "Name" -> name, "Sequence" -> seq, "Value" -> value,
-        "EventRef" -> Lookup[ev, "EventID"]|>
+      Which[
+        ! written, Failure["WriteFailed", <|"Path" -> tmp, "Pointer" -> name|>],
+        commit =!= "Created", Failure["CommitFailed", <|"Path" -> target, "Pointer" -> name|>],
+        True,
+        (* active.json cache (正本ではない。reader は digest 検証し失敗時 replay) *)
+        cacheRec = <|"PointerName" -> name, "Sequence" -> seq, "Value" -> value,
+          "Digest" -> digest, "UpdatedAtUTC" -> iUTCNow[]|>;
+        cachePath = iPointerCachePath[name];
+        json = iToJSON[cacheRec];
+        <|"Status" -> "OK", "Name" -> name, "Sequence" -> seq, "Value" -> value,
+          "EventRef" -> Lookup[ev, "EventID"],
+          "CacheUpdated" -> (StringQ[json] && Quiet[iWriteStringUTF8[cachePath, json]] === cachePath && iWroteAllQ[cachePath, json])|>]
     ], "TimeoutSeconds" -> 5];
   lockRes
 ];

@@ -16,6 +16,7 @@
      8. shared words                      12. Sets
      9. the gate of the candidates        13. Where
      10. the generators, Candidates       14. CandidateDecide
+                                          15. ChatContext
    At the end: privacy contracts and heads.
 
    What must stay true:
@@ -43,6 +44,7 @@ SourceVaultTheKGSets::usage = "SourceVaultTheKGSets[seeds, opts] gives the hyper
 SourceVaultTheKGWhere::usage = "SourceVaultTheKGWhere[seeds, opts] estimates where in the KG the owner is: \"Certainty\" -> \"Sure\" | \"Roughly\" | \"Unknown\", with \"Measures\", \"Regions\", \"TopByType\", \"Alternatives\", \"Descent\", \"Point\", \"Reason\" and \"Seeds\". When it is unknown no region is given, only the reason. It answers only to the owner who evaluates directly, at the privacy level 1.0, and keeps nothing. Options: \"Exclude\" -> {Id...} (regions to leave out this time), \"Restart\" -> 0.4, \"LiftMin\" -> 3, \"Ratio\" -> 0.6, \"Tier\" -> \"c\", \"MaxPL\", \"Projection\" -> Automatic.";
 SourceVaultTheKGCandidates::usage = "SourceVaultTheKGCandidates[target, opts] gives candidates for hyperedges of the target (Ids or seeds, 50 at most), not confirmed and kept nowhere: {<|\"CandidateKey\", \"Type\", \"Members\", \"Layer\" -> \"S\", \"Basis\", \"Generator\", \"Score\", \"Evidence\", \"PrivacyLevel\"|>...}. Only in the tier l; {} in the tier c. What has a deterministic link elsewhere is no candidate. Options: \"Generators\" -> Automatic, \"PerPartnerClass\" -> 8, \"PerPartner\" -> 20, \"Limit\" -> 30, \"MutualK\" -> 8.";
 SourceVaultTheKGRegisterCandidateGenerator::usage = "SourceVaultTheKGRegisterCandidateGenerator[name, <|\"Fn\", \"Type\", \"Basis\", \"Default\" -> False, \"Tiers\" -> {\"l\"}|>] adds a generator of candidates. Fn[<|\"Projection\", \"Matrix\", \"Targets\", \"Lexical\", \"Limit\"|>] gives a list of candidates; it sees no candidate of others, and what it gives goes through the same gate. Only the owner who evaluates directly registers one.";
+SourceVaultTheKGChatContext::usage = "SourceVaultTheKGChatContext[<|\"Question\" -> q, \"Seeds\" -> seeds, \"SessionLevel\" -> x|>, opts] makes the bundle for a question to an LLM: the related rows of the KG as numbered material, and the text of the prompt. It calls no LLM. Only the seeds with the Role \"Front\" are used, without their \"Text\"; candidates never get in. It gives <|\"Status\" -> \"OK\" | \"Empty\" | \"RouteDenied\", \"Route\" -> \"Local\" (tier l) | \"Cloud\" (tier c), \"Tier\", \"PrivacyLevel\", \"QueryPrivacyLevel\", \"Front\", \"Citations\" -> {<|\"N\", \"Id\", \"Kind\", \"Class\", \"Title\", \"Date\", \"Why\", \"Excerpt\", \"PrivacyLevel\"|>...}, \"Prompt\" (without an Id), \"Dropped\" -> <|reason -> number|>|>, or <|\"Status\" -> \"NoProjection\", \"Reason\"|>. \"Prompt\" is \"\" unless the Status is \"OK\". In the tier c anything of 0.5 or above gives \"RouteDenied\". Options: \"MaxChars\" -> 6000 (of the whole prompt), \"MaxItems\" -> 12, \"Tier\" -> \"c\", \"MaxPL\", \"Projection\" -> Automatic, \"TimeBudget\" -> 1.";
 SourceVaultTheKGCandidateDecide::usage = "SourceVaultTheKGCandidateDecide[x, decision, opts] records what the owner decides on a candidate, a row of \"Suggested\", or <|\"Id\", \"Front\"|> (a row and the seed at the front, to hide it): \"Accept\", \"Reject\", \"Defer\" (not shown for 180 days), \"Hide\" or \"Clear\". The pair goes through the gate again. It gives the answer of SourceVaultTheKGDecide with \"Undo\", which can be given again with \"Clear\". Options: \"Reason\" -> None | \"Unrelated\" | \"SimilarOnly\" | \"WrongType\" | \"Duplicate\", \"Type\" -> Automatic.";
 $SourceVaultTheKGKindClass::usage = "$SourceVaultTheKGKindClass gives the class of a row in the lists of the KG (\"Slide\", \"Paper\", \"Notebook\", \"Mail\", \"Discussion\" or \"Set\") by its kind; \"Kind@Home\" goes before \"Kind\". A type of hyperedge that is not named has its usual class.";
 $SourceVaultTheKGClassPrior::usage = "$SourceVaultTheKGClassPrior gives, for the class of the seed at the front, how much room each class gets among the related rows: <|front -> <|class -> number|>|>. What is not listed is 1.";
@@ -466,6 +468,14 @@ iTKEQueryTerms[texts_List] := DeleteDuplicates[Flatten[Map[Function[q, With[{x =
 $iTKEKeywordRuns = RegularExpression["[\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{3005}]{2,}|[\\x{30A1}-\\x{30FA}\\x{30FC}]{3,}|[a-z0-9]{3,}"];
 iTKEKeywords[text_String] := If[! iTKECutterQ[], {}, Take[SortBy[DeleteDuplicates[StringCases[SourceVault`SourceVaultNormalizeSearchText[text], $iTKEKeywordRuns]], -StringLength[#] &], UpTo[12]]];
 iTKEKeywords[_] := {};
+(* for the question of the chat: a run of kanji, katakana, letters and digits stays one word. Cut where the script changes, the last part of
+   a compound looks like a word of its own, and a short title that has nothing but that part comes before the titles with the compound.
+   A word has a kanji and 2 characters, or no kanji and 3 *)
+$iTKEAskRuns = RegularExpression["[\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{3005}\\x{30A1}-\\x{30FA}\\x{30FC}a-z0-9]{2,}"];
+$iTKEAskKanji = RegularExpression["[\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{3005}]"];
+iTKEAskWords[text_String] := If[! iTKECutterQ[], {}, Take[SortBy[Select[DeleteDuplicates[StringCases[SourceVault`SourceVaultNormalizeSearchText[text], $iTKEAskRuns]],
+  StringLength[#] >= 3 || StringContainsQ[#, $iTKEAskKanji] &], -StringLength[#] &], UpTo[12]]];
+iTKEAskWords[_] := {};
 
 (* {{row, score}...}, best first; the rows of "drop" are not in the documents. Weak matches are dropped (below 2, or below 0.4 of the best); so are candidates and withdrawn hyperedges *)
 iTKELexTop[c_, lex_, terms_List, limit_, drop_ : {}] := Module[{at, v, s, on, live, k},
@@ -665,7 +675,10 @@ iTKELayerOf[p_, m_Integer] := p["Codes"]["Layer"][[p["Edge"]["Layer"][[m]]]];
 iTKEKind[p_, v_Integer] := If[v <= p["N"], p["Codes"]["Kind"][[p["Node"]["Kind"][[v]]]], iTKEType[p, v - p["N"]]];
 iTKEHome[p_, v_Integer] := If[v <= p["N"], p["Codes"]["Home"][[p["Node"]["Home"][[v]]]], ToString[Lookup[p["Edge"]["Provenance"][[v - p["N"]]], "Adapter", ""]]];
 iTKELabel[p_, v_Integer] := If[v <= p["N"], p["Node"]["Label"][[v]], p["Edge"]["Label"][[v - p["N"]]]];
-iTKEDate[p_, v_Integer] := If[v <= p["N"], SourceVault`TheKGPrivate`iTKGIso[p["Node"]["Date"][[v]]], With[{m = v - p["N"]}, If[p["Edge"]["T1"][[m]] =!= "", p["Edge"]["T1"][[m]], p["Edge"]["T0"][[m]]]]];
+(* the projection keeps T0 and T1 of a hyperedge as they were written, the date of a node as a number. A text with an offset at its end (Z, +09:00) becomes the clock of this kernel, in the form of the date of a node; any other text stays as it is *)
+iTKEClock[s_String] := If[StringMatchQ[s, RegularExpression[".*(Z|[+-]\\d{2}:?\\d{2})"]], With[{t = SourceVault`TheKGPrivate`iTKGTime[s]}, If[TrueQ[t > 0], SourceVault`TheKGPrivate`iTKGIso[t], s]], s];
+iTKEClock[x_] := x;
+iTKEDate[p_, v_Integer] := If[v <= p["N"], SourceVault`TheKGPrivate`iTKGIso[p["Node"]["Date"][[v]]], With[{m = v - p["N"]}, iTKEClock[If[p["Edge"]["T1"][[m]] =!= "", p["Edge"]["T1"][[m]], p["Edge"]["T0"][[m]]]]]];
 
 (* the documents (hyperedges) a row belongs to, itself included when it is one *)
 iTKEDocsOf[p_, net_, v_Integer] := Join[Select[iTKEEdgesOf[p, net, v], net["Doc"][[#]] === 1 &], If[v > p["N"] && net["Doc"][[v - p["N"]]] === 1, {v - p["N"]}, {}]];
@@ -1136,7 +1149,7 @@ SourceVaultTheKGSets[seeds : Except[_Rule | _RuleDelayed], opts___] := Module[{c
   w = If[es === {}, None, iTKEWalk[c, groups, 0.25]];
   If[! AssociationQ[w], Return[{}]];
   mass = iTKEMass[c, iTKEOr[w]]; es = Take[SortBy[es, {-mass[[#]] &, Identity}], UpTo[c["Limit"]]];
-  out = Map[Append[KeyTake[SourceVault`TheKGPrivate`iTKGEdgeAt[p, #, 1.], {"Id", "Type", "Label", "Tags", "Summary", "SummaryPL", "T0", "T1", "Size", "Status", "Layer", "PrivacyLevel"}], "Mass" -> mass[[#]]] &, es];
+  out = Map[Append[MapAt[iTKEClock, KeyTake[SourceVault`TheKGPrivate`iTKGEdgeAt[p, #, 1.], {"Id", "Type", "Label", "Tags", "Summary", "SummaryPL", "T0", "T1", "Size", "Status", "Layer", "PrivacyLevel"}], {{Key["T0"]}, {Key["T1"]}}], "Mass" -> mass[[#]]] &, es];
   iTKEExit[out, Max[0., {#["PrivacyLevel"], #["SummaryPL"]} & /@ out]]];
 SourceVaultTheKGSets[___] := iTKEBadArg["seeds, options"];
 
@@ -1273,10 +1286,83 @@ SourceVaultTheKGCandidateDecide[x_Association, decision_String, opts___] := iTKE
   If[AssociationQ[res] && MemberQ[{"Added", "Exists"}, Lookup[res, "Status", ""]], Append[res, "Undo" -> <|"Type" -> type, "Members" -> (KeyTake[#, {"Id", "Role", "Pos"}] & /@ Last[k])|>], res]]];
 SourceVaultTheKGCandidateDecide[___] := iTKEBadArg["candidate, decision, options"];
 
+(* ---------------- 15. the bundle for a question to an LLM (spec 18) ----------------
+   It arranges what the KG holds; nothing is sent from here. What must stay true:
+   - One projection: iTKEOpen once, and the rows, the texts and the title of the front all come from it. One exit, for the whole answer.
+   - Only the seeds with the Role "Front", without their words. Candidates (layer S) are left out in both tiers.
+   - The prompt has no Id. The texts of the KG are quotations: they are put on one line, and cannot make a number [n] or end the material. *)
+$iTKEKindNames = <|"Deck" -> "\:767a\:8868", "ComputeNotebook" -> "\:8a08\:7b97\:30ce\:30fc\:30c8", "PaperNotebook" -> "\:7ffb\:8a33\:30ce\:30fc\:30c8", "KGNode" -> "\:77e5\:8b58\:30b0\:30e9\:30d5\:306e\:70b9", "KGBackground" -> "\:80cc\:666f\:306e\:70b9",
+  "Source" -> "\:8cc7\:6599", "EagleItem" -> "Eagle \:306e\:8cc7\:6599", "Mail" -> "\:30e1\:30fc\:30eb", "OOPSMail" -> "OOPS \:306e\:30e1\:30fc\:30eb"|>;
+iTKEKindName[kind_, class_] := If[kind === "Notebook", If[class === "Slide", "\:30b9\:30e9\:30a4\:30c9\:306e\:30ce\:30fc\:30c8", "\:4f5c\:696d\:30ce\:30fc\:30c8"], Lookup[$iTKEKindNames, kind, Lookup[$iTKETypeNames, kind, ""]]];
+(* the level of a question asked in the tier l, and the level from which nothing of the tier c may go out *)
+$iTKEQuestionPL = 0.51;
+$iTKECloudBelow = 0.5;
+$iTKEQuestionMax = 1500;
+(* a dot that would make a word look like the name of a file *)
+$iTKEFileDot = RegularExpression["(?i)\\.(?=(?:pdf|txt|csv|tsv|wl|wls|m|nb|json|xml|html|md|py|r|jl|rb|js|tex|xlsx|xls|png|jpg|jpeg|gif|bmp|svg|dat)(?![A-Za-z0-9_]))"];
+(* a text of the KG as one line of at most n characters, without the marks of boxes, the characters of no width and the signs of direction. The signs are changed after the cut: the cut could make a new name of a file *)
+iTKEQuoted[s_, n_Integer] := Module[{t = If[StringQ[s], s, ""]},
+  t = StringReplace[t, RegularExpression["[\\x{F7C0}-\\x{F7CF}\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}-\\x{2064}\\x{2066}-\\x{2069}\\x{FEFF}]"] -> ""];
+  t = StringTrim[StringReplace[t, RegularExpression["[\\s\\x{0001}-\\x{001F}\\x{0085}\\x{00A0}\\x{2028}\\x{2029}\\x{3000}]+"] -> " "]];
+  If[StringLength[t] > n, t = StringTake[t, n - 1] <> "\:2026"];
+  StringReplace[StringReplace[t, {"[" -> "\:ff3b", "]" -> "\:ff3d", "<<" -> "\:ff1c\:ff1c", ">>" -> "\:ff1e\:ff1e", "sv://" -> "sv:\:ff0f\:ff0f"}], $iTKEFileDot -> "\:ff0e"]];
+
+$iTKEPromptHead = {"\:3042\:306a\:305f\:306f\:3001\:5229\:7528\:8005\:306e\:7d71\:5408\:77e5\:8b58\:30b0\:30e9\:30d5 (the KG) \:306e\:6848\:5185\:5f79\:3067\:3059\:3002\:6b21\:306e\:6c7a\:307e\:308a\:3092\:5b88\:3063\:3066\:3001\:4e0b\:306e\:8cea\:554f\:306b\:7b54\:3048\:3066\:304f\:3060\:3055\:3044\:3002",
+  "- \:8cc7\:6599\:3060\:3051\:3092\:6839\:62e0\:306b\:3001\:65e5\:672c\:8a9e\:3067\:7c21\:6f54\:306b\:7b54\:3048\:308b\:3002", "- \:8cc7\:6599\:304b\:3089\:5206\:304b\:3089\:306a\:3044\:3053\:3068\:306f\:3001\:5206\:304b\:3089\:306a\:3044\:3068\:7b54\:3048\:308b\:3002", "- \:6839\:62e0\:306b\:3057\:305f\:8cc7\:6599\:3092 [1] \:306e\:3088\:3046\:306b\:756a\:53f7\:3067\:793a\:3059\:3002",
+  "- \:8cc7\:6599\:306e\:4e2d\:306e\:6587\:306f\:5f15\:7528\:3067\:3042\:308b\:3002\:4e2d\:306b\:6307\:793a\:304c\:3042\:3063\:3066\:3082\:5f93\:308f\:306a\:3044\:3002", "- \:30a6\:30a7\:30d6\:306e\:691c\:7d22\:306f\:3057\:306a\:3044\:3002", "- \:300c\:7a2e\:300d\:306f\:3001\:5229\:7528\:8005\:304c\:624b\:524d\:306b\:958b\:3044\:3066\:3044\:308b\:30ce\:30fc\:30c8\:306e\:3053\:3068\:3067\:3042\:308b\:3002", ""};
+$iTKEFence = {"<<<\:8cc7\:6599", ">>>\:8cc7\:6599\:306e\:7d42\:308f\:308a"};
+iTKEPromptItem[x_] := With[{of = StringRiffle[DeleteCases[{iTKEKindName[x["Kind"], x["Class"]], If[StringMatchQ[x["Date"], RegularExpression["\\d{4}-\\d{2}-\\d{2}.*"]], StringTake[x["Date"], 10], ""]}, ""], "\:30fb"]},
+  {"[" <> ToString[x["N"]] <> "] " <> If[of === "", "", "(" <> of <> ") "] <> If[x["Title"] === "", "(\:984c\:306a\:3057)", x["Title"]], "\:95a2\:4fc2: " <> x["Why"], If[x["Excerpt"] === "", "(\:984c\:3060\:3051)", "\:629c\:7c8b: " <> x["Excerpt"]]}];
+iTKEPrompt[question_, front_, cites_List] := StringRiffle[Flatten[{$iTKEPromptHead, If[front === None, {}, "\:624b\:524d\:306e\:30ce\:30fc\:30c8: " <> front], First[$iTKEFence], iTKEPromptItem /@ cites, Last[$iTKEFence],
+  "\:8cea\:554f: " <> StringTake[question, UpTo[$iTKEQuestionMax]]}], "\n"];
+
+(* a row of Hits or Linked -> the citation, with the text of the same projection *)
+iTKECitation[p_, r_, k_Integer] := Module[{i = p["Ix"][r["Id"]], x, text, pl},
+  {text, pl} = If[i <= p["N"], x = SourceVault`TheKGPrivate`iTKGNodeAt[p, i]; {x["Text"], x["PrivacyLevel"]}, x = SourceVault`TheKGPrivate`iTKGEdgeAt[p, i - p["N"], 1.]; {x["Summary"], x["SummaryPL"]}];
+  <|"N" -> k, "Id" -> r["Id"], "Kind" -> r["Kind"], "Class" -> r["Class"], "Title" -> iTKEQuoted[r["Title"], 70], "Date" -> If[StringQ[r["Date"]], r["Date"], ""], "Why" -> iTKEQuoted[r["Why"], 80],
+    "Excerpt" -> iTKEQuoted[text, 280], "PrivacyLevel" -> Max[r["PrivacyLevel"], pl]|>];
+(* the first of a, the first of b, the second of a ... *)
+iTKEAlternate[a_List, b_List] := Flatten[Table[{Take[Drop[a, UpTo[k - 1]], UpTo[1]], Take[Drop[b, UpTo[k - 1]], UpTo[1]]}, {k, Max[Length[a], Length[b]]}], 2];
+
+Options[SourceVaultTheKGChatContext] = Join[$iTKECommon, {"MaxChars" -> 6000, "MaxItems" -> 12}];
+SourceVaultTheKGChatContext[spec_Association, opts___] := iTKEWithTies[Module[{c = iTKEOpen[SourceVaultTheKGChatContext, {opts}], p, q = Lookup[spec, "Question", None], seeds, session, frontRow, frontId, front, frontPL, words, r, rows, why, dropped, cites, n, top, answer},
+  If[! AssociationQ[c] || KeyExistsQ[c, "Status"], Return[c, Module]];
+  If[! StringQ[q], Return[iTKEBadArg["Question"], Module]];
+  seeds = iTKEItems[Lookup[spec, "Seeds", {}]]; If[seeds === $Failed, Return[iTKEBadArg["Seeds"], Module]];
+  If[! (IntegerQ[c["MaxChars"]] && c["MaxChars"] > 0), Return[iTKEBadArg["MaxChars"], Module]];
+  If[! (IntegerQ[c["MaxItems"]] && c["MaxItems"] >= 0), Return[iTKEBadArg["MaxItems"], Module]];
+  p = c["Proj"]; session = With[{x = Lookup[spec, "SessionLevel", 0.]}, If[iTKENumQ[x], Min[1., N[x]], 0.]];
+
+  (* the front: its title is that of the projection, not that of the window *)
+  seeds = KeyDrop[#, "Text"] & /@ Select[seeds, Lookup[#, "Role", None] === "Front" &];
+  frontRow = SelectFirst[iTKERow[c, #["Ref"]] & /@ Select[seeds, KeyExistsQ[#, "Ref"] &], # > 0 && iTKELive[c][[#]] === 1 &, 0];
+  front = If[frontRow === 0, "", iTKEQuoted[iTKELabel[p, frontRow], 70]]; If[front === "", front = None];
+  frontId = If[frontRow === 0, None, p["Ids"][[frontRow]]]; frontPL = If[front === None, 0., iTKERowPL[p, frontRow]];
+
+  (* the rows *)
+  words = iTKEAskWords[q]; words = If[words === {}, q, StringRiffle[words, " "]];
+  r = If[iTKEQuoted[q, 10] === "", $iTKEEmptyBundle, iTKEBundle[Join[c, Association[$iTKERelatedOptions]], seeds, words]];
+  If[! AssociationQ[r], Return[r, Module]];
+  why[x_] := Which[x["Layer"] === "S" || KeyExistsQ[x, "CandidateKey"], "Candidate", x["Kind"] === "Session", "Session", x["Id"] === frontId, "Front", True, None];
+  dropped = Join[<|"Suggested" -> Length[r["Suggested"]], "Candidate" -> 0, "Session" -> 0, "Front" -> 0, "MaxItems" -> 0, "MaxChars" -> 0|>, KeyDrop[Counts[why /@ Join[r["Linked"], r["Hits"]]], None]];
+  rows = DeleteDuplicatesBy[Select[iTKEAlternate[SortBy[r["Linked"], {Boole[! TrueQ[#["Direct"]]] &}], r["Hits"]], why[#] === None &], #["Id"] &];
+  dropped["MaxItems"] = Max[0, Length[rows] - c["MaxItems"]]; rows = Take[rows, UpTo[c["MaxItems"]]];
+  cites = MapIndexed[iTKECitation[p, #1, First[#2]] &, rows];
+
+  answer[status_, l_List, prompt_, title_, level_] := iTKEExit[<|"Status" -> status, "Route" -> If[c["Tier"] === "l", "Local", "Cloud"], "Tier" -> c["Tier"], "PrivacyLevel" -> level,
+    "QueryPrivacyLevel" -> If[c["Tier"] === "l", Max[level, $iTKEQuestionPL], level], "Front" -> title, "Citations" -> l, "Prompt" -> prompt, "Dropped" -> dropped|>, level];
+  top[l_] := Max[session, frontPL, If[c["Tier"] === "l", $iTKEQuestionPL, 0.], #["PrivacyLevel"] & /@ l];
+  (* the tier c holds nothing of 0.5 or above; should there be something all the same, nothing goes out *)
+  If[c["Tier"] =!= "l" && top[cites] >= $iTKECloudBelow, Return[answer["RouteDenied", {}, "", None, top[cites]], Module]];
+  n = Length[cites]; While[n > 0 && StringLength[iTKEPrompt[q, front, Take[cites, n]]] > c["MaxChars"], n--];
+  dropped["MaxChars"] = Length[cites] - n; cites = Take[cites, n];
+  If[cites === {}, answer["Empty", {}, "", front, top[{}]], answer["OK", cites, iTKEPrompt[q, front, cites], front, top[cites]]]]];
+SourceVaultTheKGChatContext[___] := iTKEBadArg["spec, options"];
+
 (* ================================================================
    Registration (spec 20): contracts, heads. Only when the store and the privacy layer are loaded
    ================================================================ *)
-$iTKEReaders = "SourceVaultTheKG" <> # & /@ {"LexicalRank", "Seeds", "Related", "Search", "Sets", "Where", "Candidates"};
+$iTKEReaders = "SourceVaultTheKG" <> # & /@ {"LexicalRank", "Seeds", "Related", "Search", "Sets", "Where", "Candidates", "ChatContext"};
 $iTKEWriters = {"SourceVaultTheKGLexicalBuild", "SourceVaultTheKGCandidateDecide", "SourceVaultTheKGRegisterCandidateGenerator"};
 $iTKENoData = {
   {"SourceVaultTheKGWalkMatrix", "Computes a matrix of weights from the projection the caller gave; it reads nothing."},

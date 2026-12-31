@@ -237,9 +237,10 @@ iKBManifestPath[kbId_String] := FileNameJoin[{iKBEnsureDir[SourceVaultKBRoot[kbI
 iKBWriteWXF[path_String, expr_] := Quiet @ Check[
   Module[{tmp = path <> ".tmp"},
     Export[tmp, expr, "WXF"];
-    If[FileExistsQ[path], Quiet @ DeleteFile[path]];
-    RenameFile[tmp, path];
-    path],
+    (* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。改名が失敗しても元の内容が残る *)
+    If[StringQ[Quiet @ RenameFile[tmp, path, OverwriteTarget -> True]],
+      path,
+      Quiet @ DeleteFile[tmp]; $Failed]],
   $Failed];
 
 iKBReadWXF[path_String] := If[FileExistsQ[path],

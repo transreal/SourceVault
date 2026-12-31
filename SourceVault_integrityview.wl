@@ -63,11 +63,13 @@ iSVIVProv[name_String, args___] := With[{f = Symbol["SourceVault`ProvenancePriva
 
 (* ---- 10.1 KnowledgeHealthView ---- *)
 (* 2026-12-22 (文書 13 の 6.1 節の決定 3): キー無しで仮に承認し、まだキーで追認していない判断の数。この機の一覧を読むだけ (小さな 1 ファイル)。
-   autotrigger が無いカーネルでは {} *)
+   autotrigger が無いカーネルでは {}。2026-12-29: 一覧を読めないときは $Failed (0 件と同じに見せず、読めないことを 1 行で出す) *)
 iSVIVProvisional[] := With[{l = If[Length[DownValues[SourceVault`SourceVaultOwnerTicketProvisional]] > 0,
-      Quiet @ Check[SourceVault`SourceVaultOwnerTicketProvisional[], {}], {}]},
-  If[ListQ[l], Select[l, AssociationQ], {}]];
+      Quiet @ Check[SourceVault`SourceVaultOwnerTicketProvisional[], $Failed], {}]},
+  If[ListQ[l], Select[l, AssociationQ], $Failed]];
 iSVIVProvisionalLine[] := Module[{open = iSVIVProvisional[], over},
+  If[open === $Failed, Return[Row[{iSVIVText["仮の承認 (セキュリティキーでの追認待ち)"], "  ",
+    Style["仮の承認の一覧を読めません", Bold, 11, $iSVIVColor["Degraded"]]}]]];
   If[open === {}, Return[Nothing]];
   over = Count[open, _?(TrueQ[Lookup[#, "Overdue", False]] &)];
   Row[{iSVIVText["仮の承認 (セキュリティキーでの追認待ち)"], "  ", Style[ToString[Length[open]] <> " 件", Bold, 12], "  ",

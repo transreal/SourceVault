@@ -1236,9 +1236,9 @@
    "SourceVaultTaskDatesProbe", "SourceVaultTaskHeaderString", 
    "$SourceVaultTaskDeadlineFromEvent", "$SourceVaultTaskReviewLeadDays"}, 
  "SourceVault_thekgadapters.wl" -> {"$SourceVaultTheKGGraphDefaultPL", 
-   "$SourceVaultTheKGNotebookLinks"}, "SourceVault_thekgengine.wl" -> 
+   "$SourceVaultTheKGNotebookLinks"}, "SourceVault_thekgchat.wl" -> {}, "SourceVault_thekgengine.wl" -> 
   {"SourceVaultTheKGCandidateDecide", "SourceVaultTheKGCandidates", 
-   "SourceVaultTheKGDescend", "SourceVaultTheKGLexicalBuild", 
+   "SourceVaultTheKGChatContext", "SourceVaultTheKGDescend", "SourceVaultTheKGLexicalBuild", 
    "SourceVaultTheKGLexicalRank", "SourceVaultTheKGLift", 
    "SourceVaultTheKGPPR", "SourceVaultTheKGRegisterCandidateGenerator", 
    "SourceVaultTheKGRelated", "SourceVaultTheKGSearch", 
@@ -1247,7 +1247,11 @@
    "$SourceVaultTheKGClassPrior", "$SourceVaultTheKGGenericLabels", 
    "$SourceVaultTheKGKindClass", "$SourceVaultTheKGLexicalInlineMax", 
    "$SourceVaultTheKGNonExclusive", "$SourceVaultTheKGRoleWeights", 
-   "$SourceVaultTheKGTypeWeights"}, "SourceVault_thekg.wl" -> 
+   "$SourceVaultTheKGTypeWeights"}, "SourceVault_thekgview.wl" -> 
+  {"SourceVaultTheKGAssistView", "SourceVaultTheKGBuildAsync", 
+   "SourceVaultTheKGFocus", "SourceVaultTheKGFocusResolve", 
+   "SourceVaultTheKGOpen", "SourceVaultTheKGStatusView", 
+   "SourceVaultTheKGWhereView"}, "SourceVault_thekg.wl" -> 
   {"SourceVaultTheKGAdapters", "SourceVaultTheKGAddEdge", 
    "SourceVaultTheKGAnnotate", "SourceVaultTheKGBuild", 
    "SourceVaultTheKGDecide", "SourceVaultTheKGDecisions", 

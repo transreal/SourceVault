@@ -12,9 +12,11 @@ ComfyUI ローカル画像/動画生成アダプタ。thin HTTP クライアン�
 
 **設計上の不変条件**
 - 公開関数は `$Failed` を返さず常に `Association` を返し、必ず `"Status"` キーを持つ。
-- 生成バイナリの正本は `SourceVaultMCPDeposit` / immutable snapshot (`sv://artifact/...`)。`PrivateVault/comfyui` は registry・job 状態・log の置き場であり正本ストアではない。
+- 生成バイナリの正本は `SourceVaultMCPDeposit` / immutable snapshot (`sv://artifact/...`)。`PrivateVault/comfyui` は registry・job 状態・log の置き場であり正本ストアではない。生成バイナリや private provenance を `$packageDirectory` 配下に置かない。
 - HTTP 層は `$SourceVaultComfyUIHTTPHook` で差し替え可能（テスト時 mock）。
 - `SourceVaultComfyUISubmitExternal` は ClaudeOrchestrator External executor backend (Phase 0.5) が前提であり、未整備の場合は `"ExternalBackendDispatchUnavailable"` を返す stub になる。
+- 全 ComfyUI 投入は `SourceVaultComfyUIQueuePrompt` を通り、`SourceVaultRateLimit["ComfyUISubmit"]` を超過すると `"Reason"->"RateLimitExceeded"` になる（core 未ロードなら fail-open）。
+- ロード時に `ClaudeCode`$ClaudePackageAuxKeywordMap["SourceVault"]["comfyui"]` へキーワード（ComfyUI, 画像生成, 動画生成, SDXL 等）を登録し、本 api_comfyui.md を自動注入させる。ClaudeOrchestrator backend dispatch がロード済みなら ComfyUI backend も自動登録する。
 
 ## ★ 対話ノートブックから画像/動画を生成する（ClaudeEval 推奨レシピ）
 
@@ -75,7 +77,7 @@ ComfyUI サーバのベース URL。末尾スラッシュは自動 trim され�
 
 ### $SourceVaultComfyUIJobTimeout
 型: Number, 初期値: `600`
-ComfyUI job 全体の timeout 秒。External executor jobSpec の `Timeout` に渡す値。
+ComfyUI job 全体の timeout 秒。External executor jobSpec の `Timeout` に渡す値。`RunWorkflow` の deadline にも使われる。
 
 ### $SourceVaultComfyUIStoreRoot
 型: String, 初期値: `PrivateVault/comfyui`（未初期化時は `$TemporaryDirectory/sourcevault-comfyui`）
@@ -109,7 +111,7 @@ commit deposit に使う AccessGrant。`SourceVaultMCPMintAccessGrant` / `source
 
 ### SourceVaultComfyUIStatus[opts]
 ComfyUI サーバの状態を返す。到達不能でも message を出さず `<|"Status"->"Offline"|>` を返す。結果は TTL cache される。
-→ `Association` (`"Status"->{"OK"|"Offline"}, "Provider", "BaseURL", "Version", "Capabilities", "Stats", "Reason"`)
+→ `Association` (`"Status"->{"OK"|"Offline"}, "Provider", "BaseURL", "Version", "Capabilities"->{"Image","Video"}, "Stats", "Reason"`)
 Options: `"Refresh" -> False`（True でキャッシュを破棄して再 probe）
 
 ### SourceVaultComfyUIAPIAvailable[opts]
@@ -130,7 +132,7 @@ Options: `"Refresh" -> False`
 `/queue`（`queue_running` / `queue_pending`）を GET して返す。
 
 ### SourceVaultComfyUIInterrupt[opts] → Association
-`/interrupt` を POST する低レベル debug primitive。ComfyUI の `/interrupt` は実行中 job を止める **global 操作**であり prompt スコープではない。複数 job 運用では prompt スコープの killer 経路（`SourceVaultComfyUIRegisterBackend` の killer）を使うこと。
+`/interrupt` を POST する低レベル debug primitive。ComfyUI の `/interrupt` は実行中 job を止める **global 操作**であり prompt スコープではない（返り値に `"Note"` が付く）。複数 job 運用では prompt スコープの killer 経路（`SourceVaultComfyUIRegisterBackend` の killer）を使うこと。
 
 ## 低レベル HTTP API
 
@@ -140,20 +142,20 @@ JSON GET/POST の汎用ラッパ。`params` が `None`/`<||>` なら GET、`Asso
 ### SourceVaultComfyUIView[file_Association, opts]
 `/view` で出力ファイルの bytes を取得する。
 → `<|"Status","Bytes"->ByteArray,"ContentType","File"|>`
-Options: `"Save" -> True`（True で `$SourceVaultComfyUIStoreRoot/cache/` へローカル保存）
-`file` は `<|"filename","subfolder","type"|>` 形式。キーは大文字小文字どちらも受け付ける。
+Options: `"Save" -> True`（True で `$SourceVaultComfyUIStoreRoot/cache/` へローカル保存し `"File"` にパスを入れる）
+`file` は `<|"filename","subfolder","type"|>` 形式。キーは大文字小文字どちらも受け付ける（`type` 既定 `"output"`）。
 
 ### SourceVaultComfyUIUploadImage[pathOrImage, opts]
-`/upload/image` に multipart/form-data でアップロードする。元ファイル名・source path は送らず random 名を使う。
+`/upload/image` に multipart/form-data でアップロードする。元ファイル名・source path は送らず random 名を使う。ファイルが無ければ `"Reason"->"FileNotFound"`。
 → `<|"Status","Name","Subfolder","Type"|>`
 Options: `"Overwrite" -> True`, `"Type" -> "input"`, `"Subfolder" -> ""`
 
 ## Workflow レジストリ
 
-workflow template はコードではなくデータとして `PrivateVault/comfyui/workflows/<name>/` に `workflow-api.json` と `meta.json` で永続化される。
+workflow template はコードではなくデータとして `PrivateVault/comfyui/workflows/<name>/` に `workflow-api.json` と `meta.json` で永続化される。`WorkflowHash` は recursive key sort した canonical JSON の `"sha256:..."`。
 
 ### SourceVaultComfyUIRegisterWorkflow[name, workflow, opts]
-API format workflow JSON を名前付きで登録する。通常保存形式 JSON（`nodes`/`links` キーを持つ）は `"Reason"->"NotAPIFormat"` で拒否する。ComfyUI frontend の File → Export (API) で得た JSON を渡す。
+API format workflow JSON を名前付きで登録する。通常保存形式 JSON（`nodes`/`links` キーを持つ）は `"Reason"->"NotAPIFormat"` で拒否する。ComfyUI frontend の File → Export (API) で得た JSON を渡す。`workflow` は `"Workflow"` キーを持つ record Association でもよい。
 → `<|"Status"->{"Registered"|"Error"},"Name","WorkflowHash"|>`
 Options:
 - `"Kind" -> "Image"` (種別: `"Image"` | `"Video"`)
@@ -188,7 +190,7 @@ SourceVaultComfyUIRenderWorkflow["sdxl_basic",
 
 ## Server workflow の一覧・取り込み
 
-ComfyUI frontend の「ワークフロー」ブラウズに見える server 保存 workflow (userdata API) を、Wolfram 側から一覧・取得・registry へ取り込みできる。**手動の API エクスポートは不要**（browser 形式は自動変換される）。
+ComfyUI frontend の「ワークフロー」ブラウズに見える server 保存 workflow (userdata API: `GET /userdata?dir=workflows`) を、Wolfram 側から一覧・取得・registry へ取り込みできる。**手動の API エクスポートは不要**（browser 形式は自動変換される）。userdata API は ComfyUI のバージョンに依存する。
 
 ### SourceVaultComfyUIServerWorkflows[opts] → Association
 server 保存 workflow を一覧する。
@@ -204,8 +206,8 @@ server 保存 workflow の JSON を取得し形式を判定する。
 `name` は `"upscaled_video"` のように拡張子・ディレクトリ無しでよい（自動補完）。
 
 ### SourceVaultComfyUIConvertWorkflow[browserWF, opts] → Association
-frontend 通常保存形式 (nodes/links) を API format へ **best-effort 変換**する。`/object_info` の入力スキーマで widgets_values を input 名へ対応付け、Reroute 追跡・PrimitiveNode 値化・`control_after_generate` スキップを行う。muted/bypassed/group node は警告してスキップ。
-→ `<|"Status","Workflow","Warnings"|>`（`Warnings` を必ず確認し、変換後は検証・テスト実行を推奨）
+frontend 通常保存形式 (nodes/links) を API format へ **best-effort 変換**する。`/object_info`（300 秒 TTL cache）の入力スキーマで widgets_values を input 名へ対応付け、Reroute 追跡・PrimitiveNode 値化・`control_after_generate` スキップを行う。muted/bypassed/group node は警告してスキップ。
+→ `<|"Status","Workflow","Warnings"|>`（`Warnings` を必ず確認し、変換後は `SourceVaultComfyUIValidateWorkflow` と実機テスト実行を推奨）
 
 ### SourceVaultComfyUIImportServerWorkflow[name, opts] → Association
 **一発取り込み**: 取得 → (browser 形式なら API へ変換) → Variables/Outputs 自動検出 → registry 登録。
@@ -226,7 +228,7 @@ SourceVaultComfyUIImportServerWorkflow["sdxl_simple_example2"] (* 取り込み *
 ## Job 実行
 
 ### SourceVaultComfyUIQueuePrompt[workflow, opts]
-API format workflow を `/prompt` に POST し prompt_id を返す。過剰実行対策として `SourceVaultRateLimit["ComfyUISubmit"]` をチョークポイントとする。
+API format workflow を `/prompt` に POST し prompt_id を返す。過剰実行対策として `SourceVaultRateLimit["ComfyUISubmit"]` をチョークポイントとする（超過時 `"Reason"->"RateLimitExceeded"`）。API format でなければ `"NotAPIFormat"`。
 → `<|"Status","PromptId","ClientId","NodeErrors"|>`
 Options: `"ClientId" -> Automatic`（Automatic で `"sv-comfy-<random>"` を生成）
 
@@ -247,8 +249,9 @@ history から出力ファイル一覧（`filename`/`subfolder`/`type`/`kind`）
 `promptIdOrHistory` は prompt_id 文字列または history Association どちらも受け付ける。
 
 ### SourceVaultComfyUIBuildJobSpec[spec_Association, opts] → Association
-純関数 helper（HTTP を叩かない）。workflow 選択・変数解決・seed 確定・privacy 計算・API workflow rendering・External executor jobSpec 構築を行う。in-workflow 遷移内で使う。
+純関数 helper（HTTP を叩かない。Options なし）。workflow 選択・変数解決・seed 確定・privacy 計算・API workflow rendering・External executor jobSpec 構築を行う。in-workflow 遷移内で使う。workflow 未指定かつ `$SourceVaultComfyUIDefaultWorkflow` が無ければ `"Reason"->"NoWorkflowForSpec"`。
 → `<|"Status","Provider","WorkflowName","Workflow","WorkflowHash","Seed","PrivacyLevel","OutputsDecl","RequiredModels","Request","JobTimeout","ExternalJobSpec"|>`
+PrivacyLevel は `Max[spec の PrivacyLevel, Inputs 各 PL, 既定 (`$SourceVaultDefaultObjectPrivacyLevel`、無ければ 0.85)]`。
 
 `spec` のキー:
 - `"Prompt"` (String)
@@ -279,7 +282,7 @@ Options:
 - `"NotifyNotebook" -> None`（完了通知先 notebook）
 
 ### SourceVaultComfyUIRegisterBackend[] → Association
-ComfyUI 用の launcher/status reader/killer を `ClaudeOrchestrator`Workflow`ClaudeRegisterExternalBackend` へ登録する（冪等）。orchestrator backend dispatch が未整備なら `"ExternalBackendDispatchUnavailable"` を返す。
+ComfyUI 用の launcher/status reader/killer を `ClaudeOrchestrator`Workflow`ClaudeRegisterExternalBackend` へ登録する（冪等）。launcher は `/prompt` POST して prompt_id を JobID とし、status reader は `/queue`+`/history` で判定して Completed 時に deposit、killer は prompt スコープ（pending なら queue delete、running なら `/interrupt`）。orchestrator backend dispatch が未整備なら `"ExternalBackendDispatchUnavailable"` を返す。
 
 ### SourceVaultComfyUIActivate[opts] → Association
 ComfyUI を非ブロック生成 provider として live 稼働させる（冪等）。1 カーネルセッションに 1 回呼ぶ。処理順: (1) backend 登録、(2) auto-commit 用 DepositArtifact grant を発行して `$SourceVaultComfyUIDepositGrant` に設定、(3) poll tick を共有タスクへ登録（`ClaudeRuntime_externalrunner` ロード済みならフル activate、未ロードでも `ClaudeExternalJobPollTick` を直接登録して背景進行させる `Via->"DirectPollTick"`）。
@@ -290,7 +293,7 @@ Options:
 - `"GrantMaxAccessLevel" -> 0.49`（この値以上の実効 PL の deposit は approval gate で保護され auto-commit しない）
 
 ### SourceVaultComfyUIDepositOutputs[promptIdOrHistory, opts]
-出力ファイルを `/view` で取得し `SourceVaultMCPDeposit` へ渡して artifact URI を返す。deposit gate/quota 失敗時は job を成功扱いにしつつ `"DepositDenied"`/`"DepositQuotaExceeded"` を残す。deposit backend が無い環境ではローカルキャッシュパスのみ返す（`"DepositBackend"->"LocalCacheOnly"`）。
+出力ファイルを `/view` で取得し `SourceVaultMCPDeposit` へ渡して artifact URI を返す。deposit gate/quota 失敗時は job を成功扱いにしつつ `"DepositDenied"`/`"DepositQuotaExceeded"` を残す。deposit backend が無い環境ではローカルキャッシュパスのみ返す（`"DepositBackend"->"LocalCacheOnly"`）。deposit spec は `kind->"GeneratedMedia"`、mode は `$SourceVaultComfyUIDepositMode`。
 → `<|"Status","Artifacts"->{...},"DepositBackend"|>`
 Options:
 - `"PrivacyLevel" -> Automatic`
@@ -299,8 +302,8 @@ Options:
 ## 同期実行
 
 ### SourceVaultComfyUIRunWorkflow[workflowOrName, vars_Association:<||>, opts]
-同期経路（submit → poll loop → fetch → deposit）。生成が終わるまでカーネルをブロックする。**ユーザーが明示要求した対話的な 1 枚生成では使ってよい**（SDXL で数十秒の通常の長い評価）。動画・複数枚・バッチ・orchestrator/背景経路では使わず `SourceVaultComfyUISubmitExternal`（非ブロック）を使う。
-→ `<|"Status"->{"OK"|"Error"|"Timeout"},"Provider","PromptId","Artifacts","Outputs","WorkflowHash"|>`
+同期経路（submit → poll loop → fetch → deposit）。生成が終わるまでカーネルをブロックする。**ユーザーが明示要求した対話的な 1 枚生成では使ってよい**（SDXL で数十秒の通常の長い評価）。動画・複数枚・バッチ・orchestrator/背景経路では使わず `SourceVaultComfyUISubmitExternal`（非ブロック）を使う。FE を持たない wolframscript / subkernel の debug 経路でもある。
+→ `<|"Status"->{"OK"|"Error"|"Timeout"},"Provider","PromptId","Artifacts","Outputs","WorkflowHash"|>`（失敗時は `"Reason"->"GenerationFailed"|"Timeout"`, `"State"`）
 `Artifacts` の各要素: deposit 成功時は `"URI"->"sv://artifact/..."`（表示は `NBAccess`NBInsertArtifactCell[uri]`）、deposit backend/grant 無し時は `"File"`（ローカルキャッシュパス。`Import[file]` で表示可）。
 Options:
 - `"PollInterval" -> 1.5`（ポーリング間隔秒）
@@ -317,21 +320,21 @@ SourceVaultComfyUIRunWorkflow["sdxl_basic",
 ## Provider エントリポイント
 
 ### SourceVaultComfyUIGenerateToNotebook[workflowName, promptOrVars, opts] → Association
-ClaudeEval 向け一括関数（★冒頭レシピ参照）。adapter 自動ロード → Activate → 未登録なら server から取り込み → `SubmitExternal` 非ブロック投入 → 完了待ち（評価中は背景 tick が回らないため poll tick を手動駆動）→ deposit URI を `NBAccess`NBInsertArtifactCell` で表示。
-→ `<|"Status"->{"OK"|"Timeout"|"Error"},"URI","Displayed","MediaKind","PrivacyLevel","PromptId","WorkflowId"|>`
+ClaudeEval 向け一括関数（★冒頭レシピ参照）。adapter 自動ロード → Activate → 未登録なら server から取り込み → `Seed` 未指定なら自動付与 → `SubmitExternal` 非ブロック投入 → 完了待ち（評価中は背景 tick が回らないため `ClaudeExternalJobPollTick` を手動駆動）→ deposit URI を `NBAccess`NBInsertArtifactCell` で表示。
+→ `<|"Status"->{"OK"|"Timeout"|"Error"},"URI","Displayed","MediaKind","PrivacyLevel","PromptId","WorkflowId"|>`（Timeout 時は `"Reason"->"GenerationIncomplete"`, `"WorkflowState"`, `"Hint"`。生成は背景で継続しうる）
 Options: `"PrivacyLevel" -> 0.0`, `"TimeoutSeconds" -> 600`, `"PollInterval" -> 3.0`, `"Notebook" -> Automatic`
-`promptOrVars`: 英語プロンプト文字列、または `<|"Prompt"->...,"NegativePrompt"->...,"Seed"->...,"Width"->...,"Height"->...|>`。
+`promptOrVars`: 英語プロンプト文字列（`<|"Prompt"->str|>` と等価）、または `<|"Prompt"->...,"NegativePrompt"->...,"Seed"->...,"Width"->...,"Height"->...|>`。
 
 ### SourceVaultComfyUIEnsureLoaded[] → Association
 `SourceVault_comfyui.wl` を on-demand ロードする（冪等。auto-load される SourceVault.wl 側が提供）。ClaudeEval 生成コードは `Get` の代わりにこれを使う。
 → `<|"Status"->{"AlreadyLoaded"|"Loaded"|"Error"}|>`
 
 ### SourceVaultComfyUIGenerate[spec_Association, opts]
-provider 専用エントリポイント。`"Mode"` で動作を切り替える。
+provider 専用エントリポイント。`"Mode"` で動作を切り替える。`Async`/`DebugSync` で `ProviderOptions.Workflow` 未指定なら `"Reason"->"NoWorkflowForSpec"`、未知 Mode は `"Reason"->"BadMode"`。
 → `Association`（Mode に応じて `BuildJobSpec` / `RunWorkflow` / `SubmitExternal` の返り値）
 Options:
-- `"Mode" -> "BuildJobSpec"` — `"BuildJobSpec"`: in-workflow helper（HTTP 不使用）、`"DebugSync"`: 非 FE 同期実行、`"Async"`: External 投入（現状 backend dispatch 未整備時 stub）
-- `"PrivacyLevel" -> Automatic`
+- `"Mode" -> "BuildJobSpec"` — `"BuildJobSpec"`: in-workflow helper（HTTP 不使用）、`"DebugSync"`: 非 FE 同期実行、`"Async"`: External 投入（backend dispatch 未整備時 stub）
+- `"PrivacyLevel" -> Automatic`（Async 時 Automatic は spec から算定）
 - `"NotifyNotebook" -> None`
 
 `spec` のキー: `"Prompt"`, `"NegativePrompt"`, `"Seed"`, `"Width"`, `"Height"`, `"ProviderOptions" -> <|"Workflow" -> name|>`, `"PrivacyLevel"`, `"Inputs"`
@@ -372,13 +375,13 @@ $SourceVaultComfyUIHTTPHook = Function[req,
   <|"StatusCode" -> 200, "Body" -> jsonString|>];
 ```
 
-mock は `"Body"` として JSON string または ByteArray を返せる。`SourceVaultComfyUIUploadImage` の mock は `"Body"` に `<|"name","subfolder","type"|>` JSON を返す。
+mock は `"Body"` として JSON string または ByteArray を返せる。`StatusCode` が 200 以外は Error 扱い。`SourceVaultComfyUIUploadImage` の mock は `"Body"` に `<|"name","subfolder","type"|>` JSON を返す。
 
 ## 依存関係
 
 - [SourceVault](https://github.com/transreal/SourceVault) — `$SourceVaultRoots`, `SourceVaultMCPDeposit`
-- [SourceVault_core](https://github.com/transreal/SourceVault_core) — 基盤ユーティリティ
+- [SourceVault_core](https://github.com/transreal/SourceVault_core) — 基盤ユーティリティ、`SourceVaultRateLimit`
 - [SourceVault_mcp](https://github.com/transreal/SourceVault_mcp) — `SourceVaultMCPDeposit`, `SourceVaultMCPMintAccessGrant`
 - [ClaudeOrchestrator](https://github.com/transreal/ClaudeOrchestrator) — External executor backend dispatch（Phase 0.5、オプション）
-- [ClaudeOrchestrator_workflow](https://github.com/transreal/ClaudeOrchestrator_workflow) — `ClaudeCreateWorkflowNet`, `ClaudeStepWorkflow`, `ClaudeRegisterExternalBackend`（オプション）
+- [ClaudeOrchestrator_workflow](https://github.com/transreal/ClaudeOrchestrator_workflow) — `ClaudeCreateWorkflowNet`, `ClaudeStepWorkflow`, `ClaudeRegisterExternalBackend`, `ClaudeExternalJobPollTick`（オプション）
 - [ClaudeRuntime](https://github.com/transreal/ClaudeRuntime) — `ClaudeActivateExternalExecutor`（オプション）

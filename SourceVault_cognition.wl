@@ -219,7 +219,9 @@ iCogReadIndex[root_] := Module[{p = iCogIndexPath[root], j},
   If[AssociationQ[j], j, <|"Version" -> 1, "Subjects" -> <||>|>]];
 iCogWriteIndex[root_, idx_] := Module[{p = iCogIndexPath[root], tmp = iCogIndexPath[root] <> ".tmp"},
   BinaryWrite[tmp, Normal[iCogJSON[idx]]]; Close[tmp];
-  Quiet@DeleteFile[p]; RenameFile[tmp, p]];
+  (* 2026-12-29: 既存のファイルを先に消さず、上書きの改名 1 回で置き換える。改名が失敗しても元の内容が残る *)
+  With[{r = RenameFile[tmp, p, OverwriteTarget -> True]},
+    If[! StringQ[r], Quiet@DeleteFile[tmp]]; r]];
 
 $svCogExclusionReadme = StringRiffle[{
   "SensitiveLocalVault (cognition) -- exclusion checklist (Phase 0 decision, spec v0.7 4.11)",

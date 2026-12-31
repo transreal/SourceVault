@@ -26,7 +26,7 @@ core が使えない場合は Panel に日本語のメッセージを返す (sta
 - 隔離中の版の数とレビュー債務
 - KHI (参考値、判定に使わない)
 - 部品別の状態 (Health・ReasonCode)。各行の「Finding」ボタンは `SourceVaultIntegrityFindingsView["Component" -> name]` のテンプレートを置く
-- 仮の承認の行 (部品表の下): キー無しで仮に承認し、セキュリティキーでまだ追認していない判断の件数 (`SourceVaultOwnerTicketProvisional[]` の Association のみ数える)。追認期限 (7 日) を過ぎた件数 (Overdue) は橙で併記し、無ければ「どれも期限内」。「追認する」ボタンは `SourceVaultOwnerTicketRatify[]` のテンプレートを置く。未追認が 0 件、または autotrigger が無いカーネルでは行ごと出さない
+- 仮の承認の行 (部品表の下): キー無しで仮に承認し、セキュリティキーでまだ追認していない判断の件数 (`SourceVaultOwnerTicketProvisional[]` の Association のみ数える)。追認期限 (7 日) を過ぎた件数 (Overdue) は橙で併記し、無ければ「どれも期限内」。「追認する」ボタンは `SourceVaultOwnerTicketRatify[]` のテンプレートを置く。未追認が 0 件、または autotrigger が無いカーネルでは行ごと出さない。一覧を読めない (`SourceVaultOwnerTicketProvisional[]` が $Failed / リストでない) ときは 0 件とは区別して「仮の承認の一覧を読めません」(橙) の 1 行を出す
 - Kind × 出自の区分 (OwnerOnly / ModelOverOwner / ExternalDerived / Unknown) の活性な版の数と隔離中の数
 state.json が無いときは「service の検証器がまだ動いていません」の Panel を返す。
 
@@ -78,7 +78,7 @@ state.json が無いときは Panel のメッセージ。活動が無いとき�
 - `iSVIVButton[label, expr]`: 式 expr を評価せずテンプレートとして下のセルに挿入するボタン (HoldRest, Method -> "Queued", Frameless)。NBAccess が無い/セル不明なら $Failed。
 - `iSVIVInsert[HoldComplete[expr]]`: 保持した式を MakeBoxes して NBAccess の API でセルに挿入する。Association[...] は評価して <|...|> 表示にする。
 - `iSVIVProv[name, args]`: `SourceVault`ProvenancePrivate`name` を呼ぶ。未定義・失敗は $Failed。
-- `iSVIVProvisional[]`: `SourceVaultOwnerTicketProvisional[]` の結果から Association のみ選ぶ。未定義・失敗は {}。`iSVIVProvisionalLine[]`: 仮の承認の行 (0 件なら Nothing)。
+- `iSVIVProvisional[]`: `SourceVaultOwnerTicketProvisional[]` の結果から Association のみ選ぶ。autotrigger が無いカーネルでは {}、一覧を読めないときは $Failed。`iSVIVProvisionalLine[]`: 仮の承認の行 (0 件なら Nothing、$Failed なら「読めません」の行)。
 - 色: 部品 Health は OK 緑 / Degraded 橙 / Failing 赤 (`$iSVIVColor`)。利用可否色は `$iSVIVUsabilityColor`。
 - `$iSVIVSevOrder` (重大度の順序)、`$iSVIVComponentOf` (Kind → 部品、既定は "KnowledgeHealth")。
 - Dataset のボタンは `iSVIVFindingAct[fid, target]` / `iSVIVInstrAct[path, purpose]` のタグを ItemDisplayFunction (`iSVIVActDisplay` / `iSVIVInstrDisplay`) で Row[ボタン] に置換する。

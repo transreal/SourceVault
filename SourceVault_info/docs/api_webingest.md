@@ -4,8 +4,8 @@
 GitHub: https://github.com/transreal/SourceVault_webingest
 コンテキスト: `SourceVault`` コンテキスト内に定義される service-loadable な Web ingest / SearXNG 層。FrontEnd/Notebook/UI 依存なし。main kernel・service kernel 両方で動作する。
 
-依存: [SourceVault_core](https://github.com/transreal/SourceVault_core) (`SourceVaultRoot`, `SourceVaultCoreRoot`, `SourceVaultStorageDir`, `SourceVaultCommitBlob`, `SourceVaultSaveImmutableSnapshot`, `SourceVaultLoadImmutableSnapshot`)
-任意連携: [SourceVault_webguard](https://github.com/transreal/SourceVault_webguard) (Web egress guard。サブカーネル子でも読み込まれる。公式サイト取得の行き先評価 `SourceVaultWebReputation` にも使用), [SourceVault_mining](https://github.com/transreal/SourceVault_mining) (`SourceVaultSecurityPreScan`, `SourceVaultMiningWireProductionHooks`。子で hook を結線), [SourceVault_crypto](https://github.com/transreal/SourceVault_crypto), [NBAccess](https://github.com/transreal/NBAccess) (承認対象シンボル登録 `NBRegisterApprovalSetSymbols`)
+依存: SourceVault_core (`SourceVaultRoot`, `SourceVaultCoreRoot`, `SourceVaultStorageDir`, `SourceVaultCommitBlob`, `SourceVaultSaveImmutableSnapshot`, `SourceVaultLoadImmutableSnapshot`)
+任意連携: SourceVault_webguard (Web egress guard。サブカーネル子でも読み込まれる。公式サイト取得の行き先評価 `SourceVaultWebReputation` にも使用), SourceVault_mining (`SourceVaultSecurityPreScan`, `SourceVaultMiningWireProductionHooks`。子で hook を結線), SourceVault_crypto, NBAccess (承認対象シンボル登録 `NBRegisterApprovalSetSymbols`)
 
 ## 検索
 
@@ -233,9 +233,9 @@ Options: "Instruction" -> (モデル既定), "MaxTokens" -> (モデル既定), "
 
 Endpoint 制限 (02 v1.2 §7.1 A-4, 2026-11-09): `"Endpoint"` に `$SourceVaultSummaryEndpoint` と `$SourceVaultSummaryAllowedEndpoints` に無い URL を渡すと、ネットワークに出る前に `Failure["EndpointNotRegistered"]` で拒否する (Bearer token の送り先を限定)。
 
-**1H-S token 配線(パイロット・2026-07-14)**: `"PrepareToken"`(Automatic=LLM boundary が active(`SourceVaultLLMBoundaryActiveQ["webingest:iWebLLMComplete"]`)のときのみ、最終 envelope(model 先解決済み)を `SourceVaultPrepareLLMInput` で mint して境界へ渡す / True=常に / False=しない)。`"RunRef"`(Automatic="svrun:webingest:SummarizeText")。boundary を Enforce に昇格した場合、token 無し送信は `Failure["LLMBoundaryRefused"]`。
+1H-S token 配線(パイロット・2026-07-14): `"PrepareToken"`(Automatic=LLM boundary が active(`SourceVaultLLMBoundaryActiveQ["webingest:iWebLLMComplete"]`)のときのみ、最終 envelope(model 先解決済み)を `SourceVaultPrepareLLMInput` で mint して境界へ渡す / True=常に / False=しない)。`"RunRef"`(Automatic="svrun:webingest:SummarizeText")。boundary を Enforce に昇格した場合、token 無し送信は `Failure["LLMBoundaryRefused"]`。
 
-**1H-S security (v0.5 P0-01/03/05)**: 入力が pre-scan で quarantined のとき `"QuarantinePolicy"`(既定 `"Block"`)で raw を LLM に渡さない — `"Block"`=Failure、`"MetadataOnly"`=本文を渡さず metadata のみ返す、`"SafeInspection"`=続行するが出力を `Tainted->True` にし永続しない。pre-scan 不達(mining 未ロード等)は `"PreScanUnavailable"/"NeedsSecurityScan"` を付与し永続保留(fail-open にしない)。`"UntrustedInput" -> False`(untrusted 境界の無効化)は `"TrustedOrigin"`(OwnerTypedInstruction|SystemPolicy|VerifiedDirective)が無ければ Failure(I-14)。`"LLMFn"` は依存注入シーム(既定 Automatic=`iWebLLMComplete`)。
+1H-S security (v0.5 P0-01/03/05): 入力が pre-scan で quarantined のとき `"QuarantinePolicy"`(既定 `"Block"`)で raw を LLM に渡さない — `"Block"`=Failure、`"MetadataOnly"`=本文を渡さず metadata のみ返す、`"SafeInspection"`=続行するが出力を `Tainted->True` にし永続しない。pre-scan 不達(mining 未ロード等)は `"PreScanUnavailable"/"NeedsSecurityScan"` を付与し永続保留(fail-open にしない)。`"UntrustedInput" -> False`(untrusted 境界の無効化)は `"TrustedOrigin"`(OwnerTypedInstruction|SystemPolicy|VerifiedDirective)が無ければ Failure(I-14)。`"LLMFn"` は依存注入シーム(既定 Automatic=`iWebLLMComplete`)。
 
 ### SourceVaultWrapUntrustedText[text_String] → Association
 外部由来テキスト (Web/メール本文等) を LLM に渡す前に UNTRUSTED データ境界で包む (hardening P1-4)。

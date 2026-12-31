@@ -69,7 +69,9 @@
 		"SourceVault_nbindex.wl",
 		"SourceVault_thekgadapters.wl",
 		"SourceVault_thekgengine.wl",
-		"SourceVault_thekg.wl"
+		"SourceVault_thekg.wl",
+		"SourceVault_thekgchat.wl",
+		"SourceVault_thekgview.wl"
 	],
 	"directories":[
 		"SourceVault_info",

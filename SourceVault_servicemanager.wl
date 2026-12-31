@@ -602,6 +602,14 @@ iSMJSONSafe[x_] := Which[
   AssociationQ[x], Association @ KeyValueMap[#1 -> iSMJSONSafe[#2] &, x],
   ListQ[x], iSMJSONSafe /@ x,
   True, x];
+(* 一時ファイルのパス (2026-12-29、atrest の iATTmpPathFor と同じ考え方): ふだんは <パス>.tmp-<pid>。
+   それが Windows のパスの上限 (ファイル 259 字) に近い 255 字を超えるときだけ、同じフォルダの短い名前 .tmp-<8 桁> にする。
+   短い名前も ".tmp-" を含むので iSMPruneDoneCommands が残骸として消し、.json で終わらないので命令としては読まれない *)
+$iSMMaxTmpPathLength = 255;
+iSMTmpPathFor[path_String] := With[{t = path <> ".tmp-" <> ToString[$ProcessID]},
+  If[StringLength[t] <= $iSMMaxTmpPathLength, t,
+    FileNameJoin[{DirectoryName[path], ".tmp-" <> IntegerString[RandomInteger[{0, 36^8 - 1}], 36, 8]}]]];
+
 (* RawJSON はバイト列で書く。ExportString[...,"RawJSON"] は $CharacterEncoding が
    ShiftJIS 等(日本語 Windows 既定)のとき日本語を「UTF-8 バイト→Latin-1 codepoint」に
    展開し、後段の StringToByteArray["UTF-8"] が二重 UTF-8 化してしまう。
@@ -616,7 +624,7 @@ iSMWriteJSON[path_String, assoc_] := Module[{strm, ba, tmp, renamed},
   ba = Quiet @ ExportByteArray[iSMJSONSafe[assoc], "RawJSON", "Compact" -> True];
   If[! ByteArrayQ[ba], Return[$Failed]];
   iSMEnsureDir[DirectoryName[path]];
-  tmp = path <> ".tmp-" <> ToString[$ProcessID];
+  tmp = iSMTmpPathFor[path];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   WithCleanup[BinaryWrite[strm, ba], Quiet @ Close[strm]];
@@ -4500,8 +4508,10 @@ SourceVault`SourceVaultLatencyBaselineReport[serviceId_String, measurements_Asso
 iLatBaselinePointer[serviceId_] := "latency-baseline-" <> iSafeName[serviceId];
 SourceVault`SourceVaultSaveLatencyBaselineSnapshot[serviceId_String, report_Association, opts___] := Module[{rec, saved},
   rec = Join[<|"ObjectClass" -> "SourceVaultLatencyBaselineSnapshot"|>, report];
+  (* 2026-12-29: alias svlatency:<id> は最新の測定を指すので、測り直したら張り替える
+     (履歴は pointer latency-baseline-<id> に残る)。 *)
   saved = SourceVault`SourceVaultSaveImmutableSnapshot["SourceVaultLatencyBaselineSnapshot", rec,
-    "Alias" -> "svlatency:" <> serviceId];
+    "Alias" -> "svlatency:" <> serviceId, "AliasOverwrite" -> True];
   If[FailureQ[saved], Return[saved]];
   SourceVault`SourceVaultAtomicUpdatePointer[iLatBaselinePointer[serviceId], Lookup[saved, "Ref"]];
   <|"Status" -> "OK", "ObjectRef" -> Lookup[saved, "Ref"], "Digest" -> Lookup[saved, "Digest"],

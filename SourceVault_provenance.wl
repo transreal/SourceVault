@@ -466,9 +466,20 @@ iProvProducer[] := iProvSafeName @ Which[
   TrueQ[SourceVault`$SourceVaultDiagnosticsCanonicalWriter], "service",
   True, "wl"];
 
+(* 一時ファイルのパス (2026-12-29): ふだんは <パス>.tmp-<番号>-<8 桁>。それが Windows のパスの上限 (260 字、終わりの NUL を含む) に近いときは、
+   同じフォルダの短い名前 .tmp-<8 桁> にする (SourceVault_nbenc.wl の iNBETmpPathFor と同じ考え。同じフォルダなので改名は効く)。
+   短い名前も ".tmp-" を含み ".json" / ".jsonl" で終わらないので、台帳・checkpoint・spool・feeds の一覧に入らない *)
+$iProvMaxTmpPathLength = 255;
+iProvTmpPathFor[path_String] := With[{r = StringTake[CreateUUID[], 8]},
+  With[{t = path <> ".tmp-" <> ToString[$ProcessID] <> "-" <> r},
+    If[StringLength[t] <= $iProvMaxTmpPathLength, t, FileNameJoin[{DirectoryName[path], ".tmp-" <> r}]]]];
+(* 書けなかったときの理由。最終名か一時ファイルのパスが上限を超えているときだけ長さを入れる (書く前には断らない) *)
+iProvPathLengthReason[path_String] := If[Max[StringLength[path], StringLength[iProvTmpPathFor[path]]] >= 260,
+  <|"Reason" -> "PathTooLong", "PathLength" -> StringLength[path]|>, <||>];
+
 iProvWriteBytesAtomic[path_String, ba_ByteArray] := Module[{tmp, strm, ok},
   If[iProvEnsureDir[DirectoryName[path]] === $Failed, Return[$Failed]];
-  tmp = path <> ".tmp-" <> ToString[$ProcessID] <> "-" <> StringTake[CreateUUID[], 8];
+  tmp = iProvTmpPathFor[path];
   strm = Quiet @ OpenWrite[tmp, BinaryFormat -> True];
   If[Head[strm] =!= OutputStream, Return[$Failed]];
   ok = Quiet @ Check[(BinaryWrite[strm, ba]; Close[strm]; True), (Quiet @ Close[strm]; False)];
@@ -1770,7 +1781,7 @@ SourceVaultProvCheckpoint[OptionsPattern[]] := Module[
   mac = iProvMac["LedgerMac", StringToByteArray[iProvCheckpointCanon[cp], "UTF-8"]];
   If[mac === $Failed, Return[Failure["ProvMacKeyUnavailable", <||>]]];
   cp["Mac"] = mac["Mac"];
-  If[iProvWriteJSONAtomic[path, cp] === $Failed, Return[Failure["ProvCheckpointWriteFailed", <|"Path" -> path|>]]];
+  If[iProvWriteJSONAtomic[path, cp] === $Failed, Return[Failure["ProvCheckpointWriteFailed", Join[<|"Path" -> path|>, iProvPathLengthReason[path]]]]];
   meta["LastCheckpointDate"] = day;
   meta["CheckpointCursor"] = <|"File" -> meta["LedgerFile"], "Offset" -> meta["LedgerBytes"], "Seq" -> cp["LastSeq"]|>;
   iProvWriteMeta[meta]; $iProvMetaCache = <||>;
